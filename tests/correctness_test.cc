@@ -1470,6 +1470,8 @@ void correctness_test::desktop_interactions()
     if (QGuiApplication::platformName() == "xcb")
     {
         QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
     }
     QMimeData mime;
     mime.setUrls({QUrl::fromLocalFile(dir.path())});
