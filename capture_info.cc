@@ -1,0 +1,189 @@
+#include "capture_info.h"
+
+#include <algorithm>
+#include <QByteArray>
+#include <QFile>
+#include <QtEndian>
+
+namespace
+{
+constexpr quint16 kMake = 0x010F;
+constexpr quint16 kModel = 0x0110;
+constexpr quint16 kDateTime = 0x0132;
+constexpr quint16 kExifIfd = 0x8769;
+constexpr quint16 kDateTimeOriginal = 0x9003;
+constexpr quint16 kDateTimeDigitized = 0x9004;
+
+// 按文件声明的字节序读取 TIFF；越界读取一律得到 0 或空值。
+class tiff_reader
+{
+   public:
+    explicit tiff_reader(const QByteArray& data) : data_(data), big_endian_(data.startsWith("MM")) {}
+
+    quint32 first_ifd() const
+    {
+        const bool valid = (big_endian_ || data_.startsWith("II")) && number<quint16>(2) == 42;
+        return valid ? number<quint32>(4) : 0;
+    }
+
+    quint32 child_ifd(quint32 ifd, quint16 tag) const
+    {
+        constexpr quint16 kLong = 4;
+        const quint64 entry = find_entry(ifd, tag, kLong);
+        return entry != 0 ? number<quint32>(entry + 8) : 0;
+    }
+
+    QString text(quint32 ifd, quint16 tag) const
+    {
+        constexpr quint16 kAscii = 2;
+        const quint64 entry = find_entry(ifd, tag, kAscii);
+        if (entry == 0)
+        {
+            return {};
+        }
+        const quint64 count = number<quint32>(entry + 4);
+        const quint64 offset = count <= 4 ? entry + 8 : number<quint32>(entry + 8);
+        if (!contains(offset, count))
+        {
+            return {};
+        }
+        const QByteArray value = data_.mid(static_cast<qsizetype>(offset), static_cast<qsizetype>(count));
+        const qsizetype end = value.indexOf('\0');
+        return QString::fromUtf8(end < 0 ? value : value.left(end)).trimmed();
+    }
+
+   private:
+    // 偏移与长度均来自 32 位字段，用 64 位运算避免溢出。
+    bool contains(quint64 offset, quint64 size) const
+    {
+        const auto available = static_cast<quint64>(data_.size());
+        return offset <= available && size <= available - offset;
+    }
+
+    template <typename value_type>
+    value_type number(quint64 offset) const
+    {
+        if (!contains(offset, sizeof(value_type)))
+        {
+            return 0;
+        }
+        const char* source = data_.constData() + offset;
+        return big_endian_ ? qFromBigEndian<value_type>(source) : qFromLittleEndian<value_type>(source);
+    }
+
+    // 返回目录项的偏移，未找到时为 0。
+    quint64 find_entry(quint32 ifd, quint16 tag, quint16 type) const
+    {
+        constexpr quint64 kEntrySize = 12;
+        if (ifd == 0)
+        {
+            return 0;
+        }
+        const quint16 count = number<quint16>(ifd);
+        quint64 entry = quint64{ifd} + 2;
+        for (quint16 i = 0; i < count && contains(entry, kEntrySize); ++i, entry += kEntrySize)
+        {
+            if (number<quint16>(entry) == tag && number<quint16>(entry + 2) == type)
+            {
+                return entry;
+            }
+        }
+        return 0;
+    }
+
+    QByteArray data_;
+    bool big_endian_;
+};
+
+// EXIF 用空格或零表示未知时间。
+bool is_known_time(const QString& time)
+{
+    return std::any_of(time.cbegin(), time.cend(), [](QChar c) { return c >= QChar('1') && c <= QChar('9'); });
+}
+
+capture_info parse_tiff(const QByteArray& data)
+{
+    // 只访问 IFD0 和它指向的 Exif IFD，不跟随后续链接，因此不会循环。
+    const tiff_reader reader(data);
+    const quint32 ifd0 = reader.first_ifd();
+    const quint32 exif = reader.child_ifd(ifd0, kExifIfd);
+
+    capture_info info;
+    info.make = reader.text(ifd0, kMake);
+    info.model = reader.text(ifd0, kModel);
+    for (const QString& time : {reader.text(exif, kDateTimeOriginal), reader.text(exif, kDateTimeDigitized), reader.text(ifd0, kDateTime)})
+    {
+        if (is_known_time(time))
+        {
+            info.time = time;
+            break;
+        }
+    }
+    return info;
+}
+
+// 返回首个 Exif 段中的 TIFF 数据。
+QByteArray read_exif_tiff(QIODevice& device)
+{
+    constexpr uchar kApp1 = 0xE1;
+    constexpr uchar kStartOfScan = 0xDA;
+    constexpr uchar kEndOfImage = 0xD9;
+    // 限制段数，避免畸形文件用大量空段拖慢读取。
+    constexpr int kMaxSegments = 4096;
+    const QByteArray signature("Exif\0\0", 6);
+
+    if (device.read(2) != QByteArray("\xFF\xD8", 2))
+    {
+        return {};
+    }
+    for (int i = 0; i < kMaxSegments; ++i)
+    {
+        const QByteArray marker = device.read(2);
+        if (marker.size() != 2 || marker.at(0) != '\xFF')
+        {
+            return {};
+        }
+        const auto code = static_cast<uchar>(marker.at(1));
+        if (code == 0xFF)
+        {
+            // 标记前允许填充 0xFF，退回一字节重新对齐。
+            device.ungetChar('\xFF');
+            continue;
+        }
+        if (code == kStartOfScan || code == kEndOfImage)
+        {
+            return {};
+        }
+        const QByteArray length_bytes = device.read(2);
+        if (length_bytes.size() != 2)
+        {
+            return {};
+        }
+        const qint64 length = qFromBigEndian<quint16>(length_bytes.constData()) - 2;
+        if (length < 0)
+        {
+            return {};
+        }
+        const qint64 next = device.pos() + length;
+        if (code == kApp1 && length >= signature.size() && device.read(signature.size()) == signature)
+        {
+            return device.read(length - signature.size());
+        }
+        if (!device.seek(next))
+        {
+            return {};
+        }
+    }
+    return {};
+}
+}    // namespace
+
+capture_info read_capture_info(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return {};
+    }
+    return parse_tiff(read_exif_tiff(file));
+}

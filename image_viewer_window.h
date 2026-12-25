@@ -6,6 +6,7 @@
 #include <QCloseEvent>
 #include <QString>
 #include <QStringList>
+#include <QTransform>
 #include <utility>
 
 class QGraphicsView;
@@ -34,6 +35,7 @@ class image_viewer_window : public QMainWindow
 
     void set_image_path(const QString& path);
     void set_image_list(const QStringList& paths);
+    void append_images(const QStringList& paths);
     void remove_image_path(const QString& path);
     [[nodiscard]] QString current_image_path() const { return current_path_; }
 
@@ -55,7 +57,7 @@ class image_viewer_window : public QMainWindow
     void rotate_right();
     void flip_horizontal();
     void flip_vertical();
-    void toggle_slideshow();
+    void update_slideshow_timer();
     void toggle_slideshow_loop();
     void configure_slideshow_interval();
     void advance_slideshow();
@@ -71,7 +73,8 @@ class image_viewer_window : public QMainWindow
     void apply_auto_view();
     void load_settings();
     void save_settings() const;
-    void display_image(QImage image, const QString& path);
+    void display_image(const QPixmap& pixmap, const QString& path);
+    void change_orientation(const QTransform& screen_change);
     void apply_image_transform();
     void clear_movie();
     void start_movie(const QString& path);
@@ -80,6 +83,8 @@ class image_viewer_window : public QMainWindow
     void update_view_mode_actions();
     void update_index_from_path();
     void update_navigation_buttons();
+    void update_title();
+    void update_position();
 
    private:
     QString current_path_;
@@ -88,9 +93,8 @@ class image_viewer_window : public QMainWindow
     ptrdiff_t current_index_;
     bool has_manual_zoom_ = false;
     view_mode current_view_mode_ = view_mode::fit_window;
-    int rotation_degrees_ = 0;
-    bool flip_horizontal_ = false;
-    bool flip_vertical_ = false;
+    bool maximized_before_full_screen_ = false;
+    QTransform orientation_;
 
     QGraphicsView* view_;
     QGraphicsScene* scene_;

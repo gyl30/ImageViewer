@@ -22,7 +22,44 @@
 #include <malloc.h>
 #endif
 
-static layout_result calculate_layout_job(const std::vector<QSize>& sizes, int view_width, int generation, int kItemMargin, int kColumnMargin, int kMinColWidth)
+// 须低于常见系统缩放档位间的最小比值（1.75 到 2 约为 1.14，2 到 2.25 为 1.125），
+// 换屏才总能刷新；不足一成的放大肉眼难辨，不值得重载整屏缩略图。
+static constexpr double kThumbnailRefreshRatio = 1.1;
+
+struct column_grid
+{
+    int count = 1;
+    int width = kMinColWidth;
+};
+
+static column_grid calculate_columns(int view_width)
+{
+    const int available_width = view_width - (2 * kItemMargin);
+    column_grid grid;
+    grid.count = std::max(1, available_width / (kMinColWidth + kColumnMargin));
+    grid.width = (available_width - (grid.count - 1) * kColumnMargin) / grid.count;
+    return grid;
+}
+
+// 把图片放进当前最矮的列，并更新该列高度。
+static QRectF place_image(const QSize& original_size, int col_width, std::vector<int>& col_heights)
+{
+    const auto min_itr = std::min_element(col_heights.begin(), col_heights.end());
+    const int col = static_cast<int>(std::distance(col_heights.begin(), min_itr));
+    const int x = kItemMargin + (col * (col_width + kColumnMargin));
+    const int y = *min_itr;
+
+    double ratio = 1.0;
+    if (original_size.isValid() && original_size.width() > 0)
+    {
+        ratio = static_cast<double>(original_size.height()) / original_size.width();
+    }
+    const int h = std::max(1, static_cast<int>(col_width * ratio));
+    *min_itr += h + kItemMargin;
+    return QRectF(x, y, col_width, h);
+}
+
+static layout_result calculate_layout_job(const std::vector<QSize>& sizes, int view_width, int generation)
 {
     layout_result result;
     result.view_width = view_width;
@@ -34,35 +71,18 @@ static layout_result calculate_layout_job(const std::vector<QSize>& sizes, int v
         return result;
     }
 
-    int available_width = view_width - (2 * kItemMargin);
-    int col_count = std::max(1, available_width / (kMinColWidth + kColumnMargin));
-    int total_spacing = (col_count - 1) * kColumnMargin;
-    int real_col_width = (available_width - total_spacing) / col_count;
-
-    result.col_heights.assign(col_count, kItemMargin);
+    const column_grid grid = calculate_columns(view_width);
+    result.col_heights.assign(grid.count, kItemMargin);
     result.rects.reserve(sizes.size());
     result.item_bottom_index.reserve(sizes.size());
 
+    int bottom = 0;
     for (const auto& original_size : sizes)
     {
-        auto min_itr = std::min_element(result.col_heights.begin(), result.col_heights.end());
-        int min_col_idx = static_cast<int>(std::distance(result.col_heights.begin(), min_itr));
-
-        int x = kItemMargin + (min_col_idx * (real_col_width + kColumnMargin));
-        int y = *min_itr;
-
-        double ratio = 1.0;
-        if (original_size.isValid() && original_size.width() > 0)
-        {
-            ratio = static_cast<double>(original_size.height()) / original_size.width();
-        }
-        int h = std::max(1, static_cast<int>(real_col_width * ratio));
-
-        result.rects.emplace_back(x, y, real_col_width, h);
-        const int previous_bottom = result.item_bottom_index.empty() ? 0 : result.item_bottom_index.back();
-        result.item_bottom_index.push_back(std::max(previous_bottom, y + h));
-
-        result.col_heights[min_col_idx] += (h + kItemMargin);
+        const QRectF rect = place_image(original_size, grid.width, result.col_heights);
+        bottom = std::max(bottom, static_cast<int>(rect.bottom()));
+        result.rects.push_back(rect);
+        result.item_bottom_index.push_back(bottom);
     }
 
     result.max_height = *std::max_element(result.col_heights.begin(), result.col_heights.end());
@@ -110,6 +130,7 @@ void waterfall_scene::clear_items()
     last_layout_index_ = 0;
     request_counter_ = 0;
     pending_view_width_ = 0;
+    layout_view_width_ = 0;
 
     // 空矩形会恢复自动范围，把对象池的旧位置也算进去。
     setSceneRect(0, 0, 1, 1);
@@ -192,6 +213,55 @@ bool waterfall_scene::focus_path(const QString& path)
     return true;
 }
 
+bool waterfall_scene::remove_image(const QString& path)
+{
+    const int index = static_cast<int>(image_paths_.indexOf(path));
+    if (index < 0)
+    {
+        return false;
+    }
+
+    // 进行中的布局仍按旧索引计算，使其失效；清空列高会让下次布局完整重排。
+    layout_generation_++;
+    col_heights_.clear();
+    image_paths_.removeAt(index);
+    all_models_.erase(all_models_.begin() + index);
+    item_bottom_index_.erase(item_bottom_index_.begin() + index);
+    if (static_cast<size_t>(index) < last_layout_index_)
+    {
+        --last_layout_index_;
+    }
+
+    waterfall_item* removed = active_items_.take(index);
+    QHash<int, waterfall_item*> shifted;
+    for (auto it = active_items_.cbegin(); it != active_items_.cend(); ++it)
+    {
+        const int new_index = it.key() > index ? it.key() - 1 : it.key();
+        shifted.insert(new_index, it.value());
+        if (new_index != it.key())
+        {
+            it.value()->bind_model(all_models_[new_index], new_index, image_paths_.at(new_index), current_col_width_,
+                                   it.value()->get_request_id());
+        }
+    }
+    active_items_.swap(shifted);
+    if (removed != nullptr)
+    {
+        recycle_item(removed);
+        emit request_cancel_batch({path});
+    }
+
+    if (all_models_.empty())
+    {
+        setSceneRect(0, 0, 1, 1);
+        update();
+        return true;
+    }
+    // 重排完成前保留其余卡片的旧位置，由 on_layout_finished 以此为锚点保持滚动位置。
+    layout_models(layout_view_width_);
+    return true;
+}
+
 void waterfall_scene::layout_models(int view_width)
 {
     if (all_models_.empty() || view_width <= 0)
@@ -199,50 +269,26 @@ void waterfall_scene::layout_models(int view_width)
         return;
     }
 
+    layout_view_width_ = view_width;
     if (is_laying_out_)
     {
         pending_view_width_ = view_width;
         return;
     }
 
-    int available_width = view_width - (2 * kItemMargin);
-    int col_count = std::max(1, available_width / (kMinColWidth + kColumnMargin));
-    int total_spacing = (col_count - 1) * kColumnMargin;
-    int real_col_width = (available_width - total_spacing) / col_count;
-
-    bool need_full_relayout = (real_col_width != current_col_width_) || (col_heights_.size() != static_cast<size_t>(col_count));
+    const column_grid grid = calculate_columns(view_width);
+    bool need_full_relayout = (grid.width != current_col_width_) || (col_heights_.size() != static_cast<size_t>(grid.count));
 
     if (!need_full_relayout)
     {
         if (last_layout_index_ < all_models_.size())
         {
-            if (col_heights_.empty())
-            {
-                col_heights_.assign(col_count, kItemMargin);
-            }
-
             for (size_t i = last_layout_index_; i < all_models_.size(); ++i)
             {
                 layout_model& model = all_models_[i];
-
-                auto min_itr = std::min_element(col_heights_.begin(), col_heights_.end());
-                int min_col_idx = static_cast<int>(std::distance(col_heights_.begin(), min_itr));
-
-                int x = kItemMargin + (min_col_idx * (real_col_width + kColumnMargin));
-                int y = *min_itr;
-
-                double ratio = 1.0;
-                if (model.original_size.isValid() && model.original_size.width() > 0)
-                {
-                    ratio = static_cast<double>(model.original_size.height()) / model.original_size.width();
-                }
-                int h = std::max(1, static_cast<int>(real_col_width * ratio));
-
-                model.layout_rect = QRectF(x, y, real_col_width, h);
+                model.layout_rect = place_image(model.original_size, grid.width, col_heights_);
                 const int previous_bottom = i == 0 ? 0 : item_bottom_index_[i - 1];
-                item_bottom_index_[i] = std::max(previous_bottom, y + h);
-
-                col_heights_[min_col_idx] += (h + kItemMargin);
+                item_bottom_index_[i] = std::max(previous_bottom, static_cast<int>(model.layout_rect.bottom()));
             }
 
             last_layout_index_ = all_models_.size();
@@ -266,7 +312,7 @@ void waterfall_scene::layout_models(int view_width)
     }
 
     QFuture<layout_result> future =
-        QtConcurrent::run(calculate_layout_job, std::move(sizes), view_width, layout_generation_, kItemMargin, kColumnMargin, kMinColWidth);
+        QtConcurrent::run(calculate_layout_job, std::move(sizes), view_width, layout_generation_);
 
     is_laying_out_ = true;
     layout_watcher_.setFuture(future);
@@ -438,6 +484,10 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
 {
     int available = kMaxThumbnailTasks;
     const qreal dpr = views().isEmpty() ? 1.0 : views().first()->devicePixelRatioF();
+    const auto needed_width = [&](int index)
+    {
+        return std::max(1, qRound(all_models_[index].layout_rect.width() * dpr));
+    };
     std::vector<int> pending;
     for (auto it = active_items_.begin(); it != active_items_.end(); ++it)
     {
@@ -453,9 +503,9 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         else if (all_models_[it.key()].layout_rect.intersects(visible_rect) &&
                  (it.value()->state() == waterfall_item::load_state::empty ||
                   (it.value()->state() == waterfall_item::load_state::ready &&
-                   dpr > it.value()->requested_dpr() &&
-                   it.value()->pixmap().width() < all_models_[it.key()].original_size.width() &&
-                   it.value()->pixmap().width() < qRound(all_models_[it.key()].layout_rect.width() * dpr))))
+                   // 与请求宽度而非结果宽度比较，解码结果偏小或失败时不会反复请求。
+                   needed_width(it.key()) > it.value()->requested_width() * kThumbnailRefreshRatio &&
+                   it.value()->pixmap().width() < all_models_[it.key()].original_size.width())))
         {
             pending.push_back(it.key());
         }
@@ -494,9 +544,8 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         --available;
         const auto& model = all_models_[index];
         const quint64 id = ++request_counter_;
-        item->start_request(id, dpr);
-        const QSize size(std::max(1, qRound(model.layout_rect.width() * dpr)),
-                         std::max(1, qRound(model.layout_rect.height() * dpr)));
+        const QSize size(needed_width(index), std::max(1, qRound(model.layout_rect.height() * dpr)));
+        item->start_request(id, size.width());
         tasks.append({id, image_paths_.at(index), size, current_session_id_});
         priority.append(id);
     }
@@ -612,12 +661,14 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 
     if (wf_item != nullptr)
     {
+        // 菜单打开期间卡片可能被回收并绑定到其他图片。
+        const QString path = wf_item->get_path();
         QAction* copyPathAction = menu.addAction("复制图片路径");
-        connect(copyPathAction, &QAction::triggered, [wf_item]() { QGuiApplication::clipboard()->setText(wf_item->get_path()); });
+        connect(copyPathAction, &QAction::triggered, [path]() { QGuiApplication::clipboard()->setText(path); });
         QAction* revealPathAction = menu.addAction("在文件管理器中显示");
-        connect(revealPathAction, &QAction::triggered, this, [this, wf_item]() { emit request_reveal_path(wf_item->get_path()); });
+        connect(revealPathAction, &QAction::triggered, this, [this, path]() { emit request_reveal_path(path); });
         QAction* trashPathAction = menu.addAction("移到回收站");
-        connect(trashPathAction, &QAction::triggered, this, [this, wf_item]() { emit request_move_to_trash(wf_item->get_path()); });
+        connect(trashPathAction, &QAction::triggered, this, [this, path]() { emit request_move_to_trash(path); });
         menu.addSeparator();
     }
 

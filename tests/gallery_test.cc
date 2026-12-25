@@ -1,0 +1,662 @@
+#include <QClipboard>
+#include <QGraphicsSceneContextMenuEvent>
+#include <QMenu>
+#include <QScrollBar>
+#include <QSemaphore>
+#include <QSignalSpy>
+#include <QThreadPool>
+#include <QTimer>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include "test_main.h"
+#include "waterfall_item.h"
+#include "waterfall_scene.h"
+#include "waterfall_view.h"
+
+namespace
+{
+using card_map = QMap<QString, waterfall_item*>;
+using geometry_map = QMap<QString, QRectF>;
+
+// 占满全局线程池，使后台布局停在“进行中”。
+class pool_blocker
+{
+   public:
+    pool_blocker() : count_(QThreadPool::globalInstance()->maxThreadCount())
+    {
+        for (int i = 0; i < count_; ++i)
+        {
+            QThreadPool::globalInstance()->start([gate = gate_, started = started_]()
+            {
+                started->release();
+                gate->acquire();
+            });
+        }
+        started_->acquire(count_);
+    }
+    ~pool_blocker() { unblock(); }
+
+    void unblock()
+    {
+        gate_->release(count_);
+        count_ = 0;
+    }
+
+   private:
+    int count_;
+    std::shared_ptr<QSemaphore> gate_ = std::make_shared<QSemaphore>();
+    std::shared_ptr<QSemaphore> started_ = std::make_shared<QSemaphore>();
+};
+
+QString image_path(int index) { return QString("/nope/%1.png").arg(index); }
+
+QList<image_meta> make_images(int first, int count)
+{
+    QList<image_meta> images;
+    for (int i = first; i < first + count; ++i)
+    {
+        images.append({image_path(i), QSize(400, 200 + i % 7 * 100)});
+    }
+    return images;
+}
+
+card_map visible_cards(const waterfall_scene& scene)
+{
+    card_map cards;
+    for (auto* item : scene.items())
+    {
+        auto* card = dynamic_cast<waterfall_item*>(item);
+        if (card != nullptr && card->isVisible())
+        {
+            cards.insert(card->get_path(), card);
+        }
+    }
+    return cards;
+}
+
+geometry_map visible_geometry(const waterfall_scene& scene)
+{
+    geometry_map geometry;
+    const card_map cards = visible_cards(scene);
+    for (auto it = cards.cbegin(); it != cards.cend(); ++it)
+    {
+        geometry.insert(it.key(), it.value()->mapRectToScene(it.value()->boundingRect()).toAlignedRect());
+    }
+    return geometry;
+}
+
+// 从零加载同一批图片时的布局，作为增量操作的对照。
+geometry_map fresh_geometry(const QList<image_meta>& images, int width, const QSize& view_size)
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(view_size);
+    view.show();
+    scene.add_images(images);
+    scene.layout_models(width);
+    if (!QTest::qWaitFor([&]() { return qRound(scene.sceneRect().width()) == width; }))
+    {
+        return {};
+    }
+    return visible_geometry(scene);
+}
+
+QList<load_task> all_tasks(const QSignalSpy& requests)
+{
+    QList<load_task> tasks;
+    for (const auto& arguments : requests)
+    {
+        tasks += qvariant_cast<QList<load_task>>(arguments.first());
+    }
+    return tasks;
+}
+
+void finish_task(waterfall_scene& scene, const load_task& task, const QSize& size, const QColor& color = Qt::red)
+{
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(color);
+    scene.on_image_loaded(task.id, task.path, image, task.session_id);
+}
+
+QRectF visible_rect(const QGraphicsView& view)
+{
+    return view.mapToScene(view.viewport()->rect()).boundingRect();
+}
+}
+
+class gallery_test : public QObject
+{
+    Q_OBJECT
+
+   private slots:
+    void context_menu_keeps_path_data();
+    void context_menu_keeps_path();
+    void content_near_viewport_height_is_stable();
+    void widened_column_refreshes_thumbnail();
+    void widened_while_loading_refreshes_afterwards();
+    void small_width_change_keeps_thumbnail();
+    void refresh_does_not_loop_data();
+    void refresh_does_not_loop();
+    void remove_unknown_path();
+    void remove_reflows_cards_data();
+    void remove_reflows_cards();
+    void remove_during_layout_data();
+    void remove_during_layout();
+    void remove_keeps_scroll_position_data();
+    void remove_keeps_scroll_position();
+    void remove_selected_image();
+    void remove_with_inflight_requests();
+    void remove_during_scan();
+    void remove_until_empty();
+    void placement_is_independent_of_batches_data();
+    void placement_is_independent_of_batches();
+};
+
+void gallery_test::context_menu_keeps_path_data()
+{
+    QTest::addColumn<QString>("action_text");
+    QTest::newRow("trash") << QString("移到回收站");
+    QTest::newRow("reveal") << QString("在文件管理器中显示");
+    QTest::newRow("copy") << QString("复制图片路径");
+}
+
+void gallery_test::context_menu_keeps_path()
+{
+    QFETCH(QString, action_text);
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    scene.add_images(make_images(0, 400));
+    scene.layout_models(440);
+    QTRY_VERIFY(visible_cards(scene).contains(image_path(0)));
+
+    QString result;
+    connect(&scene, &waterfall_scene::request_move_to_trash, &scene, [&](const QString& path) { result = path; });
+    connect(&scene, &waterfall_scene::request_reveal_path, &scene, [&](const QString& path) { result = path; });
+    QGuiApplication::clipboard()->clear();
+
+    bool rebound = false;
+    QTimer::singleShot(0, &scene, [&]()
+    {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu == nullptr)
+        {
+            return;
+        }
+        scene.focus_path(image_path(300));
+        rebound = !visible_cards(scene).contains(image_path(0));
+        for (auto* action : menu->actions())
+        {
+            if (action->text() == action_text)
+            {
+                action->trigger();
+            }
+        }
+        menu->close();
+    });
+    QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+    event.setScenePos(visible_cards(scene).value(image_path(0))->sceneBoundingRect().center());
+    event.setScreenPos(QPoint(100, 100));
+    QApplication::sendEvent(&scene, &event);
+
+    QVERIFY(rebound);
+    QCOMPARE(action_text == "复制图片路径" ? QGuiApplication::clipboard()->text() : result, image_path(0));
+}
+
+void gallery_test::content_near_viewport_height_is_stable()
+{
+    QList<image_meta> images;
+    for (int i = 0; i < 8; ++i)
+    {
+        images.append({image_path(i), QSize(300, 500)});
+    }
+    waterfall_scene scene;
+    waterfall_view view;
+    view.setScene(&scene);
+    connect(&view, &waterfall_view::view_resized, &scene, &waterfall_scene::layout_models);
+
+    const auto content_height = [&](int width)
+    {
+        waterfall_scene probe;
+        probe.add_images(images);
+        probe.layout_models(width);
+        return QTest::qWaitFor([&]() { return qRound(probe.sceneRect().width()) == width; }) ?
+            probe.sceneRect().height() : -1;
+    };
+    // 取“无滚动条放不下、有滚动条放得下”的高度，滚动条按需显示时没有稳定解。
+    const int full_width = 1000;
+    const qreal tall = content_height(full_width);
+    const qreal low = content_height(full_width - view.verticalScrollBar()->sizeHint().width());
+    QVERIFY(low > 0 && tall - low > 4);
+
+    const int frame = 2 * view.frameWidth();
+    view.resize(full_width + frame, qRound((tall + low) / 2) + frame);
+    view.show();
+    scene.add_images(images);
+    scene.layout_models(view.viewport()->width());
+    QTRY_VERIFY(!visible_cards(scene).isEmpty());
+    QSignalSpy resized(&view, &waterfall_view::view_resized);
+    // 覆盖多个 150 毫秒的重排周期；首次显示允许一次重排。
+    QTest::qWait(900);
+    QVERIFY2(resized.size() <= 1, qPrintable(QString("relayouts=%1").arg(resized.size())));
+}
+
+void gallery_test::widened_column_refreshes_thumbnail()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    scene.add_images({{"photo.jpg", QSize(4000, 3000)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(requests.size(), 1);
+    const load_task first = all_tasks(requests).last();
+    finish_task(scene, first, first.target_size, Qt::red);
+
+    scene.layout_models(439);
+    QTRY_COMPARE(requests.size(), 2);
+    const load_task second = all_tasks(requests).last();
+    auto* card = visible_cards(scene).value("photo.jpg");
+    QCOMPARE(second.target_size.width(), qRound(card->sceneBoundingRect().width() * view.devicePixelRatioF()));
+    QVERIFY(second.target_size.width() > first.target_size.width() * 3 / 2);
+    QCOMPARE(card->pixmap().toImage().pixelColor(0, 0), QColor(Qt::red));
+    QCOMPARE(card->state(), waterfall_item::load_state::refreshing);
+
+    finish_task(scene, second, second.target_size, Qt::blue);
+    QCOMPARE(card->pixmap().toImage().pixelColor(0, 0), QColor(Qt::blue));
+    QCOMPARE(card->pixmap().width(), second.target_size.width());
+    QCOMPARE(requests.size(), 2);
+
+    // 变回窄列时已有像素足够，再次变宽也无需重载。
+    scene.layout_models(440);
+    QTRY_COMPARE(qRound(scene.sceneRect().width()), 440);
+    scene.layout_models(439);
+    QTRY_COMPARE(qRound(scene.sceneRect().width()), 439);
+    scene.update_viewport(visible_rect(view));
+    QCOMPARE(requests.size(), 2);
+}
+
+void gallery_test::widened_while_loading_refreshes_afterwards()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    scene.add_images({{"photo.jpg", QSize(4000, 3000)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(requests.size(), 1);
+    const load_task first = all_tasks(requests).last();
+    scene.layout_models(439);
+    QTRY_COMPARE(qRound(scene.sceneRect().width()), 439);
+    QCOMPARE(requests.size(), 1);
+    finish_task(scene, first, first.target_size);
+    QCOMPARE(requests.size(), 2);
+    QVERIFY(all_tasks(requests).last().target_size.width() > first.target_size.width());
+}
+
+void gallery_test::small_width_change_keeps_thumbnail()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(700, 600);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    scene.add_images(make_images(0, 6));
+    scene.layout_models(620);
+    QTRY_VERIFY(!requests.isEmpty());
+    for (const load_task& task : all_tasks(requests))
+    {
+        finish_task(scene, task, task.target_size);
+    }
+    const qsizetype initial = all_tasks(requests).size();
+    scene.layout_models(640);
+    QTRY_COMPARE(qRound(scene.sceneRect().width()), 640);
+    scene.update_viewport(visible_rect(view));
+    QCOMPARE(all_tasks(requests).size(), initial);
+}
+
+void gallery_test::refresh_does_not_loop_data()
+{
+    QTest::addColumn<QSize>("original");
+    QTest::addColumn<QString>("result");
+    QTest::addColumn<int>("expected");
+    QTest::newRow("small-original") << QSize(100, 75) << QString("original") << 1;
+    QTest::newRow("first-decode-fails") << QSize(4000, 3000) << QString("fail") << 1;
+    QTest::newRow("refresh-fails") << QSize(4000, 3000) << QString("refresh-fail") << 2;
+    QTest::newRow("rounded-narrower") << QSize(4000, 3000) << QString("rounded") << 2;
+    QTest::newRow("decoder-returns-less") << QSize(4000, 3000) << QString("less") << 2;
+}
+
+void gallery_test::refresh_does_not_loop()
+{
+    QFETCH(QSize, original);
+    QFETCH(QString, result);
+    QFETCH(int, expected);
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    qsizetype answered = 0;
+    const auto answer = [&]()
+    {
+        // 上限只用于让失控的循环以失败告终。
+        for (int round = 0; round < 10 && answered < all_tasks(requests).size(); ++round)
+        {
+            const load_task task = all_tasks(requests).at(answered++);
+            QSize size = task.target_size;
+            if (result == "fail" || (result == "refresh-fail" && answered > 1))
+            {
+                scene.on_image_loaded(task.id, task.path, QImage(), task.session_id);
+                continue;
+            }
+            if (result == "original")
+            {
+                size = original;
+            }
+            else if (result == "rounded")
+            {
+                size -= QSize(1, 1);
+            }
+            else if (result == "less")
+            {
+                size /= 4;
+            }
+            finish_task(scene, task, size);
+        }
+    };
+    scene.add_images({{"photo.jpg", original}});
+    scene.layout_models(440);
+    QTRY_COMPARE(requests.size(), 1);
+    answer();
+    scene.layout_models(439);
+    QTRY_COMPARE(qRound(scene.sceneRect().width()), 439);
+    for (int i = 0; i < 3; ++i)
+    {
+        answer();
+        scene.update_viewport(visible_rect(view));
+    }
+    QCOMPARE(all_tasks(requests).size(), expected);
+    if (result == "refresh-fail")
+    {
+        auto* card = visible_cards(scene).value("photo.jpg");
+        QCOMPARE(card->state(), waterfall_item::load_state::ready);
+        QCOMPARE(card->pixmap().toImage().pixelColor(0, 0), QColor(Qt::red));
+    }
+}
+
+void gallery_test::remove_unknown_path()
+{
+    waterfall_scene scene;
+    QVERIFY(!scene.remove_image(image_path(0)));
+    scene.add_images(make_images(0, 3));
+    QVERIFY(!scene.remove_image("/nope/missing.png"));
+    QCOMPARE(scene.get_all_paths().size(), 3);
+    // 尚未布局时也能移除。
+    QVERIFY(scene.remove_image(image_path(1)));
+    QCOMPARE(scene.get_all_paths(), QStringList({image_path(0), image_path(2)}));
+}
+
+void gallery_test::remove_reflows_cards_data()
+{
+    QTest::addColumn<int>("index");
+    QTest::newRow("first") << 0;
+    QTest::newRow("middle") << 4;
+    QTest::newRow("last") << 9;
+}
+
+void gallery_test::remove_reflows_cards()
+{
+    QFETCH(int, index);
+    const QSize view_size(500, 3000);
+    QList<image_meta> images = make_images(0, 10);
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(view_size);
+    view.show();
+    scene.add_images(images);
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).size(), images.size());
+
+    QVERIFY(scene.remove_image(images[index].path));
+    QVERIFY(!visible_cards(scene).contains(images[index].path));
+    QVERIFY(!scene.get_all_paths().contains(images[index].path));
+    images.removeAt(index);
+    const geometry_map expected = fresh_geometry(images, 440, view_size);
+    QCOMPARE(expected.size(), images.size());
+    QTRY_COMPARE(visible_geometry(scene), expected);
+}
+
+void gallery_test::remove_during_layout_data()
+{
+    QTest::addColumn<bool>("laid_out");
+    QTest::newRow("first-layout") << false;
+    QTest::newRow("resize") << true;
+}
+
+void gallery_test::remove_during_layout()
+{
+    QFETCH(bool, laid_out);
+    const QSize view_size(700, 3000);
+    QList<image_meta> images = make_images(0, 12);
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(view_size);
+    view.show();
+    scene.add_images(images);
+    if (laid_out)
+    {
+        scene.layout_models(440);
+        QTRY_COMPARE(visible_cards(scene).size(), images.size());
+    }
+
+    pool_blocker blocker;
+    scene.layout_models(640);
+    for (int index : {7, 2})
+    {
+        QVERIFY(scene.remove_image(images[index].path));
+        images.removeAt(index);
+    }
+    blocker.unblock();
+    const geometry_map expected = fresh_geometry(images, 640, view_size);
+    QCOMPARE(expected.size(), images.size());
+    QTRY_COMPARE(visible_geometry(scene), expected);
+}
+
+void gallery_test::remove_keeps_scroll_position_data()
+{
+    QTest::addColumn<int>("index");
+    QTest::newRow("above-viewport") << 10;
+    QTest::newRow("in-viewport") << 1000;
+    QTest::newRow("below-viewport") << 1900;
+}
+
+void gallery_test::remove_keeps_scroll_position()
+{
+    QFETCH(int, index);
+    waterfall_scene scene;
+    waterfall_view view;
+    view.setScene(&scene);
+    connect(&view, &waterfall_view::view_resized, &scene, &waterfall_scene::layout_models);
+    view.resize(800, 600);
+    view.show();
+    QSignalSpy resized(&view, &waterfall_view::view_resized);
+    QTRY_VERIFY(!resized.isEmpty());
+    scene.add_images(make_images(0, 2000));
+    scene.layout_models(view.viewport()->width());
+    QTRY_COMPARE(qRound(scene.sceneRect().width()), view.viewport()->width());
+    QVERIFY(scene.focus_path(image_path(1000)));
+    scene.clearSelection();
+
+    const auto offsets = [&]()
+    {
+        QMap<QString, qreal> result;
+        const card_map cards = visible_cards(scene);
+        for (auto it = cards.cbegin(); it != cards.cend(); ++it)
+        {
+            result.insert(it.key(), it.value()->sceneBoundingRect().center().y() - visible_rect(view).center().y());
+        }
+        return result;
+    };
+    const int scroll = view.verticalScrollBar()->value();
+    QVERIFY(scroll > 10 * view.viewport()->height());
+    QMap<QString, qreal> before = offsets();
+    before.remove(image_path(index));
+
+    QSignalSpy relayouts(&scene, &QGraphicsScene::sceneRectChanged);
+    QVERIFY(scene.remove_image(image_path(index)));
+    QTRY_VERIFY(!relayouts.isEmpty());
+    QVERIFY(std::abs(view.verticalScrollBar()->value() - scroll) < view.viewport()->height());
+    // 视口中央附近仍是同一张图。
+    const auto nearest = std::min_element(before.cbegin(), before.cend(),
+                                          [](qreal left, qreal right) { return std::abs(left) < std::abs(right); });
+    const QMap<QString, qreal> after = offsets();
+    QVERIFY(after.contains(nearest.key()));
+    QVERIFY(std::abs(after.value(nearest.key()) - nearest.value()) < view.viewport()->height() / 4.0);
+}
+
+void gallery_test::remove_selected_image()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    scene.add_images(make_images(0, 6));
+    scene.layout_models(440);
+    QTRY_VERIFY(visible_cards(scene).contains(image_path(1)));
+    QVERIFY(scene.focus_path(image_path(1)));
+    QCOMPARE(scene.selectedItems().size(), 1);
+
+    QSignalSpy selection(&scene, &QGraphicsScene::selectionChanged);
+    QVERIFY(scene.remove_image(image_path(1)));
+    QVERIFY(scene.selectedItems().isEmpty());
+    QVERIFY(!selection.isEmpty());
+    QVERIFY(scene.focusItem() == nullptr);
+    QTRY_VERIFY(visible_cards(scene).contains(image_path(2)));
+    QVERIFY(scene.focus_path(image_path(2)));
+    QCOMPARE(dynamic_cast<waterfall_item*>(scene.selectedItems().value(0))->get_path(), image_path(2));
+}
+
+void gallery_test::remove_with_inflight_requests()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 3000);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    QSignalSpy cancelled(&scene, &waterfall_scene::request_cancel_batch);
+    scene.add_images(make_images(0, 4));
+    scene.layout_models(440);
+    QTRY_COMPARE(all_tasks(requests).size(), 4);
+    const QList<load_task> tasks = all_tasks(requests);
+
+    QVERIFY(scene.remove_image(image_path(1)));
+    QCOMPARE(cancelled.size(), 1);
+    QCOMPARE(qvariant_cast<QList<QString>>(cancelled.first().first()), QList<QString>{image_path(1)});
+    const QMap<QString, QColor> colors{{image_path(0), Qt::red}, {image_path(1), Qt::black},
+                                       {image_path(2), Qt::green}, {image_path(3), Qt::blue}};
+    for (const load_task& task : tasks)
+    {
+        finish_task(scene, task, task.target_size, colors.value(task.path));
+    }
+    const card_map cards = visible_cards(scene);
+    QCOMPARE(cards.keys(), QStringList({image_path(0), image_path(2), image_path(3)}));
+    for (auto it = cards.cbegin(); it != cards.cend(); ++it)
+    {
+        QCOMPARE(it.value()->pixmap().toImage().pixelColor(0, 0), colors.value(it.key()));
+    }
+}
+
+void gallery_test::remove_during_scan()
+{
+    const QSize view_size(500, 4000);
+    QList<image_meta> images = make_images(0, 6);
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(view_size);
+    view.show();
+    scene.add_images(images);
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).size(), images.size());
+
+    QVERIFY(scene.remove_image(image_path(2)));
+    images.removeAt(2);
+    scene.add_images(make_images(6, 6));
+    images += make_images(6, 6);
+    scene.layout_models(440);
+    QCOMPARE(scene.get_all_paths().size(), images.size());
+    const geometry_map expected = fresh_geometry(images, 440, view_size);
+    QCOMPARE(expected.size(), images.size());
+    QTRY_COMPARE(visible_geometry(scene), expected);
+}
+
+void gallery_test::remove_until_empty()
+{
+    waterfall_scene scene;
+    waterfall_view view;
+    view.setScene(&scene);
+    view.resize(500, 300);
+    view.show();
+    scene.add_images(make_images(0, 6));
+    scene.layout_models(440);
+    QTRY_VERIFY(view.verticalScrollBar()->maximum() > 0);
+    for (int i = 0; i < 6; ++i)
+    {
+        QVERIFY(scene.remove_image(image_path(i)));
+    }
+    QVERIFY(scene.get_all_paths().isEmpty());
+    QVERIFY(visible_cards(scene).isEmpty());
+    QTRY_COMPARE(view.verticalScrollBar()->maximum(), 0);
+
+    scene.add_images(make_images(6, 1));
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).keys(), QStringList{image_path(6)});
+    QCOMPARE(visible_geometry(scene).first().topLeft(), QPointF(kItemMargin, kItemMargin));
+}
+
+void gallery_test::placement_is_independent_of_batches_data()
+{
+    QTest::addColumn<bool>("incremental");
+    QTest::newRow("single-batch") << false;
+    QTest::newRow("image-by-image") << true;
+}
+
+void gallery_test::placement_is_independent_of_batches()
+{
+    QFETCH(bool, incremental);
+    const QList<image_meta> images{{"a", QSize(100, 100)}, {"b", QSize(100, 200)}, {"c", QSize()},
+                                   {"d", QSize(1000, 1)}, {"e", QSize(100, 50)}, {"f", QSize(100, 100)}};
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 1000);
+    view.show();
+    if (incremental)
+    {
+        for (const image_meta& image : images)
+        {
+            scene.add_images({image});
+            scene.layout_models(440);
+            QTRY_VERIFY(visible_cards(scene).contains(image.path));
+        }
+    }
+    else
+    {
+        scene.add_images(images);
+        scene.layout_models(440);
+        QTRY_COMPARE(visible_cards(scene).size(), images.size());
+    }
+    const geometry_map expected{{"a", QRectF(10, 10, 205, 205)}, {"b", QRectF(225, 10, 205, 410)},
+                                {"c", QRectF(10, 225, 205, 205)}, {"d", QRectF(225, 430, 205, 1)},
+                                {"e", QRectF(10, 440, 205, 102)}, {"f", QRectF(225, 441, 205, 205)}};
+    QCOMPARE(visible_geometry(scene), expected);
+    QCOMPARE(scene.sceneRect(), QRectF(0, 0, 440, 706));
+}
+
+int main(int argc, char** argv) { return run_isolated_test<gallery_test>(argc, argv); }
+
+#include "gallery_test.moc"

@@ -20,6 +20,7 @@ class waterfall_scene : public QGraphicsScene
     Q_OBJECT
     friend class performance_probe;
     friend class correctness_test;
+    friend class gallery_test;
 
    public:
     explicit waterfall_scene(QObject* parent = nullptr);
@@ -31,6 +32,7 @@ class waterfall_scene : public QGraphicsScene
     void layout_models(int view_width);
     void update_viewport(const QRectF& visible_rect);
     bool focus_path(const QString& path);
+    bool remove_image(const QString& path);
     void set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths);
     void set_sort_state(int mode, bool descending);
     void set_empty_text(const QString& text);
@@ -85,6 +87,7 @@ class waterfall_scene : public QGraphicsScene
     QFutureWatcher<layout_result> layout_watcher_;
     bool is_laying_out_ = false;
     int pending_view_width_ = 0;
+    int layout_view_width_ = 0;
     QStringList recent_folder_paths_;
     QStringList recent_image_paths_;
     QString empty_text_ = "把文件夹拖到这里\n或点击左上角的打开图标";

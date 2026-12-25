@@ -28,6 +28,8 @@
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QScrollBar>
+#include <algorithm>
+#include <iterator>
 
 #include "main_window.h"
 #include "image_loader.h"
@@ -39,6 +41,13 @@
 #include "file_scanner.h"
 #include "window_title_bar.h"
 #include "shortcut_dialog.h"
+#include "file_size_text.h"
+
+QString file_manager_uri(const QString& path)
+{
+    // dbus-send 用逗号分隔数组元素，而逗号在 URI 中合法，编码时不会自动转义。
+    return QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded(QUrl::FullyEncoded)).replace(',', "%2C");
+}
 
 main_window::main_window(QWidget* parent) : QMainWindow(parent)
 {
@@ -117,27 +126,16 @@ void main_window::setup_ui()
             this,
             [this]()
             {
-                show_shortcuts_dialog(this,
-                                      {{"图库", "打开文件夹", "Ctrl+O"},
-                                       {"图库", "打开图片（快捷键）", "Ctrl+Shift+O"},
-                                       {"图库", "最近打开", "Ctrl+Alt+O"},
-                                       {"图库", "打开所选图片", "Enter / Space"},
-                                       {"图库", "向上 / 向下滚动", "K / J"},
-                                       {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
-                                       {"图库", "打开最近列表中的项目", "Alt+1…9"},
-                                       {"通用", "显示快捷键", "问号按钮 / F1"},
-                                       {"预览", "上一张 / 下一张", "H / L 或 ← / →"},
-                                       {"预览", "返回图库", "Q / Esc"},
-                                       {"预览", "放大 / 缩小", "+ / - 或 Ctrl+滚轮"},
-                                       {"预览", "适应窗口 / 1:1 / 适应宽度", "Ctrl+0 / 1 / 2"},
-                                       {"预览", "上一张 / 下一张", "Backspace / Space"},
-                                       {"预览", "首张 / 末张", "Home / End"},
-                                       {"预览", "后退 / 前进翻图", "鼠标侧键"},
-                                       {"预览", "左转 / 右转", "Ctrl+L / Ctrl+R"},
-                                       {"预览", "水平 / 垂直翻转", "Ctrl+H / Ctrl+Shift+H"},
-                                       {"预览", "幻灯片", "F5"},
-                                       {"预览", "全屏", "F11 / F"},
-                                       {"预览", "移到回收站", "Delete"}});
+                const QList<shortcut_entry> gallery_shortcuts = {
+                    {"图库", "打开文件夹", "Ctrl+O"},
+                    {"图库", "打开图片（快捷键）", "Ctrl+Shift+O"},
+                    {"图库", "最近打开", "Ctrl+Alt+O"},
+                    {"图库", "打开所选图片", "Enter / Space"},
+                    {"图库", "向上 / 向下滚动", "K / J"},
+                    {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
+                    {"图库", "打开最近列表中的项目", "Alt+1…9"},
+                    {"通用", "显示快捷键", "问号按钮 / F1"}};
+                show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts());
             });
 
     auto* toolbar = new QToolBar("浏览", this);
@@ -185,6 +183,8 @@ void main_window::setup_ui()
     view_ = new waterfall_view(this);
     view_->setFrameShape(QFrame::NoFrame);
     view_->setScene(scene_);
+    // 拖放由主窗口处理，图库视图不能拦截。
+    view_->setAcceptDrops(false);
     auto* open_selected_action = new QAction("打开所选图片", view_);
     open_selected_action->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter), QKeySequence(Qt::Key_Space)});
     open_selected_action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
@@ -451,17 +451,18 @@ void main_window::open_path(const QString& path, bool add_to_recent)
     if (file_info.isFile())
     {
         last_open_dir_ = file_info.absolutePath();
-        QStringList image_list = scene_->get_all_paths();
-        if (!image_list.contains(path))
-        {
-            image_list = {path};
-        }
-
         if (add_to_recent)
         {
             add_recent_path(path);
         }
-        show_image_viewer(path, image_list);
+        if (scene_->get_all_paths().contains(path))
+        {
+            on_image_double_clicked(path);
+        }
+        else
+        {
+            show_image_viewer(path, {path});
+        }
         return;
     }
 
@@ -473,6 +474,7 @@ void main_window::open_path(const QString& path, bool add_to_recent)
     scene_->clear_items();
     scene_->set_empty_text("正在查找图片…");
     total_count_ = 0;
+    trashed_before_listed_.clear();
     scan_duration_ = 0;
     info_label_->clear();
 
@@ -543,8 +545,9 @@ void main_window::show_recent_menu(const QPoint& global_pos)
     menu.exec(global_pos);
 }
 
-void main_window::show_image_viewer(const QString& path, const QStringList& image_list)
+void main_window::show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id)
 {
+    viewer_scan_session_id_ = scan_session_id;
     if (viewer_window_ == nullptr)
     {
         viewer_window_ = new image_viewer_window(this);
@@ -580,14 +583,26 @@ void main_window::on_scan_batch_received(const QList<image_meta>& batch, int ses
         return;
     }
 
-    scene_->add_images(batch);
-    total_count_ += static_cast<int>(batch.size());
+    // 批次排队期间，其中的图片可能已被移到回收站。
+    QList<image_meta> images;
+    std::copy_if(batch.cbegin(), batch.cend(), std::back_inserter(images),
+                 [this](const image_meta& image) { return !trashed_before_listed_.contains(image.path); });
+
+    scene_->add_images(images);
+    total_count_ += static_cast<int>(images.size());
+    if (viewer_window_ != nullptr && viewer_scan_session_id_ == session_id)
+    {
+        QStringList paths;
+        std::transform(images.cbegin(), images.cend(), std::back_inserter(paths),
+                       [](const image_meta& image) { return image.path; });
+        viewer_window_->append_images(paths);
+    }
     scan_progress_->setValue(total_count_);
     scene_->layout_models(view_->viewport()->width());
     update_status_bar();
 }
 
-void main_window::on_scan_all_finished(int total, qint64 duration, int session_id)
+void main_window::on_scan_all_finished(int /*total*/, qint64 duration, int session_id)
 {
     if (session_id != current_scan_session_id_)
     {
@@ -597,8 +612,8 @@ void main_window::on_scan_all_finished(int total, qint64 duration, int session_i
     scan_duration_ = duration;
     is_scanning_ = false;
     scan_progress_->hide();
-    total_count_ = total;
-    if (total == 0)
+    // 扫描器的总数可能包含已删除的图片，以逐批累计的数量为准。
+    if (total_count_ == 0)
     {
         scene_->set_empty_text("此文件夹没有可读取的图片");
     }
@@ -639,29 +654,19 @@ void main_window::on_selection_changed()
 
     QFileInfo file_info(item->get_path());
     QString file_name = file_info.fileName();
-    qint64 file_bytes = file_info.size();
     QSize img_size = item->get_original_size();
 
-    QString size_str;
-    if (file_bytes < 1024)
-    {
-        size_str = QString("%1 B").arg(file_bytes);
-    }
-    else if (file_bytes < static_cast<qint64>(1024 * 1024))
-    {
-        size_str = QString("%1 KB").arg(static_cast<double>(file_bytes) / 1024.0, 0, 'f', 1);
-    }
-    else
-    {
-        size_str = QString("%1 MB").arg(static_cast<double>(file_bytes) / (1024.0 * 1024.0), 0, 'f', 2);
-    }
-
-    info_label_->setText(QString("%1 | %2x%3 | %4").arg(file_name).arg(img_size.width()).arg(img_size.height()).arg(size_str));
+    // 一次替换全部占位符，避免文件名中的 %2 等被当成占位符。
+    info_label_->setText(QString("%1 | %2x%3 | %4")
+                             .arg(file_name,
+                                  QString::number(img_size.width()),
+                                  QString::number(img_size.height()),
+                                  file_size_text(file_info.size())));
 }
 
 void main_window::on_image_double_clicked(const QString& path)
 {
-    show_image_viewer(path, scene_->get_all_paths());
+    show_image_viewer(path, scene_->get_all_paths(), current_scan_session_id_);
 }
 
 void main_window::on_open_recent_path(const QString& path)
@@ -689,7 +694,7 @@ void main_window::on_reveal_path(const QString& path)
         const QString dbus_send = QStandardPaths::findExecutable("dbus-send");
         if (!dbus_send.isEmpty())
         {
-            const QString uri = QUrl::fromLocalFile(file_info.absoluteFilePath()).toString();
+            const QString uri = file_manager_uri(file_info.absoluteFilePath());
             handled = QProcess::startDetached(
                 dbus_send,
                 {"--session",
@@ -744,10 +749,21 @@ void main_window::on_move_path_to_trash(const QString& path)
         viewer_window_->remove_image_path(path);
     }
 
-    if (!current_root_path_.isEmpty() && QFileInfo::exists(current_root_path_))
+    if (!scene_->remove_image(path))
     {
-        open_path(current_root_path_, false);
+        if (is_scanning_)
+        {
+            trashed_before_listed_.insert(path);
+        }
+        return;
     }
+
+    --total_count_;
+    if (total_count_ == 0 && !is_scanning_)
+    {
+        scene_->set_empty_text("此文件夹没有可读取的图片");
+    }
+    update_status_bar();
 }
 
 void main_window::closeEvent(QCloseEvent* event)

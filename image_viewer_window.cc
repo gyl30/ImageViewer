@@ -28,7 +28,9 @@
 #include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
+#include "capture_info.h"
 #include "common_types.h"
+#include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "window_title_bar.h"
 #include "shortcut_dialog.h"
@@ -146,6 +148,7 @@ void image_viewer_window::setup_ui()
 
     image_info_label_ = new QLabel(this);
     image_info_label_->setObjectName("status_image_info");
+    image_info_label_->setTextFormat(Qt::PlainText);
     image_info_label_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     image_info_label_->setMargin(0);
     statusBar()->addWidget(image_info_label_);
@@ -258,7 +261,7 @@ void image_viewer_window::setup_ui()
         slideshow_action_->setIcon(toolbar_icon(playing ? ":/icons/pause.svg" : ":/icons/play.svg"));
         slideshow_action_->setToolTip(playing ? "暂停幻灯片（F5）" : "播放幻灯片（F5）");
     });
-    connect(slideshow_action_, &QAction::triggered, this, &image_viewer_window::toggle_slideshow);
+    connect(slideshow_action_, &QAction::toggled, this, &image_viewer_window::update_slideshow_timer);
 
     auto* spacer = new QWidget(toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -299,20 +302,9 @@ void image_viewer_window::setup_ui()
             this,
             [this]()
             {
-                show_shortcuts_dialog(this,
-                                      {{"预览", "上一张 / 下一张", "H / L 或 ← / →"},
-                                       {"预览", "返回图库", "Q / Esc"},
-                                       {"预览", "放大 / 缩小", "+ / - 或 Ctrl+滚轮"},
-                                       {"预览", "适应窗口 / 1:1 / 适应宽度", "Ctrl+0 / 1 / 2"},
-                                       {"预览", "上一张 / 下一张", "Backspace / Space"},
-                                       {"预览", "首张 / 末张", "Home / End"},
-                                       {"预览", "后退 / 前进翻图", "鼠标侧键"},
-                                       {"预览", "移到回收站", "Delete"},
-                                       {"预览", "左转 / 右转", "Ctrl+L / Ctrl+R"},
-                                       {"预览", "水平 / 垂直翻转", "Ctrl+H / Ctrl+Shift+H"},
-                                       {"预览", "幻灯片", "F5"},
-                                       {"预览", "全屏", "F11 / F"},
-                                       {"预览", "显示快捷键", "问号按钮 / F1"}});
+                auto entries = preview_shortcuts();
+                entries.append({"预览", "显示快捷键", "问号按钮 / F1"});
+                show_shortcuts_dialog(this, entries);
             });
 
     addAction(fit_window_action_);
@@ -328,6 +320,7 @@ void image_viewer_window::setup_ui()
     update_view_mode_actions();
 
     slideshow_timer_ = new QTimer(this);
+    slideshow_timer_->setSingleShot(true);
     slideshow_timer_->setInterval(slideshow_interval_ms_);
     connect(slideshow_timer_, &QTimer::timeout, this, &image_viewer_window::advance_slideshow);
 
@@ -337,6 +330,7 @@ void image_viewer_window::setup_ui()
 
 void image_viewer_window::set_image_path(const QString& path)
 {
+    slideshow_timer_->stop();
     current_path_ = path;
     has_manual_zoom_ = false;
     image_info_label_->clear();
@@ -361,15 +355,16 @@ void image_viewer_window::set_image_path(const QString& path)
         return;
     }
 
-    if (!loading_path_.isEmpty())
-    {
-        return;
-    }
     load_image(path);
 }
 
 void image_viewer_window::load_image(const QString& path)
 {
+    // 正在进行的解码结束后会改为加载当前图片。
+    if (!loading_path_.isEmpty())
+    {
+        return;
+    }
     loading_path_ = path;
     const QFileInfo source(path);
     const QDateTime modified = source.lastModified();
@@ -416,10 +411,10 @@ void image_viewer_window::load_image(const QString& path)
                     scene_->setSceneRect(text_item->sceneBoundingRect());
                     view_->resetTransform();
                     view_->centerOn(text_item);
-
+                    update_slideshow_timer();
                     return;
                 }
-                display_image(std::move(image), path);
+                display_image(QPixmap::fromImage(std::move(image)), path);
             });
 
     image_watcher_->setFuture(QtConcurrent::run(load_image_file, path));
@@ -428,8 +423,13 @@ void image_viewer_window::load_image(const QString& path)
 void image_viewer_window::set_image_list(const QStringList& paths)
 {
     image_list_ = paths;
-    update_index_from_path();
-    update_navigation_buttons();
+    update_position();
+}
+
+void image_viewer_window::append_images(const QStringList& paths)
+{
+    image_list_.append(paths);
+    update_position();
 }
 
 void image_viewer_window::remove_image_path(const QString& path)
@@ -453,8 +453,7 @@ void image_viewer_window::remove_image_path(const QString& path)
 
     if (!removing_current)
     {
-        update_index_from_path();
-        update_navigation_buttons();
+        update_position();
         return;
     }
 
@@ -504,37 +503,44 @@ void image_viewer_window::save_settings() const
     settings.setValue("viewer_window/slideshow_loop_enabled", slideshow_loop_enabled_);
 }
 
-void image_viewer_window::display_image(QImage image, const QString& path)
+void image_viewer_window::display_image(const QPixmap& pixmap, const QString& path)
 {
-    QPixmap pixmap = QPixmap::fromImage(std::move(image));
     image_item_ = scene_->addPixmap(pixmap);
-    scene_->setSceneRect(pixmap.rect());
-    rotation_degrees_ = 0;
-    flip_horizontal_ = false;
-    flip_vertical_ = false;
+    orientation_.reset();
+    has_manual_zoom_ = false;
     apply_image_transform();
     update_image_status(path, pixmap.size());
+    update_title();
+    update_slideshow_timer();
+}
 
-    if (image_item_ != nullptr)
+void image_viewer_window::update_title()
+{
+    if (image_item_ == nullptr)
     {
-        has_manual_zoom_ = false;
-        apply_auto_view();
+        return;
     }
 
+    const QSize size = image_item_->pixmap().size();
+    // 一次替换全部占位符，避免文件名中的 %1 等内容被再次替换。
     setWindowTitle(QString("Viewer - %1 (%2x%3) [%4/%5]")
-                       .arg(QFileInfo(path).fileName())
-                       .arg(pixmap.width())
-                       .arg(pixmap.height())
-                       .arg(current_index_ + 1)
-                       .arg(image_list_.size()));
+                       .arg(QFileInfo(current_path_).fileName(),
+                            QString::number(size.width()),
+                            QString::number(size.height()),
+                            QString::number(current_index_ + 1),
+                            QString::number(image_list_.size())));
+}
 
+void image_viewer_window::update_position()
+{
+    update_index_from_path();
+    update_navigation_buttons();
+    update_title();
 }
 
 void image_viewer_window::update_image_status(const QString& path, const QSize& image_size)
 {
     QFileInfo file_info(path);
-    const qint64 file_size = file_info.size();
-
     QImageReader reader(path);
     const QSize source_size = reader.size();
     QString image_format = QString::fromLatin1(reader.format()).toUpper();
@@ -543,23 +549,13 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
         image_format = file_info.suffix().toUpper();
     }
 
-    QString size_str;
-    if (file_size < 1024)
+    const auto first_text =
+        [&reader](const QString& captured, std::initializer_list<const char*> keys)
     {
-        size_str = QString("%1 B").arg(file_size);
-    }
-    else if (file_size < static_cast<qint64>(1024 * 1024))
-    {
-        size_str = QString("%1 KB").arg(static_cast<double>(file_size) / 1024.0, 0, 'f', 1);
-    }
-    else
-    {
-        size_str = QString("%1 MB").arg(static_cast<double>(file_size) / (1024.0 * 1024.0), 0, 'f', 2);
-    }
-
-    const auto read_text =
-        [&reader](std::initializer_list<const char*> keys)
-    {
+        if (!captured.isEmpty())
+        {
+            return captured;
+        }
         for (const char* key : keys)
         {
             const QString value = reader.text(QString::fromLatin1(key)).trimmed();
@@ -571,15 +567,16 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
         return QString();
     };
 
-    const QString capture_time = read_text({"DateTimeOriginal", "DateTimeDigitized", "DateTime"});
-    const QString camera_make = read_text({"Make"});
-    const QString camera_model = read_text({"Model", "CameraModelName"});
+    const capture_info info = read_capture_info(path);
+    const QString capture_time = first_text(info.time, {"DateTimeOriginal", "DateTimeDigitized", "DateTime"});
+    const QString camera_make = first_text(info.make, {"Make"});
+    const QString camera_model = first_text(info.model, {"Model", "CameraModelName"});
 
     QStringList info_parts = {
         file_info.fileName(),
         image_format,
         QString("%1x%2").arg(image_size.width()).arg(image_size.height()),
-        size_str};
+        file_size_text(file_info.size())};
 
     if (!capture_time.isEmpty())
     {
@@ -633,10 +630,7 @@ void image_viewer_window::apply_image_transform()
 
     image_item_->setTransformOriginPoint(image_item_->boundingRect().center());
 
-    QTransform transform;
-    transform.scale(flip_horizontal_ ? -1.0 : 1.0, flip_vertical_ ? -1.0 : 1.0);
-    transform.rotate(rotation_degrees_);
-    image_item_->setTransform(transform);
+    image_item_->setTransform(orientation_);
     scene_->setSceneRect(image_item_->sceneBoundingRect());
 
     if (has_manual_zoom_)
@@ -669,11 +663,7 @@ void image_viewer_window::start_movie(const QString& path)
     if (!movie_->isValid())
     {
         clear_movie();
-        setWindowTitle("无法读取动图");
-        scene_->clear();
-        image_item_ = nullptr;
-        image_info_label_->setText("文件损坏或不支持动画解码");
-        zoom_label_->clear();
+        load_image(path);
         return;
     }
 
@@ -695,23 +685,25 @@ void image_viewer_window::start_movie(const QString& path)
 
                 if (image_item_ == nullptr)
                 {
-                    image_item_ = scene_->addPixmap(pixmap);
-                    rotation_degrees_ = 0;
-                    flip_horizontal_ = false;
-                    flip_vertical_ = false;
-                    update_image_status(path, pixmap.size());
-                    apply_image_transform();
-                    setWindowTitle(QString("Viewer - %1 (%2x%3) [%4/%5]")
-                                       .arg(QFileInfo(path).fileName())
-                                       .arg(pixmap.width())
-                                       .arg(pixmap.height())
-                                       .arg(current_index_ + 1)
-                                       .arg(image_list_.size()));
+                    display_image(pixmap, path);
                     return;
                 }
 
                 image_item_->setPixmap(pixmap);
                 scene_->setSceneRect(image_item_->sceneBoundingRect());
+            });
+
+    // 没有任何可解码帧时交给静态解码，由它统一显示图片或失败提示。
+    connect(movie_,
+            &QMovie::finished,
+            this,
+            [this, path]()
+            {
+                if (image_item_ == nullptr)
+                {
+                    clear_movie();
+                    load_image(path);
+                }
             });
 
     movie_->start();
@@ -931,49 +923,41 @@ void image_viewer_window::set_fit_width_mode()
 
 void image_viewer_window::toggle_full_screen()
 {
-    if (isFullScreen())
+    if (!isFullScreen())
     {
-        showNormal();
+        maximized_before_full_screen_ = isMaximized();
+        showFullScreen();
+    }
+    else if (maximized_before_full_screen_)
+    {
+        showMaximized();
     }
     else
     {
-        showFullScreen();
+        showNormal();
     }
     update_view_mode_actions();
 }
 
-void image_viewer_window::rotate_left()
+void image_viewer_window::rotate_left() { change_orientation(QTransform().rotate(-90)); }
+
+void image_viewer_window::rotate_right() { change_orientation(QTransform().rotate(90)); }
+
+void image_viewer_window::flip_horizontal() { change_orientation(QTransform::fromScale(-1, 1)); }
+
+void image_viewer_window::flip_vertical() { change_orientation(QTransform::fromScale(1, -1)); }
+
+void image_viewer_window::change_orientation(const QTransform& screen_change)
 {
-    rotation_degrees_ = (rotation_degrees_ + 270) % 360;
+    // 右乘使新变换作用于当前画面，因此始终以屏幕方向为准。
+    orientation_ *= screen_change;
     apply_image_transform();
 }
 
-void image_viewer_window::rotate_right()
+void image_viewer_window::update_slideshow_timer()
 {
-    rotation_degrees_ = (rotation_degrees_ + 90) % 360;
-    apply_image_transform();
-}
-
-void image_viewer_window::flip_horizontal()
-{
-    flip_horizontal_ = !flip_horizontal_;
-    apply_image_transform();
-}
-
-void image_viewer_window::flip_vertical()
-{
-    flip_vertical_ = !flip_vertical_;
-    apply_image_transform();
-}
-
-void image_viewer_window::toggle_slideshow()
-{
-    if (slideshow_timer_ == nullptr)
-    {
-        return;
-    }
-
-    if (slideshow_action_->isChecked())
+    // 场景为空表示仍在加载，显示图片或失败提示后会再次调用。
+    if (slideshow_action_->isChecked() && !scene_->items().isEmpty())
     {
         slideshow_timer_->start();
     }
@@ -1015,26 +999,21 @@ void image_viewer_window::configure_slideshow_interval()
 
 void image_viewer_window::advance_slideshow()
 {
-    if (current_index_ < 0 || image_list_.empty())
+    const auto count = static_cast<ptrdiff_t>(image_list_.size());
+    const bool at_end = current_index_ >= count - 1;
+    if (current_index_ < 0 || (at_end && !slideshow_loop_enabled_))
     {
-        slideshow_timer_->stop();
         slideshow_action_->setChecked(false);
         return;
     }
 
-    if (current_index_ >= static_cast<ptrdiff_t>(image_list_.size()) - 1)
+    if (count == 1)
     {
-        if (slideshow_loop_enabled_)
-        {
-            set_image_path(image_list_.constFirst());
-            return;
-        }
-        slideshow_timer_->stop();
-        slideshow_action_->setChecked(false);
+        update_slideshow_timer();
         return;
     }
 
-    load_next_image();
+    set_image_path(at_end ? image_list_.constFirst() : image_list_.at(current_index_ + 1));
 }
 
 void image_viewer_window::navigate_image(int delta)
@@ -1114,8 +1093,7 @@ void image_viewer_window::keyPressEvent(QKeyEvent* event)
     {
         if (isFullScreen())
         {
-            showNormal();
-            update_view_mode_actions();
+            toggle_full_screen();
         }
         else
         {
@@ -1145,14 +1123,7 @@ void image_viewer_window::closeEvent(QCloseEvent* event)
     current_path_.clear();
     image_list_ = QStringList();
     current_index_ = -1;
-    if (slideshow_timer_ != nullptr)
-    {
-        slideshow_timer_->stop();
-    }
     slideshow_action_->setChecked(false);
-    rotation_degrees_ = 0;
-    flip_horizontal_ = false;
-    flip_vertical_ = false;
     image_info_label_->clear();
     zoom_label_->clear();
     has_manual_zoom_ = false;

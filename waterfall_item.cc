@@ -54,10 +54,10 @@ void waterfall_item::bind_model(const layout_model& model, int index, const QStr
     setVisible(true);
 }
 
-void waterfall_item::start_request(quint64 id, qreal dpr)
+void waterfall_item::start_request(quint64 id, int width)
 {
     current_request_id_ = id;
-    requested_dpr_ = dpr;
+    requested_width_ = width;
     state_ = state_ == load_state::ready ? load_state::refreshing : load_state::loading;
 }
 
@@ -68,7 +68,7 @@ void waterfall_item::reset()
     path_.clear();
     original_size_ = QSize();
     current_request_id_ = 0;
-    requested_dpr_ = 0;
+    requested_width_ = 0;
     is_hovered_ = false;
 
     setPixmap(get_placeholder());

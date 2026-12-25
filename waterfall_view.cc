@@ -7,6 +7,8 @@ waterfall_view::waterfall_view(QWidget* parent) : QGraphicsView(parent)
 {
     setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // 按需显示会改变视口宽度并触发重排，内容高度接近视口时将反复切换。
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
     setDragMode(QGraphicsView::ScrollHandDrag);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
 

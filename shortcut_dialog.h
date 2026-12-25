@@ -13,6 +13,7 @@ struct shortcut_entry
     QString keys;
 };
 
+QList<shortcut_entry> preview_shortcuts();
 void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries);
 
 #endif

@@ -1,0 +1,383 @@
+#include "test_main.h"
+
+#include <QAbstractButton>
+#include <QAction>
+#include <QDialog>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QLabel>
+#include <QMessageBox>
+#include <QMimeData>
+#include <QRegularExpression>
+#include <QScrollBar>
+#include <QTableWidget>
+#include <QTimer>
+#include <QUrl>
+#include "file_scanner.h"
+#include "file_size_text.h"
+#include "image_viewer_window.h"
+#include "main_window.h"
+#include "shortcut_dialog.h"
+#include "waterfall_scene.h"
+#include "waterfall_view.h"
+
+class window_test : public QObject
+{
+    Q_OBJECT
+
+   private slots:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void drop_folder_on_gallery();
+    void trash_keeps_gallery_position();
+    void trash_last_image_shows_empty_text();
+    void trash_foreign_image_keeps_gallery();
+    void trash_listed_image_while_scanning();
+    void trash_queued_image_while_scanning();
+    void preview_follows_running_scan();
+    void preview_ignores_scan_data();
+    void preview_ignores_scan();
+    void selection_info_keeps_percent_sequences();
+    void file_manager_uri_escapes_separators();
+    void reveal_path_with_comma();
+    void shortcut_table_lists_preview_shortcuts();
+
+   private:
+    QString add_image(const QString& relative_path);
+    void open_folder(const QString& path);
+    int begin_manual_scan();
+    void trash(const QString& path);
+    [[nodiscard]] QString status_text() const;
+    [[nodiscard]] QString preview_position() const;
+
+    QTemporaryDir* directory_ = nullptr;
+    main_window* window_ = nullptr;
+};
+
+void window_test::initTestCase()
+{
+    qRegisterMetaType<QList<image_meta>>();
+}
+
+void window_test::init()
+{
+    directory_ = new QTemporaryDir();
+    QVERIFY(directory_->isValid());
+    window_ = new main_window();
+    window_->resize(1000, 700);
+    window_->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window_));
+}
+
+void window_test::cleanup()
+{
+    delete window_;
+    window_ = nullptr;
+    delete directory_;
+    directory_ = nullptr;
+}
+
+QString window_test::add_image(const QString& relative_path)
+{
+    const QString path = directory_->filePath(relative_path);
+    QImage image(40, 30, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()) || !image.save(path))
+    {
+        qFatal("无法创建测试图片 %s", qPrintable(path));
+    }
+    return path;
+}
+
+void window_test::open_folder(const QString& path)
+{
+    window_->open_path(path, false);
+    QTRY_VERIFY(!window_->is_scanning_);
+    QTRY_VERIFY(window_->scene_->focus_path(window_->scene_->get_all_paths().constFirst()));
+}
+
+// 停掉真实扫描器并手动投递批次，使“扫描进行中”可以稳定复现。
+int window_test::begin_manual_scan()
+{
+    window_->open_path(directory_->path(), false);
+    window_->current_scan_session_id_ = window_->file_scanner_->stop_scan();
+    return window_->current_scan_session_id_;
+}
+
+void window_test::trash(const QString& path)
+{
+    QTimer confirm;
+    confirm.setInterval(10);
+    connect(&confirm, &QTimer::timeout, this, []()
+    {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (box == nullptr)
+        {
+            return;
+        }
+        auto* yes = box->button(QMessageBox::Yes);
+        (yes != nullptr ? yes : box->button(QMessageBox::Ok))->click();
+    });
+    confirm.start();
+    emit window_->scene_->request_move_to_trash(path);
+    QVERIFY(!QFileInfo::exists(path));
+}
+
+QString window_test::status_text() const
+{
+    return window_->findChild<QLabel*>("status_message")->text();
+}
+
+QString window_test::preview_position() const
+{
+    static const QRegularExpression pattern("^\\d+ / \\d+$");
+    for (const auto* label : window_->viewer_window_->findChildren<QLabel*>())
+    {
+        if (pattern.match(label->text()).hasMatch())
+        {
+            return label->text();
+        }
+    }
+    return {};
+}
+
+void window_test::drop_folder_on_gallery()
+{
+    const QString image = add_image("folder/a.png");
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(QFileInfo(image).absolutePath())});
+    QWidget* target = window_->view_->viewport();
+    QDragEnterEvent enter(QPoint(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(target, &enter);
+    QDropEvent drop(QPointF(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(target, &drop);
+    QTRY_COMPARE(window_->scene_->get_all_paths(), QStringList{image});
+}
+
+void window_test::trash_keeps_gallery_position()
+{
+    for (int i = 0; i < 200; ++i)
+    {
+        add_image(QString("%1.png").arg(i, 3, 10, QChar('0')));
+    }
+    open_folder(directory_->path());
+    const QString removed = directory_->filePath("150.png");
+    QVERIFY(window_->scene_->focus_path(removed));
+    const auto* bar = window_->view_->verticalScrollBar();
+    const int before = bar->value();
+    QStringList remaining = window_->scene_->get_all_paths();
+    remaining.removeOne(removed);
+    QVERIFY(before > window_->view_->viewport()->height());
+
+    trash(removed);
+
+    // 立即检查，确认没有清空后重扫。
+    QCOMPARE(window_->scene_->get_all_paths(), remaining);
+    QVERIFY(status_text().contains("199 张图片"));
+    // 布局可能异步完成；允许锚点图片移动不到一屏。
+    QTRY_VERIFY2(qAbs(bar->value() - before) < window_->view_->viewport()->height(),
+                 qPrintable(QString("%1 -> %2").arg(before).arg(bar->value())));
+}
+
+void window_test::trash_last_image_shows_empty_text()
+{
+    const QString image = add_image("only.png");
+    open_folder(directory_->path());
+
+    trash(image);
+
+    QTRY_VERIFY(window_->scene_->get_all_paths().isEmpty());
+    QTRY_VERIFY(!window_->is_scanning_);
+    QVERIFY(status_text().contains("此文件夹没有可读取的图片"));
+    const QImage shown = window_->view_->viewport()->grab().toImage();
+    window_->scene_->set_empty_text("此文件夹没有可读取的图片");
+    QCOMPARE(window_->view_->viewport()->grab().toImage(), shown);
+}
+
+void window_test::trash_foreign_image_keeps_gallery()
+{
+    add_image("gallery/a.png");
+    const QString last = add_image("gallery/b.png");
+    const QString foreign = add_image("other/c.png");
+    open_folder(directory_->filePath("gallery"));
+    const QStringList paths = window_->scene_->get_all_paths();
+    const QString status = status_text();
+    QVERIFY(window_->scene_->focus_path(last));
+    window_->open_path(foreign, false);
+
+    trash(foreign);
+
+    QCOMPARE(window_->scene_->get_all_paths(), paths);
+    QCOMPARE(window_->scene_->selectedItems().size(), 1);
+    QCOMPARE(status_text(), status);
+}
+
+void window_test::trash_listed_image_while_scanning()
+{
+    const QString first = add_image("1.png");
+    const QString second = add_image("2.png");
+    const QString third = add_image("3.png");
+    const int session = begin_manual_scan();
+    window_->on_scan_batch_received({{first, QSize(40, 30)}, {second, QSize(40, 30)}}, session);
+
+    trash(first);
+    QVERIFY(status_text().contains("正在读取图片信息… 1 张"));
+    window_->on_scan_batch_received({{third, QSize(40, 30)}}, session);
+    window_->on_scan_all_finished(3, 10, session);
+
+    QCOMPARE(window_->scene_->get_all_paths(), (QStringList{second, third}));
+    QVERIFY(status_text().contains("2 张图片"));
+}
+
+void window_test::trash_queued_image_while_scanning()
+{
+    const QString first = add_image("1.png");
+    const QString second = add_image("2.png");
+    const QString third = add_image("3.png");
+    const int session = begin_manual_scan();
+    window_->on_scan_batch_received({{first, QSize(40, 30)}}, session);
+    window_->on_image_double_clicked(first);
+
+    trash(second);
+    window_->on_scan_batch_received({{second, QSize(40, 30)}, {third, QSize(40, 30)}}, session);
+    window_->on_scan_all_finished(3, 10, session);
+
+    QCOMPARE(window_->scene_->get_all_paths(), (QStringList{first, third}));
+    QVERIFY(status_text().contains("2 张图片"));
+    QCOMPARE(preview_position(), QString("1 / 2"));
+}
+
+void window_test::preview_follows_running_scan()
+{
+    const QString first = add_image("1.png");
+    const QString second = add_image("2.png");
+    const QString third = add_image("3.png");
+    const int session = begin_manual_scan();
+    window_->on_scan_batch_received({{first, QSize(40, 30)}}, session);
+    window_->open_path(first, false);
+    QCOMPARE(preview_position(), QString("1 / 1"));
+
+    window_->on_scan_batch_received({{second, QSize(40, 30)}, {third, QSize(40, 30)}}, session);
+
+    QCOMPARE(preview_position(), QString("1 / 3"));
+}
+
+void window_test::preview_ignores_scan_data()
+{
+    QTest::addColumn<QString>("source");
+    QTest::newRow("external") << "external";
+    QTest::newRow("folder") << "folder";
+    QTest::newRow("sort") << "sort";
+}
+
+void window_test::preview_ignores_scan()
+{
+    QFETCH(QString, source);
+    const QString first = add_image("gallery/1.png");
+    add_image("gallery/2.png");
+    const QString other = add_image("other/3.png");
+    if (source == "external")
+    {
+        window_->open_path(directory_->filePath("gallery"), false);
+        window_->open_path(other, false);
+    }
+    else
+    {
+        const int session = begin_manual_scan();
+        window_->on_scan_batch_received({{first, QSize(40, 30)}}, session);
+        window_->on_image_double_clicked(first);
+        if (source == "folder")
+        {
+            window_->open_path(directory_->filePath("other"), false);
+        }
+        else
+        {
+            emit window_->scene_->request_sort(1, !window_->sort_descending_);
+        }
+    }
+
+    QTRY_VERIFY(!window_->is_scanning_);
+    QVERIFY(!window_->scene_->get_all_paths().isEmpty());
+    QCOMPARE(preview_position(), QString("1 / 1"));
+}
+
+void window_test::selection_info_keeps_percent_sequences()
+{
+    const QString name = "a%2Cb%3Dc%4.png";
+    const QString path = add_image(name);
+    open_folder(directory_->path());
+    QTRY_COMPARE(window_->findChild<QLabel*>("status_info")->text(),
+                 name + " | 40x30 | " + file_size_text(QFileInfo(path).size()));
+}
+
+void window_test::file_manager_uri_escapes_separators()
+{
+    const QString path = QDir(directory_->path()).absoluteFilePath("含 空格,逗号%2C#.png");
+    const QString uri = file_manager_uri(path);
+    QVERIFY2(uri.endsWith("/%E5%90%AB%20%E7%A9%BA%E6%A0%BC%2C%E9%80%97%E5%8F%B7%252C%23.png"), qPrintable(uri));
+    QCOMPARE(QUrl(uri).toLocalFile(), path);
+}
+
+void window_test::reveal_path_with_comma()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("dbus-send 只在 Linux 使用");
+#else
+    // 用假的 dbus-send 记录参数，检查文件管理器实际收到的内容。
+    const QString path = add_image("含 空格,逗号%2C#.png");
+    const QString log = directory_->filePath("args.txt");
+    QFile script(directory_->filePath("bin/dbus-send"));
+    QVERIFY(QDir().mkpath(directory_->filePath("bin")));
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    script.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + log.toUtf8() + ".part\"\nmv \"" + log.toUtf8() +
+                 ".part\" \"" + log.toUtf8() + "\"\n");
+    script.close();
+    QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QByteArray previous = qgetenv("PATH");
+    qputenv("PATH", QFile::encodeName(directory_->filePath("bin")) + ":" + previous);
+    const auto restore = qScopeGuard([previous]() { qputenv("PATH", previous); });
+
+    emit window_->scene_->request_reveal_path(path);
+
+    QTRY_VERIFY(QFileInfo::exists(log));
+    QFile output(log);
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    const QStringList uris = QString::fromUtf8(output.readAll()).split('\n').filter("array:string:");
+    QCOMPARE(uris.size(), 1);
+    const QString uri = uris.first().mid(QString("array:string:").size());
+    QVERIFY2(!uri.contains(','), qPrintable(uri));
+    QCOMPARE(QUrl(uri).toLocalFile(), path);
+#endif
+}
+
+void window_test::shortcut_table_lists_preview_shortcuts()
+{
+    QStringList actual;
+    QTimer::singleShot(0, window_, [&actual]()
+    {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog != nullptr);
+        const auto* table = dialog->findChild<QTableWidget*>();
+        for (int row = 0; row < table->rowCount(); ++row)
+        {
+            if (table->item(row, 0)->text() == "预览")
+            {
+                actual.append(table->item(row, 1)->text() + "|" + table->item(row, 2)->text());
+            }
+        }
+        dialog->reject();
+    });
+    window_->findChild<QAction*>("show_shortcuts")->trigger();
+
+    QStringList expected;
+    for (const auto& entry : preview_shortcuts())
+    {
+        expected.append(entry.action + "|" + entry.keys);
+    }
+    QCOMPARE(actual, expected);
+}
+
+int main(int argc, char** argv) { return run_isolated_test<window_test>(argc, argv); }
+
+#include "window_test.moc"

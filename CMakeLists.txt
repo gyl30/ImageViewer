@@ -21,24 +21,27 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 6.4.2 REQUIRED COMPONENTS Widgets Core Gui Concurrent Svg)
 
-set(PROJECT_SOURCES
-    main.cc
+add_library(imageviewer_core OBJECT
+    capture_info.cc
+    file_scanner.cc
+    file_size_text.cc
     image_loader.cc
+    image_viewer_window.cc
+    main_window.cc
+    shortcut_dialog.cc
     waterfall_item.cc
     waterfall_scene.cc
     waterfall_view.cc
-    file_scanner.cc
-    main_window.cc
-    shortcut_dialog.cc
-    image_viewer_window.cc
     window_title_bar.cc
     resources.qrc
 )
+target_include_directories(imageviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(imageviewer_core PUBLIC Qt6::Widgets Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Svg)
 
 if(WIN32)
-    qt_add_executable(ImageViewer WIN32 ${PROJECT_SOURCES})
+    qt_add_executable(ImageViewer WIN32 main.cc)
 else()
-    qt_add_executable(ImageViewer ${PROJECT_SOURCES})
+    qt_add_executable(ImageViewer main.cc)
 endif()
 
 if(APPLE)
@@ -51,7 +54,7 @@ if(APPLE)
     )
 endif()
 
-target_link_libraries(ImageViewer PRIVATE Qt6::Widgets Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Svg)
+target_link_libraries(ImageViewer PRIVATE imageviewer_core)
 target_compile_definitions(ImageViewer PRIVATE IMAGEVIEWER_VERSION="${IMAGEVIEWER_VERSION}")
 
 include(GNUInstallDirs)
@@ -77,35 +80,23 @@ endif()
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    add_executable(imageviewer_tests
-        tests/correctness_test.cc
-        image_loader.cc
-        waterfall_item.cc
-        waterfall_scene.cc
-        image_viewer_window.cc
-        file_scanner.cc
-        main_window.cc
-        shortcut_dialog.cc
-        waterfall_view.cc
-        window_title_bar.cc
-        resources.qrc
-    )
-    target_include_directories(imageviewer_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(imageviewer_tests PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::Test Qt6::Svg)
+    add_executable(imageviewer_tests tests/correctness_test.cc)
+    target_link_libraries(imageviewer_tests PRIVATE imageviewer_core Qt6::Test)
     add_test(NAME correctness COMMAND imageviewer_tests)
     set_tests_properties(correctness PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
 
+    foreach(test_name capture_info gallery viewer window)
+        add_executable(${test_name}_test tests/${test_name}_test.cc)
+        target_link_libraries(${test_name}_test PRIVATE imageviewer_core Qt6::Test)
+        add_test(NAME ${test_name} COMMAND ${test_name}_test)
+        set_tests_properties(${test_name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+        # 发布脚本只构建 imageviewer_tests，随后运行全部 ctest。
+        add_dependencies(imageviewer_tests ${test_name}_test)
+    endforeach()
+
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        add_executable(imageviewer_benchmark
-            tools/performance_probe.cc
-            image_loader.cc waterfall_item.cc waterfall_scene.cc waterfall_view.cc
-            file_scanner.cc main_window.cc image_viewer_window.cc
-            shortcut_dialog.cc
-            window_title_bar.cc
-            resources.qrc
-        )
-        target_include_directories(imageviewer_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-        target_link_libraries(imageviewer_benchmark PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::Test Qt6::Svg)
+        add_executable(imageviewer_benchmark tools/performance_probe.cc)
+        target_link_libraries(imageviewer_benchmark PRIVATE imageviewer_core Qt6::Test)
     endif()
 endif()
 

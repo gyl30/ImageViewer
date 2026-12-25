@@ -8,6 +8,8 @@
 #include <QLabel>
 #include <QElapsedTimer>
 #include <QList>
+#include <QSet>
+#include <QString>
 #include <QStringList>
 #include <QCloseEvent>
 #include "common_types.h"
@@ -21,10 +23,14 @@ class waterfall_scene;
 class image_loader;
 class image_viewer_window;
 
+// 供文件管理器 D-Bus 接口使用的 file URI。
+QString file_manager_uri(const QString& path);
+
 class main_window : public QMainWindow
 {
     Q_OBJECT
     friend class performance_probe;
+    friend class window_test;
 
    public:
     explicit main_window(QWidget* parent = nullptr);
@@ -50,7 +56,7 @@ class main_window : public QMainWindow
     void open_path(const QString& path, bool add_to_recent);
     void add_recent_path(const QString& path);
     void show_recent_menu(const QPoint& global_pos);
-    void show_image_viewer(const QString& path, const QStringList& image_list);
+    void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);
 
     void on_add_folder();
     void on_selection_changed();
@@ -84,11 +90,14 @@ class main_window : public QMainWindow
     bool is_scanning_ = false;
     qint64 scan_duration_ = 0;
     int total_count_ = 0;
+    QSet<QString> trashed_before_listed_;
     QStringList recent_folder_paths_;
     QStringList recent_image_paths_;
     QString last_open_dir_;
     QString current_root_path_;
     int current_scan_session_id_ = 0;
+    // 预览列表所跟随的扫描会话；0 表示不跟随。
+    int viewer_scan_session_id_ = 0;
     scan_sort_mode current_sort_mode_ = scan_sort_mode::file_name;
     bool sort_descending_ = false;
     image_viewer_window* viewer_window_ = nullptr;
