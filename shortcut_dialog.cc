@@ -9,11 +9,10 @@
 
 QList<shortcut_entry> preview_shortcuts()
 {
-    return {{"预览", "上一张 / 下一张", "H / L 或 ← / →"},
+    return {{"预览", "上一张 / 下一张", "H / L、← / → 或 Backspace / Space"},
             {"预览", "返回图库", "Q / Esc"},
             {"预览", "放大 / 缩小", "+ / - 或 Ctrl+滚轮"},
             {"预览", "适应窗口 / 1:1 / 适应宽度", "Ctrl+0 / 1 / 2"},
-            {"预览", "上一张 / 下一张", "Backspace / Space"},
             {"预览", "首张 / 末张", "Home / End"},
             {"预览", "后退 / 前进翻图", "鼠标侧键"},
             {"预览", "左转 / 右转", "Ctrl+L / Ctrl+R"},
