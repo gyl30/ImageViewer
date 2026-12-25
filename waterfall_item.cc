@@ -166,17 +166,20 @@ void waterfall_item::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing);
     const bool selected = isSelected();
-    const qreal inset = 1.0 / scale;
+    const qreal unit = 1.0 / scale;
+    const qreal border_width = (selected ? 2.0 : 1.0) * unit;
+    // 线宽向内收半个，外沿与图片边缘对齐，不露出边框外的像素。
+    const qreal inset = border_width / 2;
     const QColor border = selected ? palette.color(QPalette::Highlight) :
         (is_hovered_ ? palette.color(QPalette::Text) : palette.color(QPalette::Mid));
-    QPen pen(border, (selected ? 2.0 : 1.0) / scale);
+    QPen pen(border, border_width);
     painter->setPen(pen);
     painter->setBrush(Qt::NoBrush);
     painter->drawRoundedRect(bounds.adjusted(inset, inset, -inset, -inset), radius, radius);
     if (hasFocus())
     {
-        painter->setPen(QPen(palette.color(QPalette::Text), inset, Qt::DashLine));
-        painter->drawRoundedRect(bounds.adjusted(4 * inset, 4 * inset, -4 * inset, -4 * inset), radius, radius);
+        painter->setPen(QPen(palette.color(QPalette::Text), unit, Qt::DashLine));
+        painter->drawRoundedRect(bounds.adjusted(4 * unit, 4 * unit, -4 * unit, -4 * unit), radius, radius);
     }
     painter->restore();
 }

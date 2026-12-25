@@ -15,6 +15,8 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QVBoxLayout>
 #include <QUrl>
 #include <QSettings>
 #include <QDesktopServices>
@@ -31,6 +33,8 @@
 #include <algorithm>
 #include <iterator>
 
+#include "app_theme.h"
+#include "gallery_empty_state.h"
 #include "main_window.h"
 #include "image_loader.h"
 #include "common_types.h"
@@ -103,9 +107,9 @@ void main_window::setup_ui()
     {
         const QString path = QFileDialog::getOpenFileName(
             this,
-            "Select Image",
+            "打开图片",
             last_open_dir_,
-            "Images (*.jpg *.jpeg *.png *.bmp *.gif *.webp)");
+            "图片 (*.jpg *.jpeg *.png *.bmp *.gif *.webp)");
         if (!path.isEmpty())
         {
             open_path(path, true);
@@ -133,9 +137,8 @@ void main_window::setup_ui()
                     {"图库", "打开所选图片", "Enter / Space"},
                     {"图库", "向上 / 向下滚动", "K / J"},
                     {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
-                    {"图库", "打开最近列表中的项目", "Alt+1…9"},
-                    {"通用", "显示快捷键", "问号按钮 / F1"}};
-                show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts());
+                    {"图库", "打开最近列表中的项目", "Alt+1…9"}};
+                show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts() + common_shortcuts());
             });
 
     auto* toolbar = new QToolBar("浏览", this);
@@ -185,10 +188,18 @@ void main_window::setup_ui()
     view_->setScene(scene_);
     // 拖放由主窗口处理，图库视图不能拦截。
     view_->setAcceptDrops(false);
+    empty_state_ = new gallery_empty_state(view_->viewport());
+    auto* viewport_layout = new QVBoxLayout(view_->viewport());
+    viewport_layout->addWidget(empty_state_, 0, Qt::AlignCenter);
+    connect(empty_state_, &gallery_empty_state::open_requested, this, &main_window::on_add_folder);
     auto* open_selected_action = new QAction("打开所选图片", view_);
     open_selected_action->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter), QKeySequence(Qt::Key_Space)});
     open_selected_action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     view_->addAction(open_selected_action);
+    // 没有选中图片时让出 Enter 和空格，供空状态的按钮使用。
+    open_selected_action->setEnabled(false);
+    connect(scene_, &QGraphicsScene::selectionChanged, open_selected_action,
+            [this, open_selected_action]() { open_selected_action->setEnabled(!scene_->selectedItems().isEmpty()); });
     connect(open_selected_action, &QAction::triggered, this, [this]()
     {
         const auto selected = scene_->selectedItems();
@@ -299,7 +310,7 @@ void main_window::setup_scanner()
         is_scanning_ = false;
         scan_progress_->hide();
         status_label_->setText(message);
-        scene_->set_empty_text(message);
+        empty_state_->show_failure(message);
     });
     connect(file_scanner_, &file_scanner::images_scanned_batch, this, &main_window::on_scan_batch_received);
     connect(file_scanner_, &file_scanner::scan_finished, this, &main_window::on_scan_all_finished);
@@ -423,7 +434,7 @@ void main_window::prune_recent_paths()
 
 void main_window::on_add_folder()
 {
-    QFileDialog dialog(this, "Select Folder", last_open_dir_);
+    QFileDialog dialog(this, "打开文件夹", last_open_dir_);
     dialog.setFileMode(QFileDialog::Directory);
     dialog.setOption(QFileDialog::DontUseNativeDialog, true);
     if (dialog.exec() == 0)
@@ -472,7 +483,7 @@ void main_window::open_path(const QString& path, bool add_to_recent)
     current_scan_session_id_ = file_scanner_->stop_scan();
 
     scene_->clear_items();
-    scene_->set_empty_text("正在查找图片…");
+    empty_state_->show_scanning();
     total_count_ = 0;
     trashed_before_listed_.clear();
     scan_duration_ = 0;
@@ -590,6 +601,7 @@ void main_window::on_scan_batch_received(const QList<image_meta>& batch, int ses
 
     scene_->add_images(images);
     total_count_ += static_cast<int>(images.size());
+    empty_state_->setVisible(total_count_ == 0);
     if (viewer_window_ != nullptr && viewer_scan_session_id_ == session_id)
     {
         QStringList paths;
@@ -615,7 +627,7 @@ void main_window::on_scan_all_finished(int /*total*/, qint64 duration, int sessi
     // 扫描器的总数可能包含已删除的图片，以逐批累计的数量为准。
     if (total_count_ == 0)
     {
-        scene_->set_empty_text("此文件夹没有可读取的图片");
+        empty_state_->show_no_images();
     }
     scene_->layout_models(view_->viewport()->width());
     update_status_bar();
@@ -626,14 +638,15 @@ void main_window::update_status_bar()
     const QString folder = QDir(current_root_path_).dirName();
     const QString context = current_root_path_.isEmpty() ? QString() :
         status_label_->fontMetrics().elidedText(folder, Qt::ElideMiddle, 160) + " · ";
-    status_label_->setToolTip(folder);
+    status_label_->setToolTip(is_scanning_ || current_root_path_.isEmpty() ? folder :
+        QString("%1\n扫描耗时 %2 秒").arg(folder, QString::number(scan_duration_ / 1000.0, 'f', 2)));
     if (is_scanning_)
     {
         status_label_->setText(context + QString("正在读取图片信息… %1 张").arg(total_count_));
         return;
     }
     status_label_->setText(context + (total_count_ == 0 ? "此文件夹没有可读取的图片" :
-        QString("%1 张图片 · 扫描 %2 秒").arg(total_count_).arg(scan_duration_ / 1000.0, 0, 'f', 2)));
+        QString("%1 张图片").arg(total_count_)));
 }
 
 void main_window::on_selection_changed()
@@ -718,13 +731,15 @@ void main_window::on_reveal_path(const QString& path)
 void main_window::on_move_path_to_trash(const QString& path)
 {
     QFileInfo file_info(path);
-    const QMessageBox::StandardButton reply = QMessageBox::question(
-        this,
-        "移到回收站",
-        QString("确认将 \"%1\" 移到回收站吗？").arg(file_info.fileName()),
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No);
-    if (reply != QMessageBox::Yes)
+    QMessageBox confirm(QMessageBox::Question,
+                        "移到回收站",
+                        QString("确认将 \"%1\" 移到回收站吗？").arg(file_info.fileName()),
+                        QMessageBox::Yes | QMessageBox::No,
+                        this);
+    confirm.setDefaultButton(QMessageBox::No);
+    confirm.button(QMessageBox::Yes)->setText("移到回收站");
+    confirm.button(QMessageBox::No)->setText("取消");
+    if (confirm.exec() != QMessageBox::Yes)
     {
         return;
     }
@@ -761,7 +776,7 @@ void main_window::on_move_path_to_trash(const QString& path)
     --total_count_;
     if (total_count_ == 0 && !is_scanning_)
     {
-        scene_->set_empty_text("此文件夹没有可读取的图片");
+        empty_state_->show_no_images();
     }
     update_status_bar();
 }
@@ -786,71 +801,10 @@ void main_window::set_dark_theme(bool enabled)
         theme_button->setAccessibleName(theme_label);
         theme_button->setToolTip(QString());
     }
-    QPalette palette = QApplication::style()->standardPalette();
-    const QColor text(enabled ? "#e6ecf5" : "#28374a");
-    const QColor disabled(enabled ? "#68768a" : "#8491a3");
-    const QColor alternate(enabled ? "#282f3a" : "#e7ecf2");
-    palette.setColor(QPalette::Window, QColor(enabled ? "#191d24" : "#f4f6f8"));
-    palette.setColor(QPalette::Base, palette.color(QPalette::Window));
-    palette.setColor(QPalette::AlternateBase, alternate);
-    palette.setColor(QPalette::Text, text);
-    palette.setColor(QPalette::WindowText, text);
-    palette.setColor(QPalette::ButtonText, text);
-    palette.setColor(QPalette::Mid, QColor(enabled ? "#3c4758" : "#ccd5e0"));
-    palette.setColor(QPalette::Highlight, QColor(enabled ? "#65adff" : "#246fc4"));
-    palette.setColor(QPalette::HighlightedText, enabled ? QColor("#10151e") : QColor(Qt::white));
-    palette.setColor(QPalette::Disabled, QPalette::Text, disabled);
-    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled);
-    if (enabled)
-    {
-        palette.setColor(QPalette::Button, QColor("#222831"));
-        palette.setColor(QPalette::PlaceholderText, QColor("#a2adbf"));
-        palette.setColor(QPalette::ToolTipBase, alternate);
-        palette.setColor(QPalette::ToolTipText, text);
-    }
-    QApplication::setPalette(palette);
-    const QString menu_background = palette.color(QPalette::Base).name();
-    const QString menu_text = palette.color(QPalette::Text).name();
-    const QString menu_selection = palette.color(QPalette::AlternateBase).name();
-    const QString disabled_text = palette.color(QPalette::Disabled, QPalette::Text).name();
-    const QString border = palette.color(QPalette::Mid).name();
-    const QString scrollbar_handle = palette.color(QPalette::Mid).name();
-    const QString scrollbar_hover = palette.color(QPalette::Highlight).name();
-    const QString tooltip_background = palette.color(QPalette::ToolTipBase).name();
-    const QString tooltip_text = palette.color(QPalette::ToolTipText).name();
-    qApp->setStyleSheet(QStringLiteral(
-        "QToolTip { color: %8; background-color: %9; border: 1px solid %5; padding: 4px; }"
-        "QMenu { background-color: %1; color: %2; border: 1px solid %5; padding: 4px; }"
-        "QMenu::item { background: transparent; color: %2; padding: 6px 12px; }"
-        "QMenu::item:selected { background-color: %3; color: %2; }"
-        "QMenu::item:disabled { color: %4; }"
-        "QMenu::separator { height: 1px; background: %5; margin: 4px 8px; }"
-        "QStatusBar { background-color: %1; color: %2; border-top: 1px solid %5; padding: 0; margin: 0; }"
-        "QStatusBar::item { border: none; }"
-        "QStatusBar QLabel { padding: 0 8px; margin: 0; }"
-        "QStatusBar QProgressBar { background: %1; border: none; border-radius: 4px; margin: 0 8px; padding: 0; }"
-        "QStatusBar QProgressBar::chunk { background-color: %7; border-radius: 4px; }"
-        "QScrollBar:vertical { background: %1; width: 10px; margin: 0; border: none; }"
-        "QScrollBar:horizontal { background: %1; height: 10px; margin: 0; border: none; }"
-        "QScrollBar::handle:vertical { background: %6; min-height: 28px; border-radius: 5px; }"
-        "QScrollBar::handle:horizontal { background: %6; min-width: 28px; border-radius: 5px; }"
-        "QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: %7; }"
-        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; }"
-        "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; }"
-        "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }"
-        "QAbstractScrollArea::corner { background: %1; }")
-        .arg(menu_background,
-             menu_text,
-             menu_selection,
-             disabled_text,
-             border,
-             scrollbar_handle,
-             scrollbar_hover,
-             tooltip_text,
-             tooltip_background));
+    apply_app_theme(enabled);
     for (auto* view : findChildren<QGraphicsView*>())
     {
-        view->setBackgroundBrush(palette.base());
+        view->setBackgroundBrush(QApplication::palette().base());
     }
     scene_->update();
 }

@@ -35,7 +35,6 @@ class waterfall_scene : public QGraphicsScene
     bool remove_image(const QString& path);
     void set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths);
     void set_sort_state(int mode, bool descending);
-    void set_empty_text(const QString& text);
     [[nodiscard]] QStringList get_all_paths() const;
 
    signals:
@@ -60,7 +59,6 @@ class waterfall_scene : public QGraphicsScene
    protected:
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
     void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
-    void drawForeground(QPainter* painter, const QRectF& rect) override;
 
    private:
     enum class request_mode { replenish, viewport_changed };
@@ -90,7 +88,6 @@ class waterfall_scene : public QGraphicsScene
     int layout_view_width_ = 0;
     QStringList recent_folder_paths_;
     QStringList recent_image_paths_;
-    QString empty_text_ = "把文件夹拖到这里\n或点击左上角的打开图标";
 };
 
 #endif

@@ -9,6 +9,10 @@ waterfall_view::waterfall_view(QWidget* parent) : QGraphicsView(parent)
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     // 按需显示会改变视口宽度并触发重排，内容高度接近视口时将反复切换。
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    // 内容不足一屏时停用滚动条，样式表据此隐藏滑块。
+    auto* bar = verticalScrollBar();
+    bar->setEnabled(false);
+    connect(bar, &QScrollBar::rangeChanged, bar, [bar](int minimum, int maximum) { bar->setEnabled(maximum > minimum); });
     setDragMode(QGraphicsView::ScrollHandDrag);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
 

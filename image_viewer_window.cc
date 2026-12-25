@@ -22,6 +22,8 @@
 #include <QDateTime>
 #include <QFont>
 #include <QLabel>
+#include <QTextDocument>
+#include <QTextOption>
 #include <QMouseEvent>
 #include <QInputDialog>
 #include <QMovie>
@@ -43,8 +45,39 @@ bool is_animated_image(const QString& path)
     return reader.supportsAnimation() && reader.imageCount() != 1;
 }
 
+// 预览区中央的提示文字，绘制时跟随当前主题的文字颜色。
+class message_item : public QGraphicsTextItem
+{
+   public:
+    message_item(const QString& text, qreal max_width) : QGraphicsTextItem(text)
+    {
+        QFont message_font = font();
+        message_font.setPointSize(13);
+        setFont(message_font);
+        QTextOption option = document()->defaultTextOption();
+        option.setAlignment(Qt::AlignHCenter);
+        document()->setDefaultTextOption(option);
+        setTextWidth(std::min(document()->idealWidth(), max_width));
+    }
+
+    void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget) override
+    {
+        const QColor color = QApplication::palette().color(QPalette::Text);
+        if (defaultTextColor() != color)
+        {
+            setDefaultTextColor(color);
+        }
+        QGraphicsTextItem::paint(painter, option, widget);
+    }
+};
+
 std::pair<QImage, QString> load_image_file(const QString& path)
 {
+    if (!QFileInfo::exists(path))
+    {
+        return {QImage(), "文件不存在，可能已被移动或删除"};
+    }
+
     QImageReader reader(path);
     reader.setAutoTransform(true);
 
@@ -234,6 +267,8 @@ void image_viewer_window::setup_ui()
     auto* zoom_in_action = toolbar->addAction(toolbar_icon(":/icons/zoom-in.svg"), "放大");
     zoom_out_action->setShortcut(QKeySequence::ZoomOut);
     zoom_in_action->setShortcut(QKeySequence::ZoomIn);
+    zoom_out_action->setToolTip("缩小（-）");
+    zoom_in_action->setToolTip("放大（+）");
     connect(zoom_out_action, &QAction::triggered, this, &image_viewer_window::zoom_out);
     connect(zoom_in_action, &QAction::triggered, this, &image_viewer_window::zoom_in);
     rotate_left_action_ = new QAction("左转", this);
@@ -242,6 +277,7 @@ void image_viewer_window::setup_ui()
 
     rotate_right_action_ = toolbar->addAction(toolbar_icon(":/icons/rotate-right.svg"), "右转");
     rotate_right_action_->setShortcut(QKeySequence("Ctrl+R"));
+    rotate_right_action_->setToolTip("右转（Ctrl+R）");
     connect(rotate_right_action_, &QAction::triggered, this, &image_viewer_window::rotate_right);
 
     flip_horizontal_action_ = new QAction("水平翻转", this);
@@ -302,9 +338,8 @@ void image_viewer_window::setup_ui()
             this,
             [this]()
             {
-                auto entries = preview_shortcuts();
-                entries.append({"预览", "显示快捷键", "问号按钮 / F1"});
-                show_shortcuts_dialog(this, entries);
+                const auto entries = preview_shortcuts();
+                show_shortcuts_dialog(this, entries + common_shortcuts());
             });
 
     addAction(fit_window_action_);
@@ -318,6 +353,13 @@ void image_viewer_window::setup_ui()
     addAction(slideshow_action_);
     addAction(shortcuts_action);
     update_view_mode_actions();
+
+    // 标题栏不显示窗口标题，解码较慢时在状态栏提示；快速切图不闪烁。
+    loading_timer_ = new QTimer(this);
+    loading_timer_->setObjectName("loading_hint_timer");
+    loading_timer_->setSingleShot(true);
+    loading_timer_->setInterval(200);
+    connect(loading_timer_, &QTimer::timeout, this, [this]() { image_info_label_->setText(windowTitle()); });
 
     slideshow_timer_ = new QTimer(this);
     slideshow_timer_->setSingleShot(true);
@@ -348,6 +390,7 @@ void image_viewer_window::set_image_path(const QString& path)
     scene_->clear();
     image_item_ = nullptr;
     setWindowTitle(QString("正在打开 %1…").arg(QFileInfo(path).fileName()));
+    loading_timer_->start();
 
     if (is_animated_image(path))
     {
@@ -395,16 +438,13 @@ void image_viewer_window::load_image(const QString& path)
 
                 if (image.isNull())
                 {
+                    loading_timer_->stop();
+                    image_info_label_->clear();
                     setWindowTitle("加载图片失败");
 
                     scene_->clear();
-                    QGraphicsTextItem* text_item = scene_->addText(QString("加载图片失败：\n%1").arg(error_msg));
-
-                    text_item->setDefaultTextColor(Qt::red);
-                    QFont font = text_item->font();
-                    font.setPointSize(16);
-                    font.setBold(true);
-                    text_item->setFont(font);
+                    auto* text_item = new message_item(QString("加载图片失败：\n%1").arg(error_msg), view_->viewport()->width() * 0.8);
+                    scene_->addItem(text_item);
 
                     QRectF text_rect = text_item->boundingRect();
                     text_item->setPos(-text_rect.width() / 2, -text_rect.height() / 2);
@@ -505,6 +545,7 @@ void image_viewer_window::save_settings() const
 
 void image_viewer_window::display_image(const QPixmap& pixmap, const QString& path)
 {
+    loading_timer_->stop();
     image_item_ = scene_->addPixmap(pixmap);
     orientation_.reset();
     has_manual_zoom_ = false;
@@ -1116,6 +1157,7 @@ void image_viewer_window::keyPressEvent(QKeyEvent* event)
 void image_viewer_window::closeEvent(QCloseEvent* event)
 {
     save_settings();
+    loading_timer_->stop();
     clear_movie();
 
     scene_->clear();

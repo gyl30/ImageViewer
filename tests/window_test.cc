@@ -11,6 +11,10 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QTableWidget>
+#include <QContextMenuEvent>
+#include <QFileDialog>
+#include <QMenu>
+#include <QPushButton>
 #include <QTimer>
 #include <QUrl>
 #include "file_scanner.h"
@@ -32,6 +36,10 @@ class window_test : public QObject
     void drop_folder_on_gallery();
     void trash_keeps_gallery_position();
     void trash_last_image_shows_empty_text();
+    void empty_state_follows_gallery();
+    void empty_state_opens_folder_with_keyboard();
+    void empty_state_keeps_context_menu_and_drop();
+    void scrollbar_handle_only_when_scrollable();
     void trash_foreign_image_keeps_gallery();
     void trash_listed_image_while_scanning();
     void trash_queued_image_while_scanning();
@@ -49,6 +57,7 @@ class window_test : public QObject
     int begin_manual_scan();
     void trash(const QString& path);
     [[nodiscard]] QString status_text() const;
+    [[nodiscard]] QString empty_title() const;
     [[nodiscard]] QString preview_position() const;
 
     QTemporaryDir* directory_ = nullptr;
@@ -129,6 +138,13 @@ QString window_test::status_text() const
     return window_->findChild<QLabel*>("status_message")->text();
 }
 
+// 空状态当前显示的标题；图库有图片时为空。
+QString window_test::empty_title() const
+{
+    const auto* title = window_->findChild<QLabel*>("empty_title");
+    return title->isVisible() ? title->text() : QString();
+}
+
 QString window_test::preview_position() const
 {
     static const QRegularExpression pattern("^\\d+ / \\d+$");
@@ -190,9 +206,88 @@ void window_test::trash_last_image_shows_empty_text()
     QTRY_VERIFY(window_->scene_->get_all_paths().isEmpty());
     QTRY_VERIFY(!window_->is_scanning_);
     QVERIFY(status_text().contains("此文件夹没有可读取的图片"));
-    const QImage shown = window_->view_->viewport()->grab().toImage();
-    window_->scene_->set_empty_text("此文件夹没有可读取的图片");
-    QCOMPARE(window_->view_->viewport()->grab().toImage(), shown);
+    QCOMPARE(empty_title(), QString("此文件夹没有可读取的图片"));
+}
+
+void window_test::empty_state_follows_gallery()
+{
+    QCOMPARE(empty_title(), QString("把文件夹拖到这里"));
+
+    add_image("full/a.png");
+    QVERIFY(QDir(directory_->path()).mkdir("none"));
+    window_->open_path(directory_->filePath("none"), false);
+    QTRY_COMPARE(empty_title(), QString("此文件夹没有可读取的图片"));
+
+    open_folder(directory_->filePath("full"));
+    QCOMPARE(empty_title(), QString());
+
+    window_->open_path(directory_->filePath("none"), false);
+    QCOMPARE(empty_title(), QString("正在查找图片…"));
+    QVERIFY(!window_->findChild<QPushButton*>("primary_action")->isVisible());
+    QTRY_COMPARE(empty_title(), QString("此文件夹没有可读取的图片"));
+}
+
+void window_test::empty_state_opens_folder_with_keyboard()
+{
+    auto* button = window_->findChild<QPushButton*>("primary_action");
+    QVERIFY(button != nullptr);
+    window_->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window_));
+    button->setFocus();
+    QTRY_VERIFY(button->hasFocus());
+    bool opened = false;
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, this, [&opened]()
+    {
+        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
+        {
+            opened = true;
+            dialog->reject();
+        }
+    });
+    closer.start(10);
+    // 图库把空格用作“打开所选图片”，没有选中图片时不能拦截按钮的按键。
+    QTest::keyClick(button, Qt::Key_Space);
+    QTRY_VERIFY(opened);
+}
+
+void window_test::empty_state_keeps_context_menu_and_drop()
+{
+    auto* title = window_->findChild<QLabel*>("empty_title");
+    QVERIFY(title != nullptr && title->isVisible());
+    bool menu_seen = false;
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, this, [&menu_seen]()
+    {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+        {
+            menu_seen = true;
+            menu->close();
+        }
+    });
+    closer.start(10);
+    const QPoint center = title->rect().center();
+    QContextMenuEvent menu_event(QContextMenuEvent::Mouse, center, title->mapToGlobal(center));
+    QApplication::sendEvent(title, &menu_event);
+    QTRY_VERIFY(menu_seen);
+
+    for (QWidget* widget = title; widget != window_; widget = widget->parentWidget())
+    {
+        QVERIFY2(!widget->acceptDrops(), qPrintable(widget->objectName()));
+    }
+}
+
+void window_test::scrollbar_handle_only_when_scrollable()
+{
+    const auto* bar = window_->view_->verticalScrollBar();
+    QVERIFY(!bar->isEnabled());
+    for (int i = 0; i < 80; ++i)
+    {
+        add_image(QString("%1.png").arg(i));
+    }
+    open_folder(directory_->path());
+    QTRY_VERIFY(bar->maximum() > 0);
+    QVERIFY(bar->isEnabled());
 }
 
 void window_test::trash_foreign_image_keeps_gallery()

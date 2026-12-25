@@ -115,18 +115,20 @@ void window_title_bar::update_palette()
 {
     const QPalette palette = QApplication::palette();
     const QString hover = palette.color(QPalette::AlternateBase).name();
+    const QString pressed = palette.color(QPalette::Mid).name();
     const QString accent = palette.color(QPalette::Highlight).name();
     toolbar_->setStyleSheet(QString(
         "QToolBar { background: transparent; border: 0; spacing: 1px; padding: 4px 0; }"
-        "QToolButton { padding: 6px; border: 1px solid transparent; border-radius: 5px; }"
+        "QToolButton { padding: 6px; min-height: 20px; border: 1px solid transparent; border-radius: 5px; }"
         "QToolButton::menu-button { background: transparent; border: 0; width: 12px; }"
         "QToolButton:hover, QToolButton:checked { background: %1; }"
+        "QToolButton:pressed { background: %3; }"
         "QToolButton:focus { border-color: %2; }"
         "QToolButton::menu-indicator, QToolButton::menu-arrow { image: none; }")
-        .arg(hover, accent));
+        .arg(hover, accent, pressed));
     maximize_button_->parentWidget()->setStyleSheet(QString(
         "QToolButton { border: 0; border-radius: 5px; padding: 8px; }"
-        "QToolButton:hover { background: %1; } QToolButton:focus { background: %1; }").arg(hover));
+        "QToolButton:hover, QToolButton:focus { background: %1; } QToolButton:pressed { background: %2; }").arg(hover, pressed));
 }
 
 void window_title_bar::toggle_maximized()

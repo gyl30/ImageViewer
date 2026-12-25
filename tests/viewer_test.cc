@@ -107,6 +107,8 @@ class viewer_test : public QObject
     void orientation_follows_screen();
     void title_keeps_percent_in_name();
     void title_tracks_list_changes();
+    void slow_decode_shows_loading_hint();
+    void failure_text_follows_theme();
     void broken_gif_reports_failure();
     void partial_gif_is_displayed();
     void full_screen_restores_state_data();
@@ -366,6 +368,48 @@ void viewer_test::title_tracks_list_changes()
     QCOMPARE(viewer.windowTitle(), QString("Viewer - a.png (40x20) [1/1]"));
 }
 
+void viewer_test::slow_decode_shows_loading_hint()
+{
+    const QString path = write_image("slow.png");
+    image_viewer_window viewer;
+    viewer.show();
+    const auto* label = viewer.findChild<QLabel*>("status_image_info");
+    {
+        const decode_blocker blocker;
+        viewer.set_image_path(path);
+        QCOMPARE(label->text(), QString());
+        QTRY_COMPARE(label->text(), QString("正在打开 slow.png…"));
+    }
+    QTRY_VERIFY(is_displaying(viewer, path));
+    QVERIFY(label->text().startsWith("slow.png | PNG"));
+
+    // 失败和关闭后都不能残留提示。
+    viewer.set_image_path("/missing/a.png");
+    QTRY_VERIFY(is_showing_failure(viewer));
+    viewer.set_image_path(path);
+    viewer.close();
+    QTest::qWait(300);
+    QCOMPARE(label->text(), QString());
+}
+
+void viewer_test::failure_text_follows_theme()
+{
+    const QPalette saved = QApplication::palette();
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_path("/missing/a.png");
+    QTRY_VERIFY(is_showing_failure(viewer));
+    const auto* text = qgraphicsitem_cast<QGraphicsTextItem*>(viewer.findChild<QGraphicsView*>()->scene()->items().first());
+    for (const QColor& color : {QColor("#e6ecf5"), QColor("#28374a")})
+    {
+        QPalette palette = saved;
+        palette.setColor(QPalette::Text, color);
+        QApplication::setPalette(palette);
+        QTRY_COMPARE(text->defaultTextColor(), color);
+    }
+    QApplication::setPalette(saved);
+}
+
 void viewer_test::broken_gif_reports_failure()
 {
     const QString broken = write_file("header.gif", animated_gif().left(kGifHeaderBytes));
@@ -499,7 +543,7 @@ void viewer_test::shortcut_table_is_complete()
     {
         expected.append(entry.action + '=' + entry.keys);
     }
-    expected.append("显示快捷键=问号按钮 / F1");
+    expected.append("显示快捷键=F1");
     QCOMPARE(actual, expected);
 }
 

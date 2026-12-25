@@ -22,9 +22,11 @@ set(CMAKE_AUTOUIC ON)
 find_package(Qt6 6.4.2 REQUIRED COMPONENTS Widgets Core Gui Concurrent Svg)
 
 add_library(imageviewer_core OBJECT
+    app_theme.cc
     capture_info.cc
     file_scanner.cc
     file_size_text.cc
+    gallery_empty_state.cc
     image_loader.cc
     image_viewer_window.cc
     main_window.cc

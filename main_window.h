@@ -22,6 +22,7 @@ class waterfall_view;
 class waterfall_scene;
 class image_loader;
 class image_viewer_window;
+class gallery_empty_state;
 
 // 供文件管理器 D-Bus 接口使用的 file URI。
 QString file_manager_uri(const QString& path);
@@ -79,6 +80,7 @@ class main_window : public QMainWindow
    private:
     waterfall_view* view_ = nullptr;
     waterfall_scene* scene_ = nullptr;
+    gallery_empty_state* empty_state_ = nullptr;
     QThread* worker_thread_ = nullptr;
     image_loader* image_loader_ = nullptr;
     QThread* scan_thread_ = nullptr;

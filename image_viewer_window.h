@@ -117,6 +117,7 @@ class image_viewer_window : public QMainWindow
     QAction* slideshow_interval_action_ = nullptr;
     QLabel* image_info_label_ = nullptr;
     QLabel* zoom_label_ = nullptr;
+    QTimer* loading_timer_ = nullptr;
     QTimer* slideshow_timer_ = nullptr;
     QMovie* movie_ = nullptr;
     bool slideshow_loop_enabled_ = false;
