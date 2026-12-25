@@ -147,6 +147,7 @@ class gallery_test : public QObject
     void remove_keeps_scroll_position_data();
     void remove_keeps_scroll_position();
     void remove_selected_image();
+    void remove_focused_image_while_inactive();
     void remove_with_inflight_requests();
     void remove_during_scan();
     void remove_until_empty();
@@ -540,6 +541,38 @@ void gallery_test::remove_selected_image()
     QTRY_VERIFY(visible_cards(scene).contains(image_path(2)));
     QVERIFY(scene.focus_path(image_path(2)));
     QCOMPARE(dynamic_cast<waterfall_item*>(scene.selectedItems().value(0))->get_path(), image_path(2));
+}
+
+void gallery_test::remove_focused_image_while_inactive()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    view.activateWindow();
+    view.setFocus();
+    scene.add_images(make_images(0, 60));
+    scene.layout_models(440);
+    QTRY_VERIFY(visible_cards(scene).contains(image_path(1)));
+    QTRY_VERIFY(scene.isActive());
+    QVERIFY(scene.focus_path(image_path(1)));
+    QVERIFY(scene.focusItem() != nullptr);
+
+    // 在预览窗口中删除图片时，图库窗口处于未激活状态。
+    QWidget preview;
+    preview.show();
+    preview.activateWindow();
+    QTRY_VERIFY(!scene.isActive());
+    const qsizetype card_count = visible_cards(scene).size();
+    QVERIFY(scene.remove_image(image_path(1)));
+    QVERIFY(!visible_cards(scene).contains(image_path(1)));
+    // 回收的卡片重新用于其他图片。
+    QTRY_VERIFY(visible_cards(scene).size() >= card_count);
+
+    preview.close();
+    view.activateWindow();
+    QTRY_VERIFY(scene.isActive());
+    QVERIFY(scene.focusItem() == nullptr);
 }
 
 void gallery_test::remove_with_inflight_requests()

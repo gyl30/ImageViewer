@@ -63,7 +63,6 @@ void waterfall_item::start_request(quint64 id, int width)
 
 void waterfall_item::reset()
 {
-    clearFocus();
     index_ = -1;
     path_.clear();
     original_size_ = QSize();

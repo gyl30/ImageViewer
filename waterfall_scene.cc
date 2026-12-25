@@ -578,6 +578,12 @@ void waterfall_scene::recycle_item(waterfall_item* item)
     {
         return;
     }
+    if (item == focusItem())
+    {
+        // 场景未激活时 clearFocus() 不生效，只有移出场景才会清除保留的焦点，避免换绑后聚焦到其他图片。
+        removeItem(item);
+        addItem(item);
+    }
     item->reset();
     pool_.push(item);
 }
