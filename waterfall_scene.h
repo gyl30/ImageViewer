@@ -32,7 +32,7 @@ class waterfall_scene : public QGraphicsScene
     void layout_models(int view_width);
     void update_viewport(const QRectF& visible_rect);
     enum class direction { left, right, up, down, first, last };
-    bool focus_path(const QString& path);
+    bool focus_path(const QString& path, qsizetype index = -1);
     void select_neighbor(direction towards);
     bool select_nearby(int index);
     [[nodiscard]] QString selected_path() const;

@@ -39,6 +39,7 @@ class image_viewer_window : public QMainWindow
     void set_image_list(const QStringList& paths);
     void append_images(const QStringList& paths);
     void remove_image_path(const QString& path);
+    [[nodiscard]] qsizetype current_image_index() const { return current_index_; }
     [[nodiscard]] QString current_image_path() const { return current_path_; }
 
    signals:
@@ -53,9 +54,7 @@ class image_viewer_window : public QMainWindow
     void keyPressEvent(QKeyEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
    private slots:
-    void set_fit_window_mode();
-    void set_actual_size_mode();
-    void set_fit_width_mode();
+    void set_fit_width_mode() { set_view_mode(view_mode::fit_width); }
     void toggle_full_screen();
     void rotate_left();
     void rotate_right();
@@ -90,8 +89,10 @@ class image_viewer_window : public QMainWindow
     void start_movie(const QString& path);
     void update_image_status(const QString& path, const QSize& image_size);
     void update_zoom_status();
+    void set_view_mode(view_mode mode);
     void update_view_mode_actions();
-    void update_index_from_path();
+    void open_at(qsizetype index);
+    void open_image(QString path, qsizetype index);
     void update_navigation_buttons();
     void update_title();
     void update_position();
@@ -100,7 +101,7 @@ class image_viewer_window : public QMainWindow
     QString current_path_;
     QString loading_path_;
     QStringList image_list_;
-    ptrdiff_t current_index_;
+    qsizetype current_index_;
     bool has_manual_zoom_ = false;
     view_mode current_view_mode_ = view_mode::fit_window;
     bool maximized_before_full_screen_ = false;
@@ -114,9 +115,6 @@ class image_viewer_window : public QMainWindow
     QAction* next_action_;
     QLabel* position_label_ = nullptr;
     QActionGroup* view_mode_group_ = nullptr;
-    QAction* fit_window_action_ = nullptr;
-    QAction* actual_size_action_ = nullptr;
-    QAction* fit_width_action_ = nullptr;
     QAction* full_screen_action_ = nullptr;
     QAction* rotate_left_action_ = nullptr;
     QAction* rotate_right_action_ = nullptr;

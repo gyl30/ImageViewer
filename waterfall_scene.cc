@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <utility>
 #include <QPixmap>
 #include <QMenu>
@@ -37,7 +38,7 @@ struct column_grid
 
 static column_grid calculate_columns(int view_width)
 {
-    const int available_width = view_width - (2 * kItemMargin);
+    const int available_width = std::max(1, view_width - 2 * kItemMargin);
     column_grid grid;
     grid.count = std::max(1, available_width / (kMinColWidth + kColumnMargin));
     grid.width = (available_width - (grid.count - 1) * kColumnMargin) / grid.count;
@@ -168,9 +169,13 @@ void waterfall_scene::set_recent_paths(const QStringList& recent_folder_paths, c
     recent_image_paths_ = recent_image_paths;
 }
 
-bool waterfall_scene::focus_path(const QString& path)
+bool waterfall_scene::focus_path(const QString& path, qsizetype index)
 {
-    const int index = image_paths_.indexOf(path);
+    // 预览可能保留着切换目录或排序前的列表。
+    if (index < 0 || index >= image_paths_.size() || image_paths_.at(index) != path)
+    {
+        index = image_paths_.indexOf(path);
+    }
     if (index < 0 || views().isEmpty())
     {
         return false;
@@ -229,29 +234,47 @@ bool waterfall_scene::select_nearby(int index)
 int waterfall_scene::neighbor_index(int from, direction towards) const
 {
     const QRectF origin = all_models_[from].layout_rect;
-    const bool vertical = towards == direction::up || towards == direction::down;
+    const int count = static_cast<int>(last_layout_index_);
     const int sign = towards == direction::right || towards == direction::down ? 1 : -1;
-    int best = -1;
-    std::pair<qreal, qreal> best_distance;
-    for (int i = 0; i < static_cast<int>(last_layout_index_); ++i)
+    if (towards == direction::up || towards == direction::down)
     {
-        const QRectF rect = all_models_[i].layout_rect;
-        const qreal dx = (rect.x() - origin.x()) * sign;
-        const qreal dy = (rect.y() - origin.y()) * sign;
-        // 上下在同一列内移动；左右先取最近的列，再取高度最接近的图片。
-        if (vertical ? (rect.x() != origin.x() || dy <= 0) : dx <= 0)
+        // 放置顺序按顶边非递减，同列遇到的第一张就是目标。
+        for (int i = from + sign; i >= 0 && i < count; i += sign)
         {
-            continue;
+            const auto& rect = all_models_[i].layout_rect;
+            if (rect.x() == origin.x() && rect.y() != origin.y()) { return i; }
         }
-        const std::pair<qreal, qreal> distance =
-            vertical ? std::pair<qreal, qreal>{dy, 0} : std::pair<qreal, qreal>{dx, std::abs(rect.center().y() - origin.center().y())};
-        if (best < 0 || distance < best_distance)
-        {
-            best = i;
-            best_distance = distance;
-        }
+        return -1;
     }
-    return best;
+
+    const int stride = current_col_width_ + kColumnMargin;
+    const auto columns = std::min(count, static_cast<int>(col_heights_.size()));
+    const auto target_x = origin.x() + sign * stride;
+    if (target_x < kItemMargin || (columns && target_x >= kItemMargin + columns * stride)) { return -1; }
+
+    // 删除后重排完成前可能缺列。只有找到紧邻列的候选，才可按纵向距离剪枝。
+    const auto y = origin.center().y();
+    qreal distance = std::numeric_limits<qreal>::infinity();
+    std::tuple<qreal, qreal, int> best{distance, distance, -1};
+    const auto consider = [&](int i)
+    {
+        const auto& rect = all_models_[i].layout_rect;
+        const auto dx = sign * (rect.x() - origin.x());
+        if (dx <= 0) { return; }
+        best = std::min(best, std::make_tuple(dx, std::abs(rect.center().y() - y), i));
+        if (dx == stride) { distance = std::get<1>(best); }
+    };
+    // 前缀最大底边包含跨行长图，不能仅看上一张卡片的底边。
+    int left = from - 1, right = from + 1;
+    while (true)
+    {
+        const bool before = left >= 0 && item_bottom_index_[left] >= y - distance;
+        const bool after = right < count && all_models_[right].layout_rect.top() <= y + distance;
+        if (!before && !after) { break; }
+        if (before) { consider(left--); }
+        if (after) { consider(right++); }
+    }
+    return std::get<2>(best);
 }
 
 void waterfall_scene::select_neighbor(direction towards)
@@ -275,10 +298,12 @@ void waterfall_scene::select_neighbor(direction towards)
         // 尚未选中时从当前画面里最靠前的图片开始，不跳离浏览位置。
         const QGraphicsView* view = views().first();
         const QRectF visible = view->mapToScene(view->viewport()->rect()).boundingRect();
-        for (int i = 0; i < static_cast<int>(last_layout_index_) && target < 0; ++i)
+        const auto end = all_models_.begin() + last_layout_index_;
+        const auto it = std::lower_bound(all_models_.begin(), end, visible.top(),
+                                         [](const layout_model& m, qreal y) { return m.layout_rect.top() < y; });
+        if (it != end && it->layout_rect.top() < visible.bottom())
         {
-            const QRectF rect = all_models_[i].layout_rect;
-            target = rect.top() >= visible.top() && rect.top() < visible.bottom() ? i : -1;
+            target = static_cast<int>(it - all_models_.begin());
         }
         if (target < 0)
         {

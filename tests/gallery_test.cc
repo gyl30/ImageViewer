@@ -3,6 +3,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QScrollBar>
+#include <QRandomGenerator>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QTextDocument>
@@ -144,6 +145,7 @@ class gallery_test : public QObject
     void tooltip_shows_literal_path();
     void recent_menu_shows_ampersand();
     void arrows_select_adjacent_cards();
+    void generated_navigation();
     void arrows_scroll_only_as_needed();
     void context_menu_marks_card();
     void widened_while_loading_refreshes_afterwards();
@@ -380,6 +382,91 @@ void gallery_test::recent_menu_shows_ampersand()
     event.setScreenPos(QPoint(100, 100));
     QApplication::sendEvent(&scene, &event);
     QCOMPARE(labels.filter("a&&b").size(), 1);
+}
+
+void gallery_test::generated_navigation()
+{
+    using D = waterfall_scene::direction;
+    const int count = qEnvironmentVariableIntValue("IV_NAV_BENCH");
+    if (count > 0)
+    {
+        waterfall_scene scene;
+        QGraphicsView view(&scene);
+        view.resize(1280, 800);
+        view.show();
+        scene.add_images(make_images(0, count));
+        scene.layout_models(1260);
+        QTRY_COMPARE(scene.last_layout_index_, size_t(count));
+        QVERIFY(scene.select_nearby(count / 2));
+        qint64 checksum = 0;
+        QBENCHMARK
+        {
+            checksum = 0;
+            scene.select_nearby(count / 2);
+            QRandomGenerator random(371);
+            for (int step = 0; step < 512; ++step)
+            {
+                scene.select_neighbor(static_cast<D>(random.bounded(4)));
+                checksum += scene.selected_index();
+            }
+        }
+        qInfo() << "cards" << count << "checksum" << checksum;
+        return;
+    }
+    QRandomGenerator random(371);
+    for (const int width : {1, 20, 21, 220, 439, 440, 655, 1259, 1260, 2400})
+    {
+        waterfall_scene scene;
+        auto photos = make_images(0, random.bounded(64, 160));
+        for (auto& photo : photos)
+        {
+            photo.original_size = QSize(random.bounded(1, 4097), random.bounded(1, 4097));
+        }
+        photos[1].original_size = QSize(1, 8192);
+        photos[2].original_size = QSize(8192, 1);
+        scene.add_images(photos.mid(0, 3));
+        scene.layout_models(width);
+        QTRY_COMPARE(scene.last_layout_index_, size_t(3));
+        // 按原规则穷举全部候选，等距时选择原始序号最小的卡片。
+        const auto check = [&]()
+        {
+            const int n = static_cast<int>(scene.last_layout_index_);
+            for (int i = 0; i < n; ++i)
+            {
+                const auto& a = scene.all_models_[i].layout_rect;
+                QVERIFY(a.width() >= 1 && a.height() >= 1 && a.height() <= kMaxCardAspect * a.width());
+                if (i) { QVERIFY(scene.all_models_[i - 1].layout_rect.top() <= a.top()); }
+                for (D key : {D::left, D::right, D::up, D::down})
+                {
+                    int target = -1;
+                    std::pair<qreal, qreal> best;
+                    for (int j = 0; j < n; ++j)
+                    {
+                        const auto& b = scene.all_models_[j].layout_rect;
+                        const auto d = b.center() - a.center();
+                        if (key == D::left && d.x() >= 0) { continue; }
+                        if (key == D::right && d.x() <= 0) { continue; }
+                        if (key == D::up && (d.x() || d.y() >= 0)) { continue; }
+                        if (key == D::down && (d.x() || d.y() <= 0)) { continue; }
+                        const auto rank = std::make_pair(std::abs(d.x()), std::abs(d.y()));
+                        if (target < 0 || rank < best)
+                        {
+                            target = j;
+                            best = rank;
+                        }
+                    }
+                    QCOMPARE(scene.neighbor_index(i, key), target);
+                }
+            }
+        };
+        check();
+        QVERIFY(scene.remove_image(photos[1].path));
+        check();
+        scene.add_images(photos.mid(3));
+        scene.layout_models(width);
+        QTRY_COMPARE(scene.last_layout_index_, size_t(photos.size() - 1));
+        check();
+    }
 }
 
 void gallery_test::arrows_select_adjacent_cards()

@@ -8,7 +8,6 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QMimeData>
-#include <QRegularExpression>
 #include <QScrollBar>
 #include <QTableWidget>
 #include <QContextMenuEvent>
@@ -151,15 +150,7 @@ QString window_test::empty_title() const
 
 QString window_test::preview_position() const
 {
-    static const QRegularExpression pattern("^\\d+ / \\d+$");
-    for (const auto* label : window_->viewer_window_->findChildren<QLabel*>())
-    {
-        if (pattern.match(label->text()).hasMatch())
-        {
-            return label->text();
-        }
-    }
-    return {};
+    return window_->viewer_window_->findChild<QLabel*>("preview_position")->text();
 }
 
 void window_test::drop_folder_on_gallery()

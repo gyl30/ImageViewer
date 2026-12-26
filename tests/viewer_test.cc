@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QMenu>
 #include <QPainter>
+#include <QRandomGenerator>
 #include <QScrollBar>
 #include <QSemaphore>
 #include <QSettings>
@@ -122,6 +123,7 @@ class viewer_test : public QObject
     void orientation_follows_screen();
     void title_keeps_percent_in_name();
     void title_tracks_list_changes();
+    void generated_list_changes();
     void slow_decode_shows_loading_hint();
     void failure_text_follows_theme();
     void broken_gif_reports_failure();
@@ -367,6 +369,46 @@ void viewer_test::title_keeps_percent_in_name()
     QTRY_COMPARE(viewer.windowTitle(), QString("Viewer - a%2b%5c%1.png (40x20) [1/2]"));
     viewer.set_image_path(movie);
     QTRY_COMPARE(viewer.windowTitle(), QString("Viewer - a%2b%5c%1.gif (2x2) [2/2]"));
+}
+
+void viewer_test::generated_list_changes()
+{
+    image_viewer_window viewer;
+    const decode_blocker blocker;
+    QRandomGenerator random(371);
+    QStringList list;
+    for (int i = 0; i < 80; ++i) { list.append(QString("/missing/%1.png").arg(i)); }
+    viewer.set_image_list(list);
+    viewer.set_image_path(list.first());
+    auto* position = viewer.findChild<QLabel*>("preview_position");
+    QVERIFY(position);
+    int current = 0;
+    for (int step = 0; step < 512; ++step)
+    {
+        constexpr Qt::Key keys[] = {Qt::Key_Left, Qt::Key_Right, Qt::Key_Home, Qt::Key_End};
+        const int action = random.bounded(6);
+        if (action < 4)
+        {
+            const int last = static_cast<int>(list.size()) - 1;
+            const int targets[] = {std::max(0, current - 1), std::min(last, current + 1), 0, last};
+            current = targets[action];
+            QTest::keyClick(&viewer, keys[action]);
+        }
+        else if (action == 4)
+        {
+            list.append(QString("/missing/new-%1.png").arg(step));
+            viewer.append_images({list.last()});
+        }
+        else if (list.size() > 1)
+        {
+            const auto path = list.at(current);
+            viewer.remove_image_path(list.takeAt(random.bounded(static_cast<int>(list.size()))));
+            const auto remaining = list.indexOf(path);
+            current = remaining >= 0 ? static_cast<int>(remaining) : std::min(current, static_cast<int>(list.size()) - 1);
+        }
+        QCOMPARE(viewer.current_image_path(), list.at(current));
+        QCOMPARE(position->text(), QString("%1 / %2").arg(current + 1).arg(list.size()));
+    }
 }
 
 void viewer_test::title_tracks_list_changes()

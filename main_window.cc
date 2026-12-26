@@ -591,10 +591,7 @@ void main_window::show_image_viewer(const QString& path, const QStringList& imag
                 this,
                 [this](const QString& path)
                 {
-                    if (scene_ != nullptr)
-                    {
-                        scene_->focus_path(path);
-                    }
+                    if (scene_ != nullptr) { scene_->focus_path(path, viewer_window_->current_image_index()); }
                 });
         connect(viewer_window_, &image_viewer_window::request_move_to_trash, this, &main_window::on_move_path_to_trash);
         connect(viewer_window_, &image_viewer_window::request_reveal_path, this, &main_window::on_reveal_path);

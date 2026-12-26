@@ -215,6 +215,7 @@ void image_viewer_window::setup_ui()
     toolbar->addSeparator();
     prev_action_ = toolbar->addAction(toolbar_icon(":/icons/previous.svg"), "上一张");
     position_label_ = new QLabel(this);
+    position_label_->setObjectName("preview_position");
     position_label_->setMargin(4);
     position_label_->setAlignment(Qt::AlignCenter);
     toolbar->addWidget(position_label_);
@@ -238,29 +239,14 @@ void image_viewer_window::setup_ui()
     mode_button->setMenu(mode_menu);
     toolbar->addWidget(mode_button);
 
-    fit_window_action_ = mode_menu->addAction("适应窗口");
-    fit_window_action_->setIcon(toolbar_icon(":/icons/fit.svg"));
-    fit_window_action_->setCheckable(true);
-    fit_window_action_->setShortcut(QKeySequence("Ctrl+0"));
-    view_mode_group_->addAction(fit_window_action_);
-    connect(fit_window_action_, &QAction::triggered, this, &image_viewer_window::set_fit_window_mode);
-
-    actual_size_action_ = mode_menu->addAction("1:1");
-    actual_size_action_->setIcon(toolbar_icon(":/icons/actual-size.svg"));
-    actual_size_action_->setCheckable(true);
-    actual_size_action_->setShortcut(QKeySequence("Ctrl+1"));
-    view_mode_group_->addAction(actual_size_action_);
-    connect(actual_size_action_, &QAction::triggered, this, &image_viewer_window::set_actual_size_mode);
-
-    fit_width_action_ = mode_menu->addAction("适应宽度");
-    fit_width_action_->setIcon(toolbar_icon(":/icons/fit-width.svg"));
-    fit_width_action_->setCheckable(true);
-    fit_width_action_->setShortcut(QKeySequence("Ctrl+2"));
-    view_mode_group_->addAction(fit_width_action_);
-    connect(fit_width_action_, &QAction::triggered, this, &image_viewer_window::set_fit_width_mode);
-
-    for (auto* action : {fit_window_action_, actual_size_action_, fit_width_action_})
+    const auto add_mode = [this, mode_menu, mode_button](view_mode mode, const QString& label, const QString& icon, const QString& shortcut)
     {
+        auto* action = mode_menu->addAction(toolbar_icon(icon), label);
+        action->setCheckable(true);
+        action->setShortcut(QKeySequence(shortcut));
+        action->setData(static_cast<int>(mode));
+        view_mode_group_->addAction(action);
+        connect(action, &QAction::triggered, this, [this, mode]() { set_view_mode(mode); });
         connect(action, &QAction::toggled, mode_button, [mode_button, action](bool checked)
         {
             if (checked)
@@ -270,7 +256,10 @@ void image_viewer_window::setup_ui()
                 mode_button->setToolTip(QString("%1（%2）").arg(action->text(), action->shortcut().toString(QKeySequence::NativeText)));
             }
         });
-    }
+    };
+    add_mode(view_mode::fit_window, "适应窗口", ":/icons/fit.svg", "Ctrl+0");
+    add_mode(view_mode::actual_size, "1:1", ":/icons/actual-size.svg", "Ctrl+1");
+    add_mode(view_mode::fit_width, "适应宽度", ":/icons/fit-width.svg", "Ctrl+2");
     full_screen_action_ = new QAction("全屏", this);
     full_screen_action_->setCheckable(true);
     full_screen_action_->setShortcut(QKeySequence(Qt::Key_F11));
@@ -380,9 +369,7 @@ void image_viewer_window::setup_ui()
                 show_shortcuts_dialog(this, entries + common_shortcuts());
             });
 
-    addAction(fit_window_action_);
-    addAction(actual_size_action_);
-    addAction(fit_width_action_);
+    addActions(view_mode_group_->actions());
     addAction(full_screen_action_);
     addAction(rotate_left_action_);
     addAction(rotate_right_action_);
@@ -416,13 +403,23 @@ void image_viewer_window::setup_ui()
 
 void image_viewer_window::set_image_path(const QString& path)
 {
+    open_image(path, image_list_.indexOf(path));
+}
+
+void image_viewer_window::open_at(qsizetype index)
+{
+    open_image(image_list_.at(index), index);
+}
+
+void image_viewer_window::open_image(QString path, qsizetype index)
+{
     slideshow_timer_->stop();
     statusBar()->clearMessage();
     current_path_ = path;
     has_manual_zoom_ = false;
     image_info_label_->clear();
     zoom_label_->clear();
-    update_index_from_path();
+    current_index_ = index;
     update_navigation_buttons();
     emit current_image_changed(path);
     clear_movie();
@@ -508,42 +505,36 @@ void image_viewer_window::load_image(const QString& path)
 void image_viewer_window::set_image_list(const QStringList& paths)
 {
     image_list_ = paths;
+    current_index_ = image_list_.indexOf(current_path_);
     update_position();
 }
 
 void image_viewer_window::append_images(const QStringList& paths)
 {
+    const auto first = image_list_.size();
     image_list_.append(paths);
+    if (current_index_ < 0) { current_index_ = image_list_.indexOf(current_path_, first); }
     update_position();
 }
 
 void image_viewer_window::remove_image_path(const QString& path)
 {
-    auto it = std::find(image_list_.begin(), image_list_.end(), path);
-    if (it == image_list_.end())
-    {
-        return;
-    }
-
-    const ptrdiff_t removed_index = std::distance(image_list_.begin(), it);
-    const bool removing_current = (current_path_ == path);
-
-    image_list_.erase(it);
-
+    const auto index = image_list_.indexOf(path);
+    if (index < 0) { return; }
+    image_list_.removeAt(index);
     if (image_list_.empty())
     {
         close();
-        return;
     }
-
-    if (!removing_current)
+    else if (index == current_index_)
     {
-        update_position();
-        return;
+        open_at(std::min(index, image_list_.size() - 1));
     }
-
-    ptrdiff_t next_index = std::min(removed_index, static_cast<ptrdiff_t>(image_list_.size()) - 1);
-    set_image_path(image_list_[next_index]);
+    else
+    {
+        if (index < current_index_) { --current_index_; }
+        update_position();
+    }
 }
 
 void image_viewer_window::load_settings()
@@ -623,7 +614,6 @@ void image_viewer_window::update_title()
 
 void image_viewer_window::update_position()
 {
-    update_index_from_path();
     update_navigation_buttons();
     update_title();
 }
@@ -801,9 +791,10 @@ void image_viewer_window::start_movie(const QString& path)
 
 void image_viewer_window::update_view_mode_actions()
 {
-    fit_window_action_->setChecked(current_view_mode_ == view_mode::fit_window);
-    actual_size_action_->setChecked(current_view_mode_ == view_mode::actual_size);
-    fit_width_action_->setChecked(current_view_mode_ == view_mode::fit_width);
+    for (auto* action : view_mode_group_->actions())
+    {
+        action->setChecked(action->data().toInt() == static_cast<int>(current_view_mode_));
+    }
     full_screen_action_->setChecked(isFullScreen());
 }
 
@@ -847,25 +838,6 @@ void image_viewer_window::apply_auto_view()
 
     view_->centerOn(image_item_);
     update_zoom_status();
-}
-
-void image_viewer_window::update_index_from_path()
-{
-    if (image_list_.empty())
-    {
-        current_index_ = -1;
-        return;
-    }
-
-    auto it = std::find(image_list_.cbegin(), image_list_.cend(), current_path_);
-    if (it != image_list_.cend())
-    {
-        current_index_ = std::distance(image_list_.cbegin(), it);
-    }
-    else
-    {
-        current_index_ = -1;
-    }
 }
 
 void image_viewer_window::resizeEvent(QResizeEvent* event)
@@ -948,7 +920,7 @@ void image_viewer_window::show_context_menu(const QPoint& global_pos)
     QMenu menu(this);
     menu.addActions({copy_path_action_, reveal_action_});
     menu.addSeparator();
-    menu.addActions({fit_window_action_, actual_size_action_, fit_width_action_});
+    menu.addActions(view_mode_group_->actions());
     menu.addSeparator();
     menu.addActions({rotate_left_action_, rotate_right_action_});
     menu.addSeparator();
@@ -1026,7 +998,7 @@ bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
         }
         if (plain_key && key_event->key() == Qt::Key_0)
         {
-            set_fit_window_mode();
+            set_view_mode(view_mode::fit_window);
             return true;
         }
         if ((key_event->key() == Qt::Key_Plus || key_event->key() == Qt::Key_Equal)
@@ -1119,7 +1091,7 @@ void image_viewer_window::toggle_actual_size()
     }
     else if (current_view_mode_ != view_mode::fit_window)
     {
-        set_fit_window_mode();
+        set_view_mode(view_mode::fit_window);
     }
 }
 
@@ -1141,25 +1113,9 @@ void image_viewer_window::load_prev_image() { navigate_image(-1); }
 
 void image_viewer_window::load_next_image() { navigate_image(1); }
 
-void image_viewer_window::set_fit_window_mode()
+void image_viewer_window::set_view_mode(view_mode mode)
 {
-    current_view_mode_ = view_mode::fit_window;
-    has_manual_zoom_ = false;
-    update_view_mode_actions();
-    apply_auto_view();
-}
-
-void image_viewer_window::set_actual_size_mode()
-{
-    current_view_mode_ = view_mode::actual_size;
-    has_manual_zoom_ = false;
-    update_view_mode_actions();
-    apply_auto_view();
-}
-
-void image_viewer_window::set_fit_width_mode()
-{
-    current_view_mode_ = view_mode::fit_width;
+    current_view_mode_ = mode;
     has_manual_zoom_ = false;
     update_view_mode_actions();
     apply_auto_view();
@@ -1243,7 +1199,7 @@ void image_viewer_window::configure_slideshow_interval()
 
 void image_viewer_window::advance_slideshow()
 {
-    const auto count = static_cast<ptrdiff_t>(image_list_.size());
+    const auto count = image_list_.size();
     const bool at_end = current_index_ >= count - 1;
     if (current_index_ < 0 || (at_end && !slideshow_loop_enabled_))
     {
@@ -1257,40 +1213,27 @@ void image_viewer_window::advance_slideshow()
         return;
     }
 
-    set_image_path(at_end ? image_list_.constFirst() : image_list_.at(current_index_ + 1));
+    open_at(at_end ? 0 : current_index_ + 1);
 }
 
 void image_viewer_window::navigate_image(int delta)
 {
-    if (image_list_.empty())
-    {
-        return;
-    }
+    if (current_index_ < 0) { return; }
+    const auto new_idx = current_index_ + delta;
 
-    if (current_index_ == -1)
-    {
-        update_index_from_path();
-        if (current_index_ == -1)
-        {
-            return;
-        }
-    }
-
-    ptrdiff_t new_idx = current_index_ + delta;
-
-    if (new_idx < 0 || new_idx >= static_cast<ptrdiff_t>(image_list_.size()))
+    if (new_idx < 0 || new_idx >= image_list_.size())
     {
         statusBar()->showMessage(new_idx < 0 ? "已经是第一张" : "已经是最后一张", 2000);
         return;
     }
 
-    set_image_path(image_list_.at(new_idx));
+    open_at(new_idx);
 }
 
 void image_viewer_window::update_navigation_buttons()
 {
     bool has_prev = current_index_ > 0;
-    bool has_next = current_index_ >= 0 && current_index_ < static_cast<ptrdiff_t>(image_list_.size()) - 1;
+    bool has_next = current_index_ >= 0 && current_index_ < image_list_.size() - 1;
 
     prev_action_->setEnabled(has_prev);
     next_action_->setEnabled(has_next);
@@ -1303,50 +1246,26 @@ void image_viewer_window::update_navigation_buttons()
 
 void image_viewer_window::keyPressEvent(QKeyEvent* event)
 {
-    if (event->key() == Qt::Key_Left)
+    switch (event->key())
     {
-        load_prev_image();
-    }
-    else if (event->key() == Qt::Key_Right)
-    {
-        load_next_image();
-    }
-    else if (event->key() == Qt::Key_Space)
-    {
-        load_next_image();
-    }
-    else if (event->key() == Qt::Key_Backspace)
-    {
-        load_prev_image();
-    }
-    else if (event->key() == Qt::Key_Home)
-    {
-        if (!image_list_.empty())
-        {
-            set_image_path(image_list_.constFirst());
-        }
-    }
-    else if (event->key() == Qt::Key_End)
-    {
-        if (!image_list_.empty())
-        {
-            set_image_path(image_list_.constLast());
-        }
-    }
-    else if (event->key() == Qt::Key_Escape)
-    {
-        if (isFullScreen())
-        {
-            toggle_full_screen();
-        }
-        else
-        {
-            close();
-        }
-    }
-    else
-    {
-        QMainWindow::keyPressEvent(event);
+        case Qt::Key_Left:
+        case Qt::Key_Backspace:
+            load_prev_image();
+            break;
+        case Qt::Key_Right:
+        case Qt::Key_Space:
+            load_next_image();
+            break;
+        case Qt::Key_Home:
+        case Qt::Key_End:
+            if (!image_list_.empty()) { open_at(event->key() == Qt::Key_Home ? 0 : image_list_.size() - 1); }
+            break;
+        case Qt::Key_Escape:
+            if (isFullScreen()) { toggle_full_screen(); }
+            else { close(); }
+            break;
+        default:
+            QMainWindow::keyPressEvent(event);
     }
 }
 
