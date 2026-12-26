@@ -120,6 +120,8 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 
 ### 功能模糊测试
 
+[不变量与历史缺陷](docs/invariants.md)列出数学模型、已知反例、回归测试覆盖范围和性能基准的复跑方法。
+
 `cargo test --workspace` 会运行 `rust/core/tests/fuzz/` 下的属性测试。
 它们随机生成有效的 JPEG、PNG、BMP、GIF、WebP 图片、图库尺寸和操作序列，
 核对原图与缩略图、增量排版、可见区域、键盘选图、缩放、旋转、镜像和拖动边界。

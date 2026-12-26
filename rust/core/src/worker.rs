@@ -65,28 +65,23 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    use proptest::prelude::*;
+
     #[test]
     fn replacing_an_unread_stream_releases_the_worker() {
         let worker = Worker::new("test").unwrap();
-
-        let stream = worker.start(|| {}, |_, send| while send(1) {});
-        assert_eq!(
-            stream
-                .messages
-                .recv_timeout(Duration::from_secs(3))
-                .unwrap(),
-            1
-        );
-        drop(stream);
-        let next = worker.start(
-            || {},
-            |_, send| {
-                send(2);
-            },
-        );
-        assert_eq!(
-            next.messages.recv_timeout(Duration::from_secs(3)).unwrap(),
-            2
-        );
+        proptest!(|(pending in 1u8..16, received in 1usize..6)| {
+            let first = worker.start(|| {}, |_, send| while send(0u8) {});
+            for _ in 0..received {
+                prop_assert_eq!(first.messages.recv_timeout(Duration::from_secs(3)).ok(), Some(0));
+            }
+            // 旧任务仍在写入容量为一的通道，同时替换多个排队任务。
+            for generation in 1..pending {
+                drop(worker.start(|| {}, move |_, send| while send(generation) {}));
+            }
+            let last = worker.start(|| {}, move |_, send| { send(pending); });
+            drop(first);
+            prop_assert_eq!(last.messages.recv_timeout(Duration::from_secs(3)).ok(), Some(pending));
+        });
     }
 }

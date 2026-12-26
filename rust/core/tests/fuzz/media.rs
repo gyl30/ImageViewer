@@ -12,9 +12,11 @@ proptest! {
         (width, height) in (1u32..=64, 1u32..=64),
         (max_width, max_height) in (1u32..=96, 1u32..=96),
         colors in any::<[[u8; 3]; 2]>(),
+        stem in "[a-zA-Z0-9%&,中_ ]{1,20}",
     ) {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join(format!("照片 %1.{}", format.extensions_str()[0]));
+        let filename = format!("照片 %1{stem}.{}", format.extensions_str()[0]);
+        let path = dir.path().join(&filename);
         // 两种不透明颜色也能由 GIF 调色板无损表达。
         let source = RgbImage::from_fn(width, height, |x, y| {
             Rgb(colors[((x + y) % 2) as usize])
@@ -34,6 +36,7 @@ proptest! {
         }).map_err(TestCaseError::fail)?;
         prop_assert_eq!(frames.len(), 1);
         let frame = &frames[0];
+        prop_assert!(frame.status.starts_with(&filename));
         prop_assert!(frame.delay.is_none());
         prop_assert_eq!(frame.pixels.dimensions(), (width, height));
         prop_assert!(frame.pixels.pixels().all(|p| p[3] == 255));

@@ -47,15 +47,19 @@ fn broken_file_is_not_displayed() {
 fn changed_animation_stops_before_sending_stale_frames() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("replace.gif");
-    fs::copy(fixture("color.gif"), &path).unwrap();
-    let mut count = 0;
-    let result = preview(&path, 2048, |_| {
-        count += 1;
-        fs::write(&path, b"replaced").unwrap();
-        count < 2
-    });
-    assert!(result.is_err());
-    assert_eq!(count, 1);
+    for replace_at in 1..=6 {
+        fs::copy(fixture("color.gif"), &path).unwrap();
+        let mut count = 0;
+        let result = preview(&path, 2048, |_| {
+            count += 1;
+            if count == replace_at {
+                fs::write(&path, b"replaced").unwrap();
+            }
+            count <= replace_at
+        });
+        assert!(result.is_err());
+        assert_eq!(count, replace_at);
+    }
 }
 
 #[test]
@@ -98,20 +102,36 @@ fn exif_orientation_agrees_in_gallery_thumbnail_and_preview() {
     let mut data = b"\xff\xd8\xff\xe1\x00\x3aExif\0\0II\x2a\0\x08\0\0\0\x03\0".to_vec();
     data.extend_from_slice(b"\x0f\x01\x02\0\x04\0\0\0Abc\0");
     data.extend_from_slice(b"\x10\x01\x02\0\x04\0\0\0X10\0");
-    data.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0");
-    data.extend_from_slice(&[0; 4]);
-    data.extend_from_slice(&jpeg[2..]);
-    fs::write(&path, data).unwrap();
-    assert_eq!(dimensions(&path), Some((96, 128)));
-    assert_eq!(thumbnail(&path, 24, 32).unwrap().dimensions(), (24, 32));
-    let mut frames = Vec::new();
-    preview(&path, 64, |frame| {
-        frames.push(frame);
-        false
-    })
-    .unwrap();
-    assert_eq!(frames[0].pixels.dimensions(), (48, 64));
-    assert!(frames[0].status.contains(" | Abc X10 | 原图 96x128"));
+    for orientation in 1..=8 {
+        let mut data = data.clone();
+        data.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0");
+        data.extend_from_slice(&[orientation, 0, 0, 0]);
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&jpeg[2..]);
+        fs::write(&path, data).unwrap();
+        let (w, h) = if orientation >= 5 {
+            (96, 128)
+        } else {
+            (128, 96)
+        };
+        assert_eq!(dimensions(&path), Some((w, h)));
+        assert_eq!(
+            thumbnail(&path, 32, 32).unwrap().dimensions(),
+            (w / 4, h / 4)
+        );
+        let mut frames = Vec::new();
+        preview(&path, 64, |frame| {
+            frames.push(frame);
+            false
+        })
+        .unwrap();
+        assert_eq!(frames[0].pixels.dimensions(), (w / 2, h / 2));
+        assert!(
+            frames[0]
+                .status
+                .contains(&format!(" | Abc X10 | 原图 {w}x{h}"))
+        );
+    }
 }
 
 #[test]

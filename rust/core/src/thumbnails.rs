@@ -315,6 +315,39 @@ impl<T> Thumbnails<T> {
 mod tests {
     use super::*;
 
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn thumbnail_versions_track_path_size_mtime_and_dimensions(
+            width in 1u32..8192, height in 1u32..8192, bytes in 1u64..1_000_000,
+            nanos in 1u64..1_000_000_000, generation in any::<u64>()
+        ) {
+            let root = Path::new("cache");
+            let mut job = Request { generation, path: "a.png".into(), width, height };
+            let delta = std::time::Duration::from_nanos(nanos);
+            let version = media::FileVersion { bytes, modified: SystemTime::UNIX_EPOCH + delta };
+            let key = job.cache_path(root, version);
+            job.generation = generation.wrapping_add(1);
+            prop_assert_eq!(&key, &job.cache_path(root, version));
+            for changed in [
+                media::FileVersion { bytes: bytes+1, ..version },
+                media::FileVersion { modified: SystemTime::UNIX_EPOCH - delta, ..version },
+                media::FileVersion { modified: version.modified + delta, ..version },
+            ] {
+                prop_assert_ne!(&key, &job.cache_path(root, changed));
+            }
+            job.width += 1;
+            prop_assert_ne!(&key, &job.cache_path(root, version));
+            job.width -= 1;
+            job.height += 1;
+            prop_assert_ne!(&key, &job.cache_path(root, version));
+            job.height -= 1;
+            job.path = "b.png".into();
+            prop_assert_ne!(&key, &job.cache_path(root, version));
+        }
+    }
+
     #[test]
     fn corrupt_cache_is_replaced_and_clear_preserves_unrelated_files() {
         let dir = tempfile::tempdir().unwrap();

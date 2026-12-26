@@ -170,16 +170,25 @@ pub fn reveal(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn recent_lists_are_separate_bounded_and_most_recent_first() {
-        let mut settings = Settings::default();
-        for i in 0..12 {
-            settings.remember(Path::new(&format!("/a/{i}.jpg")), false);
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn recent_lists_are_separate_bounded_and_most_recent_first(
+            history in prop::collection::vec((0u8..20, any::<bool>()), 0..80)
+        ) {
+            let mut settings = Settings::default();
+            for &(id, folder) in &history {
+                let path = PathBuf::from(format!("folder-{id}"));
+                settings.remember(&path, folder);
+            }
+            let mut expected = Vec::new();
+            for kind in [true, false] {
+                let mut seen = std::collections::HashSet::new();
+                expected.extend(history.iter().rev().filter(|&&(id, folder)| folder == kind && seen.insert(id))
+                    .take(10).map(|(id, _)| PathBuf::from(format!("folder-{id}"))));
+            }
+            prop_assert!(settings.recent().eq(&expected));
         }
-        settings.remember(Path::new("/a/4.jpg"), false);
-        settings.remember(Path::new("/b"), true);
-        assert_eq!(settings.recent().count(), 11);
-        assert_eq!(settings.recent().nth(1).unwrap(), Path::new("/a/4.jpg"));
-        assert_eq!(settings.images.last().unwrap(), Path::new("/a/2.jpg"));
     }
 }

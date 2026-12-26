@@ -294,3 +294,34 @@ fn invalid_focus_does_not_activate_the_first_item() {
         Navigation::Activate(Command::Run(Open(fixtures())))
     );
 }
+
+#[test]
+fn keyboard_navigation_respects_boundaries_and_fullscreen() {
+    use proptest::prelude::*;
+    let session = std::cell::RefCell::new(gallery());
+    proptest!(|(start in 0usize..5, keys in prop::collection::vec(0usize..10, 1..25))| {
+        let mut viewer = session.borrow_mut();
+        viewer.dispatch(Close);
+        viewer.dispatch(Preview(start));
+        let mut index = start;
+        let mut full = false;
+        for k in keys {
+            let key = ["home", "end", "left", "backspace", "h", "right", "space", "l", "f11", "escape"][k];
+            prop_assert!(viewer.key(key, false, false, false, true));
+            match k {
+                0 => index = 0,
+                1 => index = 4,
+                2..=4 => index = index.saturating_sub(1),
+                5..=7 => index = (index + 1).min(4),
+                8 => full = !full,
+                _ if full => full = false,
+                _ => {
+                    prop_assert!(!viewer.has_preview());
+                    break;
+                }
+            }
+            prop_assert_eq!(viewer.current(true), Some(viewer.catalog.photos[index].path.as_path()));
+            prop_assert_eq!(viewer.fullscreen(), full);
+        }
+    });
+}
