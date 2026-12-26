@@ -18,10 +18,12 @@
 #include <QEvent>
 #include <QWheelEvent>
 #include <QApplication>
+#include <QClipboard>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QFont>
 #include <QLabel>
+#include <QLayout>
 #include <QTextDocument>
 #include <QTextOption>
 #include <QMouseEvent>
@@ -40,6 +42,10 @@
 namespace
 {
 constexpr qreal kZoomStep = 1.2;
+constexpr int kWheelNotch = 120;
+// 触控板一次滑动会产生连续事件，限制翻图频率。
+constexpr int kWheelNavigationIntervalMs = 150;
+constexpr int kCursorHideDelayMs = 2000;
 constexpr qreal kMinZoom = 0.05;
 constexpr qreal kMaxZoom = 32.0;
 constexpr int kDefaultSlideshowIntervalMs = 3000;
@@ -338,8 +344,21 @@ void image_viewer_window::setup_ui()
     connect(slideshow_interval_action_, &QAction::triggered, this, &image_viewer_window::configure_slideshow_interval);
 
     more_menu->addSeparator();
+    copy_path_action_ = more_menu->addAction("复制图片路径");
+    connect(copy_path_action_, &QAction::triggered, this, [this]()
+    {
+        QGuiApplication::clipboard()->setText(current_path_);
+        statusBar()->showMessage("已复制图片路径", 2000);
+    });
+    reveal_action_ = more_menu->addAction("在文件管理器中显示");
+    connect(reveal_action_, &QAction::triggered, this, [this]() { emit request_reveal_path(current_path_); });
+    more_menu->addSeparator();
     more_menu->addAction(full_screen_action_);
     more_menu->addAction(shortcuts_action);
+    more_menu->addSeparator();
+    trash_action_ = more_menu->addAction("移到回收站");
+    trash_action_->setShortcut(QKeySequence(Qt::Key_Delete));
+    connect(trash_action_, &QAction::triggered, this, [this]() { emit request_move_to_trash(current_path_); });
     connect(shortcuts_action,
             &QAction::triggered,
             this,
@@ -359,6 +378,7 @@ void image_viewer_window::setup_ui()
     addAction(flip_vertical_action_);
     addAction(slideshow_action_);
     addAction(shortcuts_action);
+    addAction(trash_action_);
     update_view_mode_actions();
 
     // 标题栏不显示窗口标题，解码较慢时在状态栏提示；快速切图不闪烁。
@@ -373,6 +393,11 @@ void image_viewer_window::setup_ui()
     slideshow_timer_->setInterval(slideshow_interval_ms_);
     connect(slideshow_timer_, &QTimer::timeout, this, &image_viewer_window::advance_slideshow);
 
+    cursor_timer_ = new QTimer(this);
+    cursor_timer_->setSingleShot(true);
+    cursor_timer_->setInterval(kCursorHideDelayMs);
+    connect(cursor_timer_, &QTimer::timeout, view_, [this]() { view_->viewport()->setCursor(Qt::BlankCursor); });
+
     update_navigation_buttons();
     setMenuWidget(new window_title_bar(this, toolbar));
 }
@@ -380,6 +405,7 @@ void image_viewer_window::setup_ui()
 void image_viewer_window::set_image_path(const QString& path)
 {
     slideshow_timer_->stop();
+    statusBar()->clearMessage();
     current_path_ = path;
     has_manual_zoom_ = false;
     image_info_label_->clear();
@@ -848,7 +874,76 @@ void image_viewer_window::changeEvent(QEvent* event)
     if (event->type() == QEvent::WindowStateChange)
     {
         update_view_mode_actions();
+        set_bars_visible(!isFullScreen());
+        view_->viewport()->setCursor(Qt::OpenHandCursor);
+        if (isFullScreen())
+        {
+            cursor_timer_->start();
+        }
+        else
+        {
+            cursor_timer_->stop();
+        }
     }
+}
+
+void image_viewer_window::set_bars_visible(bool visible)
+{
+    menuWidget()->setVisible(visible);
+    statusBar()->setVisible(visible);
+    // 窗口尺寸没有变化，不会触发 resizeEvent，这里按新的画面区域重新适应。
+    layout()->activate();
+    if (!has_manual_zoom_)
+    {
+        apply_auto_view();
+    }
+}
+
+// 全屏时指针移到顶端显示工具栏，移回画面后隐藏；静止片刻隐藏指针。
+void image_viewer_window::track_full_screen_pointer(const QMouseEvent& event)
+{
+    const QPoint position = event.globalPosition().toPoint();
+    if (!isFullScreen() || position == pointer_position_)
+    {
+        return;
+    }
+    pointer_position_ = position;
+    if (event.buttons() != Qt::NoButton)
+    {
+        return;
+    }
+    view_->viewport()->setCursor(Qt::OpenHandCursor);
+    cursor_timer_->start();
+
+    constexpr int kRevealEdge = 2;
+    // 工具栏显示后画面下移，指针离开工具栏一段距离再隐藏，避免在边缘闪烁。
+    constexpr int kHideDistance = 24;
+    if (!menuWidget()->isVisible())
+    {
+        if (event.position().y() <= kRevealEdge)
+        {
+            set_bars_visible(true);
+        }
+    }
+    else if (event.position().y() > kHideDistance)
+    {
+        set_bars_visible(false);
+    }
+}
+
+void image_viewer_window::show_context_menu(const QPoint& global_pos)
+{
+    QMenu menu(this);
+    menu.addActions({copy_path_action_, reveal_action_});
+    menu.addSeparator();
+    menu.addActions({fit_window_action_, actual_size_action_, fit_width_action_});
+    menu.addSeparator();
+    menu.addActions({rotate_left_action_, rotate_right_action_});
+    menu.addSeparator();
+    menu.addActions({slideshow_action_, full_screen_action_});
+    menu.addSeparator();
+    menu.addAction(trash_action_);
+    menu.exec(global_pos);
 }
 
 bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
@@ -865,6 +960,32 @@ bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
         {
             load_next_image();
             return true;
+        }
+    }
+    if (watched == view_->viewport())
+    {
+        if (event->type() == QEvent::MouseMove)
+        {
+            track_full_screen_pointer(*static_cast<QMouseEvent*>(event));
+        }
+        else if (event->type() == QEvent::MouseButtonDblClick && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+        {
+            toggle_actual_size();
+            return true;
+        }
+        else if (event->type() == QEvent::ContextMenu)
+        {
+            show_context_menu(static_cast<QContextMenuEvent*>(event)->globalPos());
+            return true;
+        }
+        else if (event->type() == QEvent::NativeGesture)
+        {
+            const auto* gesture = static_cast<QNativeGestureEvent*>(event);
+            if (gesture->gestureType() == Qt::ZoomNativeGesture)
+            {
+                zoom_by(1.0 + std::max(gesture->value(), -0.5));
+                return true;
+            }
         }
     }
     if (event->type() == QEvent::KeyPress)
@@ -921,24 +1042,73 @@ bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
 
     if (watched == view_->viewport() && event->type() == QEvent::Wheel)
     {
-        auto* wheel_event = static_cast<QWheelEvent*>(event);
-        const QPoint delta = wheel_event->angleDelta().isNull() ? wheel_event->pixelDelta() : wheel_event->angleDelta();
-
-        if ((wheel_event->modifiers() & Qt::ControlModifier) != 0U && delta.y() != 0)
+        if (handle_wheel(*static_cast<QWheelEvent*>(event)))
         {
-            if (delta.y() > 0)
-            {
-                zoom_in();
-            }
-            else
-            {
-                zoom_out();
-            }
             return true;
         }
     }
 
     return QMainWindow::eventFilter(watched, event);
+}
+
+bool image_viewer_window::handle_wheel(const QWheelEvent& event)
+{
+    // 只有像素位移时按 Qt 平台插件的惯例换算，每像素相当于 2 个角度单位。
+    const int delta = (event.angleDelta().isNull() ? event.pixelDelta() * 2 : event.angleDelta()).y();
+    if (delta == 0)
+    {
+        return false;
+    }
+    if (event.modifiers().testFlag(Qt::ControlModifier))
+    {
+        // 触控板和高精度滚轮的位移不足一格，按比例缩放才不会过快。
+        zoom_by(std::pow(kZoomStep, static_cast<qreal>(delta) / kWheelNotch));
+        return true;
+    }
+    const auto scrollable = [](const QScrollBar* bar) { return bar->maximum() > bar->minimum(); };
+    if (event.modifiers() != Qt::NoModifier || scrollable(view_->verticalScrollBar()) || scrollable(view_->horizontalScrollBar()))
+    {
+        wheel_remainder_ = 0;
+        return false;
+    }
+    // 图片完整显示时滚轮用于翻图。
+    if (event.phase() == Qt::ScrollMomentum ||
+        (wheel_navigation_.isValid() && wheel_navigation_.elapsed() < kWheelNavigationIntervalMs))
+    {
+        return true;
+    }
+    wheel_remainder_ = (wheel_remainder_ > 0) == (delta > 0) ? wheel_remainder_ + delta : delta;
+    if (std::abs(wheel_remainder_) >= kWheelNotch)
+    {
+        navigate_image(wheel_remainder_ > 0 ? -1 : 1);
+        wheel_remainder_ = 0;
+        wheel_navigation_.start();
+    }
+    return true;
+}
+
+// 双击在原始大小和适应窗口之间切换，只影响当前图片。
+void image_viewer_window::toggle_actual_size()
+{
+    if (image_item_ == nullptr)
+    {
+        return;
+    }
+    if (has_manual_zoom_)
+    {
+        has_manual_zoom_ = false;
+        apply_auto_view();
+        return;
+    }
+    const qreal current = view_->transform().m11();
+    if (!qFuzzyCompare(current, 1.0))
+    {
+        zoom_by(1.0 / current);
+    }
+    else if (current_view_mode_ != view_mode::fit_window)
+    {
+        set_fit_window_mode();
+    }
 }
 
 void image_viewer_window::zoom_by(qreal factor)
@@ -1096,13 +1266,9 @@ void image_viewer_window::navigate_image(int delta)
 
     ptrdiff_t new_idx = current_index_ + delta;
 
-    if (new_idx < 0)
+    if (new_idx < 0 || new_idx >= static_cast<ptrdiff_t>(image_list_.size()))
     {
-        return;
-    }
-
-    if (new_idx >= static_cast<ptrdiff_t>(image_list_.size()))
-    {
+        statusBar()->showMessage(new_idx < 0 ? "已经是第一张" : "已经是最后一张", 2000);
         return;
     }
 
@@ -1116,6 +1282,10 @@ void image_viewer_window::update_navigation_buttons()
 
     prev_action_->setEnabled(has_prev);
     next_action_->setEnabled(has_next);
+    for (auto* action : {copy_path_action_, reveal_action_, trash_action_})
+    {
+        action->setEnabled(!current_path_.isEmpty());
+    }
     position_label_->setText(current_index_ < 0 ? QString() : QString("%1 / %2").arg(current_index_ + 1).arg(image_list_.size()));
 }
 
@@ -1160,13 +1330,6 @@ void image_viewer_window::keyPressEvent(QKeyEvent* event)
         else
         {
             close();
-        }
-    }
-    else if (event->key() == Qt::Key_Delete)
-    {
-        if (!current_path_.isEmpty())
-        {
-            emit request_move_to_trash(current_path_);
         }
     }
     else

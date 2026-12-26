@@ -41,6 +41,8 @@ class window_test : public QObject
     void empty_state_keeps_context_menu_and_drop();
     void scrollbar_handle_only_when_scrollable();
     void trash_confirmation_shows_literal_name();
+    void delete_key_trashes_and_selects_next();
+    void trash_confirmation_belongs_to_preview();
     void trash_foreign_image_keeps_gallery();
     void trash_listed_image_while_scanning();
     void trash_queued_image_while_scanning();
@@ -329,6 +331,63 @@ void window_test::reopened_preview_keeps_full_screen()
 
     QTRY_VERIFY(!viewer->isMinimized());
     QVERIFY(viewer->isFullScreen());
+}
+
+void window_test::delete_key_trashes_and_selects_next()
+{
+    QStringList paths;
+    for (int i = 0; i < 4; ++i)
+    {
+        paths.append(add_image(QString("%1.png").arg(i)));
+    }
+    open_folder(directory_->path());
+    QVERIFY(window_->scene_->focus_path(paths[1]));
+    window_->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window_));
+    window_->view_->setFocus();
+    QTimer confirm;
+    connect(&confirm, &QTimer::timeout, this, []()
+    {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            box->button(QMessageBox::Yes)->click();
+        }
+    });
+    confirm.start(10);
+    QTest::keyClick(window_->view_, Qt::Key_Delete);
+    QCOMPARE(window_->scene_->selected_path(), paths[2]);
+    // 没有窗口管理器时，对话框关闭后不会自动激活主窗口。
+    window_->activateWindow();
+    QTRY_COMPARE(QApplication::activeWindow(), window_);
+    QTest::keyClick(window_->view_, Qt::Key_Delete);
+    QCOMPARE(window_->scene_->selected_path(), paths[3]);
+    // 没有窗口管理器时，对话框关闭后不会自动激活主窗口。
+    window_->activateWindow();
+    QTRY_COMPARE(QApplication::activeWindow(), window_);
+    // 删除末张后选中新的末张。
+    QTest::keyClick(window_->view_, Qt::Key_Delete);
+    QTRY_COMPARE(window_->scene_->selected_path(), paths[0]);
+    QCOMPARE(window_->scene_->get_all_paths(), QStringList{paths[0]});
+}
+
+void window_test::trash_confirmation_belongs_to_preview()
+{
+    const QString path = add_image("a.png");
+    window_->open_path(path, false);
+    auto* viewer = window_->viewer_window_;
+    viewer->activateWindow();
+    QTRY_COMPARE(QApplication::activeWindow(), viewer);
+    const QWidget* owner = nullptr;
+    QTimer::singleShot(0, window_, [&owner]()
+    {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            owner = box->parentWidget();
+            box->reject();
+        }
+    });
+    QTest::keyClick(viewer->findChild<QGraphicsView*>(), Qt::Key_Delete);
+    QCOMPARE(owner, viewer);
 }
 
 void window_test::trash_foreign_image_keeps_gallery()

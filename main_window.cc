@@ -32,6 +32,7 @@
 #include <QScrollBar>
 #include <algorithm>
 #include <iterator>
+#include <tuple>
 
 #include "app_theme.h"
 #include "gallery_empty_state.h"
@@ -136,6 +137,9 @@ void main_window::setup_ui()
                     {"图库", "打开图片（快捷键）", "Ctrl+Shift+O"},
                     {"图库", "最近打开", "Ctrl+Alt+O"},
                     {"图库", "打开所选图片", "Enter / Space"},
+                    {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
+                    {"图库", "选择首张 / 末张", "Home / End"},
+                    {"图库", "移到回收站", "Delete"},
                     {"图库", "向上 / 向下滚动", "K / J"},
                     {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
                     {"图库", "打开最近列表中的项目", "Alt+1…9"}};
@@ -215,7 +219,7 @@ void main_window::setup_ui()
         }
     });
 
-    auto add_scroll_action = [this](const QKeySequence& shortcut, const char* name, auto callback)
+    auto add_gallery_action = [this](const QKeySequence& shortcut, const char* name, auto callback)
     {
         auto* action = new QAction(view_);
         action->setObjectName(name);
@@ -224,20 +228,38 @@ void main_window::setup_ui()
         view_->addAction(action);
         connect(action, &QAction::triggered, view_, callback);
     };
-    add_scroll_action(QKeySequence(Qt::Key_J), "vim_scroll_down", [this]()
+    add_gallery_action(QKeySequence(Qt::Key_J), "vim_scroll_down", [this]()
     {
         auto* bar = view_->verticalScrollBar();
         bar->setValue(bar->value() + bar->singleStep());
     });
-    add_scroll_action(QKeySequence(Qt::Key_K), "vim_scroll_up", [this]()
+    add_gallery_action(QKeySequence(Qt::Key_K), "vim_scroll_up", [this]()
     {
         auto* bar = view_->verticalScrollBar();
         bar->setValue(bar->value() - bar->singleStep());
     });
-    add_scroll_action(QKeySequence(Qt::Key_G), "vim_scroll_top", [this]() { view_->verticalScrollBar()->setValue(0); });
-    add_scroll_action(QKeySequence("Shift+G"), "vim_scroll_bottom", [this]()
+    add_gallery_action(QKeySequence(Qt::Key_G), "vim_scroll_top", [this]() { view_->verticalScrollBar()->setValue(0); });
+    add_gallery_action(QKeySequence("Shift+G"), "vim_scroll_bottom", [this]()
     {
         view_->verticalScrollBar()->setValue(view_->verticalScrollBar()->maximum());
+    });
+
+    using direction = waterfall_scene::direction;
+    const std::initializer_list<std::tuple<Qt::Key, const char*, direction>> selection_keys = {
+        {Qt::Key_Left, "select_left", direction::left},   {Qt::Key_Right, "select_right", direction::right},
+        {Qt::Key_Up, "select_up", direction::up},         {Qt::Key_Down, "select_down", direction::down},
+        {Qt::Key_Home, "select_first", direction::first}, {Qt::Key_End, "select_last", direction::last}};
+    for (const auto& [key, name, towards] : selection_keys)
+    {
+        add_gallery_action(QKeySequence(key), name, [this, target = towards]() { scene_->select_neighbor(target); });
+    }
+    add_gallery_action(QKeySequence(Qt::Key_Delete), "trash_selected", [this]()
+    {
+        const QString path = scene_->selected_path();
+        if (!path.isEmpty())
+        {
+            on_move_path_to_trash(path);
+        }
     });
 
     setCentralWidget(view_);
@@ -357,6 +379,7 @@ void main_window::setup_connections()
             {
                 statusBar()->showMessage("已清理缩略图缓存", 3000);
             });
+    connect(scene_, &waterfall_scene::path_copied, this, [this]() { statusBar()->showMessage("已复制图片路径", 2000); });
     connect(scene_, &QGraphicsScene::selectionChanged, this, &main_window::on_selection_changed);
 }
 
@@ -574,6 +597,7 @@ void main_window::show_image_viewer(const QString& path, const QStringList& imag
                     }
                 });
         connect(viewer_window_, &image_viewer_window::request_move_to_trash, this, &main_window::on_move_path_to_trash);
+        connect(viewer_window_, &image_viewer_window::request_reveal_path, this, &main_window::on_reveal_path);
     }
 
     viewer_window_->set_image_list(image_list);
@@ -733,11 +757,18 @@ void main_window::on_reveal_path(const QString& path)
 void main_window::on_move_path_to_trash(const QString& path)
 {
     QFileInfo file_info(path);
+    // 对话框归属发起操作的窗口，避免被全屏预览挡住。
+    // isActiveWindow() 对共享激活状态的子窗口也返回真，这里要区分两个窗口。
+    QWidget* owner = this;
+    if (viewer_window_ != nullptr && QApplication::activeWindow() == viewer_window_)
+    {
+        owner = viewer_window_;
+    }
     QMessageBox confirm(QMessageBox::Question,
                         "移到回收站",
                         QString("确认将 \"%1\" 移到回收站吗？").arg(file_info.fileName()),
                         QMessageBox::Yes | QMessageBox::No,
-                        this);
+                        owner);
     // 文件名可能像 HTML，必须按原文显示。
     confirm.setTextFormat(Qt::PlainText);
     confirm.setDefaultButton(QMessageBox::No);
@@ -760,7 +791,7 @@ void main_window::on_move_path_to_trash(const QString& path)
                             "移到回收站失败",
                             QString("无法将 \"%1\" 移到回收站。").arg(file_info.fileName()),
                             QMessageBox::Ok,
-                            this);
+                            owner);
         failure.setTextFormat(Qt::PlainText);
         failure.button(QMessageBox::Ok)->setText("确定");
         failure.exec();
@@ -775,6 +806,8 @@ void main_window::on_move_path_to_trash(const QString& path)
         viewer_window_->remove_image_path(path);
     }
 
+    const bool was_selected = scene_->selected_path() == path;
+    const int index = static_cast<int>(scene_->get_all_paths().indexOf(path));
     if (!scene_->remove_image(path))
     {
         if (is_scanning_)
@@ -782,6 +815,12 @@ void main_window::on_move_path_to_trash(const QString& path)
             trashed_before_listed_.insert(path);
         }
         return;
+    }
+
+    if (was_selected)
+    {
+        // 选中补位的图片，可以连续按 Delete 整理。
+        scene_->select_nearby(std::min(index, static_cast<int>(scene_->get_all_paths().size()) - 1));
     }
 
     --total_count_;

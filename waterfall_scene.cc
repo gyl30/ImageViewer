@@ -183,17 +183,110 @@ bool waterfall_scene::focus_path(const QString& path)
     }
 
     QGraphicsView* view = views().first();
-    clearSelection();
     view->centerOn(target_rect.center());
-    update_viewport(view->mapToScene(view->viewport()->rect()).boundingRect());
-
-    if (active_items_.contains(index))
-    {
-        active_items_[index]->setSelected(true);
-        active_items_[index]->setFocus(Qt::OtherFocusReason);
-    }
+    select_only(index);
 
     return true;
+}
+
+void waterfall_scene::select_only(int index)
+{
+    const QGraphicsView* view = views().first();
+    update_viewport(view->mapToScene(view->viewport()->rect()).boundingRect());
+    clearSelection();
+    if (auto* item = active_items_.value(index, nullptr))
+    {
+        item->setSelected(true);
+        item->setFocus(Qt::OtherFocusReason);
+    }
+}
+
+int waterfall_scene::selected_index() const
+{
+    const auto items = selectedItems();
+    const auto* item = items.isEmpty() ? nullptr : dynamic_cast<const waterfall_item*>(items.first());
+    return item == nullptr ? -1 : item->get_index();
+}
+
+QString waterfall_scene::selected_path() const { return image_paths_.value(selected_index()); }
+
+bool waterfall_scene::select_nearby(int index)
+{
+    if (views().isEmpty() || index < 0 || static_cast<size_t>(index) >= last_layout_index_)
+    {
+        return false;
+    }
+    QGraphicsView* view = views().first();
+    constexpr int kEdgeMargin = kItemMargin;
+    // 只滚动到刚好可见；比视口还高的图片对齐顶部。
+    QRectF target = all_models_[index].layout_rect;
+    target.setHeight(std::min<qreal>(target.height(), std::max(1, view->viewport()->height() - 2 * kEdgeMargin)));
+    view->ensureVisible(target, 0, kEdgeMargin);
+    select_only(index);
+    return true;
+}
+
+int waterfall_scene::neighbor_index(int from, direction towards) const
+{
+    const QRectF origin = all_models_[from].layout_rect;
+    const bool vertical = towards == direction::up || towards == direction::down;
+    const int sign = towards == direction::right || towards == direction::down ? 1 : -1;
+    int best = -1;
+    std::pair<qreal, qreal> best_distance;
+    for (int i = 0; i < static_cast<int>(last_layout_index_); ++i)
+    {
+        const QRectF rect = all_models_[i].layout_rect;
+        const qreal dx = (rect.x() - origin.x()) * sign;
+        const qreal dy = (rect.y() - origin.y()) * sign;
+        // 上下在同一列内移动；左右先取最近的列，再取高度最接近的图片。
+        if (vertical ? (rect.x() != origin.x() || dy <= 0) : dx <= 0)
+        {
+            continue;
+        }
+        const std::pair<qreal, qreal> distance =
+            vertical ? std::pair<qreal, qreal>{dy, 0} : std::pair<qreal, qreal>{dx, std::abs(rect.center().y() - origin.center().y())};
+        if (best < 0 || distance < best_distance)
+        {
+            best = i;
+            best_distance = distance;
+        }
+    }
+    return best;
+}
+
+void waterfall_scene::select_neighbor(direction towards)
+{
+    if (last_layout_index_ == 0 || views().isEmpty())
+    {
+        return;
+    }
+    const int current = selected_index();
+    int target = -1;
+    if (towards == direction::first || towards == direction::last)
+    {
+        target = towards == direction::first ? 0 : static_cast<int>(last_layout_index_) - 1;
+    }
+    else if (current >= 0)
+    {
+        target = neighbor_index(current, towards);
+    }
+    else
+    {
+        // 尚未选中时从当前画面里最靠前的图片开始，不跳离浏览位置。
+        const QGraphicsView* view = views().first();
+        const QRectF visible = view->mapToScene(view->viewport()->rect()).boundingRect();
+        for (int i = 0; i < static_cast<int>(last_layout_index_) && target < 0; ++i)
+        {
+            const QRectF rect = all_models_[i].layout_rect;
+            target = rect.top() >= visible.top() && rect.top() < visible.bottom() ? i : -1;
+        }
+        if (target < 0)
+        {
+            const auto keys = active_items_.keys();
+            target = keys.isEmpty() ? 0 : *std::min_element(keys.cbegin(), keys.cend());
+        }
+    }
+    select_nearby(target);
 }
 
 bool waterfall_scene::remove_image(const QString& path)
@@ -619,6 +712,33 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 
     QMenu menu;
 
+    if (wf_item != nullptr)
+    {
+        // 标出菜单作用的图片。
+        clearSelection();
+        wf_item->setSelected(true);
+        wf_item->setFocus(Qt::MouseFocusReason);
+
+        // 菜单打开期间卡片可能被回收并绑定到其他图片。
+        const QString path = wf_item->get_path();
+        QAction* open_action = menu.addAction("打开");
+        open_action->setShortcut(QKeySequence(Qt::Key_Return));
+        connect(open_action, &QAction::triggered, this, [this, path]() { emit image_double_clicked(path); });
+        QAction* copyPathAction = menu.addAction("复制图片路径");
+        connect(copyPathAction, &QAction::triggered, this, [this, path]()
+        {
+            QGuiApplication::clipboard()->setText(path);
+            emit path_copied();
+        });
+        QAction* revealPathAction = menu.addAction("在文件管理器中显示");
+        connect(revealPathAction, &QAction::triggered, this, [this, path]() { emit request_reveal_path(path); });
+        menu.addSeparator();
+        QAction* trashPathAction = menu.addAction("移到回收站");
+        trashPathAction->setShortcut(QKeySequence(Qt::Key_Delete));
+        connect(trashPathAction, &QAction::triggered, this, [this, path]() { emit request_move_to_trash(path); });
+        menu.addSeparator();
+    }
+
     QMenu* sort_menu = menu.addMenu("排序");
     QActionGroup sort_group(&menu);
     sort_group.setExclusive(true);
@@ -643,19 +763,6 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         emit request_sort(sort_mode_, checked);
     });
     menu.addSeparator();
-
-    if (wf_item != nullptr)
-    {
-        // 菜单打开期间卡片可能被回收并绑定到其他图片。
-        const QString path = wf_item->get_path();
-        QAction* copyPathAction = menu.addAction("复制图片路径");
-        connect(copyPathAction, &QAction::triggered, [path]() { QGuiApplication::clipboard()->setText(path); });
-        QAction* revealPathAction = menu.addAction("在文件管理器中显示");
-        connect(revealPathAction, &QAction::triggered, this, [this, path]() { emit request_reveal_path(path); });
-        QAction* trashPathAction = menu.addAction("移到回收站");
-        connect(trashPathAction, &QAction::triggered, this, [this, path]() { emit request_move_to_trash(path); });
-        menu.addSeparator();
-    }
 
     if (!recent_folder_paths_.isEmpty() || !recent_image_paths_.isEmpty())
     {

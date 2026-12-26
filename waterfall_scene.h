@@ -31,7 +31,11 @@ class waterfall_scene : public QGraphicsScene
     void add_images(const QList<image_meta>& batch);
     void layout_models(int view_width);
     void update_viewport(const QRectF& visible_rect);
+    enum class direction { left, right, up, down, first, last };
     bool focus_path(const QString& path);
+    void select_neighbor(direction towards);
+    bool select_nearby(int index);
+    [[nodiscard]] QString selected_path() const;
     bool remove_image(const QString& path);
     void set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths);
     void set_sort_state(int mode, bool descending);
@@ -47,6 +51,7 @@ class waterfall_scene : public QGraphicsScene
     void request_open_recent(QString path);
     void request_reveal_path(QString path);
     void request_move_to_trash(QString path);
+    void path_copied();
     void request_clear_thumbnail_cache();
     void request_sort(int mode, bool descending);
 
@@ -62,6 +67,9 @@ class waterfall_scene : public QGraphicsScene
 
    private:
     enum class request_mode { replenish, viewport_changed };
+    void select_only(int index);
+    [[nodiscard]] int selected_index() const;
+    [[nodiscard]] int neighbor_index(int from, direction towards) const;
     waterfall_item* obtain_item();
     void recycle_item(waterfall_item* item);
     void request_visible_images(const QRectF& visible_rect, request_mode mode);

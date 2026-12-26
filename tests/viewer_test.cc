@@ -1,6 +1,8 @@
 #include "test_main.h"
 
 #include <QAction>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFile>
@@ -8,13 +10,17 @@
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
+#include <QScrollBar>
 #include <QSemaphore>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QThreadPool>
 #include <QTimer>
+#include <QToolBar>
 #include <QtConcurrent>
 #include <algorithm>
 #include <limits>
@@ -107,6 +113,11 @@ class viewer_test : public QObject
     void slideshow_ignores_invalid_interval_data();
     void slideshow_ignores_invalid_interval();
     void zoom_stays_in_range();
+    void double_click_toggles_actual_size();
+    void wheel_turns_page_when_image_fits();
+    void context_menu_acts_on_current_image();
+    void boundary_navigation_is_reported();
+    void full_screen_hides_bars();
     void orientation_follows_screen_data();
     void orientation_follows_screen();
     void title_keeps_percent_in_name();
@@ -517,6 +528,147 @@ void viewer_test::slideshow_ignores_invalid_interval()
     // 退回默认的 3 秒：一秒内不翻页，之后正常翻页。
     QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 1000));
     QTRY_COMPARE_WITH_TIMEOUT(viewer.current_image_path(), paths[1], 4000);
+}
+
+void viewer_test::double_click_toggles_actual_size()
+{
+    const QString path = write_image("large.png", QSize(3000, 2000));
+    image_viewer_window viewer;
+    viewer.resize(800, 600);
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    const qreal fitted = view->transform().m11();
+    QVERIFY(fitted < 0.5);
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    QCOMPARE(view->transform().m11(), 1.0);
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    QCOMPARE(view->transform().m11(), fitted);
+}
+
+void viewer_test::wheel_turns_page_when_image_fits()
+{
+    const QStringList paths = {write_image("small.png"), write_image("tall.png", QSize(400, 4000)), write_image("last.png")};
+    image_viewer_window viewer;
+    viewer.resize(800, 600);
+    viewer.show();
+    viewer.set_image_list(paths);
+    viewer.set_image_path(paths[0]);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    const auto scroll = [view](int delta)
+    {
+        const QPointF center = view->viewport()->rect().center();
+        QWheelEvent wheel(center, view->viewport()->mapToGlobal(center), QPoint(), QPoint(0, delta), Qt::NoButton,
+                          Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(view->viewport(), &wheel);
+    };
+    // 不足一格的位移累加后才翻图。
+    scroll(-60);
+    QCOMPARE(viewer.current_image_path(), paths[0]);
+    scroll(-60);
+    QCOMPARE(viewer.current_image_path(), paths[1]);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    // 图片超出窗口时滚轮只滚动画面。
+    find_action(viewer, "1:1")->trigger();
+    QTest::qWait(200);
+    const int before = view->verticalScrollBar()->value();
+    scroll(-120);
+    QCOMPARE(viewer.current_image_path(), paths[1]);
+    QVERIFY(view->verticalScrollBar()->value() > before);
+    find_action(viewer, "适应窗口")->trigger();
+}
+
+void viewer_test::context_menu_acts_on_current_image()
+{
+    const QString path = write_image("menu.png");
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    QSignalSpy trashed(&viewer, &image_viewer_window::request_move_to_trash);
+    QSignalSpy revealed(&viewer, &image_viewer_window::request_reveal_path);
+    QTimer::singleShot(0, &viewer, [&]()
+    {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu == nullptr)
+        {
+            return;
+        }
+        for (auto* action : menu->actions())
+        {
+            if (QStringList{"复制图片路径", "在文件管理器中显示", "移到回收站"}.contains(action->text()))
+            {
+                action->trigger();
+            }
+        }
+        menu->close();
+    });
+    auto* viewport = viewer.findChild<QGraphicsView*>()->viewport();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(50, 50), viewport->mapToGlobal(QPoint(50, 50)));
+    QApplication::sendEvent(viewport, &event);
+    QCOMPARE(QGuiApplication::clipboard()->text(), path);
+    QCOMPARE(revealed.size(), 1);
+    QCOMPARE(trashed.size(), 1);
+    QCOMPARE(trashed.first().first().toString(), path);
+}
+
+void viewer_test::boundary_navigation_is_reported()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_list(paths);
+    viewer.set_image_path(paths[0]);
+    auto* view = viewer.findChild<QGraphicsView*>();
+    QTest::keyClick(view, Qt::Key_Left);
+    QCOMPARE(viewer.statusBar()->currentMessage(), QString("已经是第一张"));
+    QTest::keyClick(view, Qt::Key_Right);
+    QCOMPARE(viewer.statusBar()->currentMessage(), QString());
+    QTest::keyClick(view, Qt::Key_Right);
+    QCOMPARE(viewer.statusBar()->currentMessage(), QString("已经是最后一张"));
+}
+
+void viewer_test::full_screen_hides_bars()
+{
+    const QString path = write_image("portrait.png", QSize(1000, 4000));
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    const auto* view = viewer.findChild<QGraphicsView*>();
+    const auto* viewport = view->viewport();
+    const auto fits = [&]()
+    {
+        const qreal shown = 4000 * view->transform().m11();
+        return shown <= viewport->height() && shown > viewport->height() - 10;
+    };
+    const auto* toolbar = viewer.findChild<QToolBar*>("preview_toolbar");
+    QVERIFY(toolbar->isVisible());
+    const auto move_pointer = [&](const QPoint& position)
+    {
+        QMouseEvent move(QEvent::MouseMove, position, viewport->mapToGlobal(position), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(const_cast<QWidget*>(viewport), &move);
+    };
+    viewer.showFullScreen();
+    QTRY_VERIFY(viewer.isFullScreen());
+    QVERIFY(!toolbar->isVisible() && !viewer.statusBar()->isVisible());
+    move_pointer(QPoint(200, 300));
+    QVERIFY(!toolbar->isVisible());
+    QTRY_VERIFY(fits());
+    move_pointer(QPoint(200, 0));
+    QVERIFY(toolbar->isVisible());
+    QVERIFY(fits());
+    move_pointer(QPoint(200, 301));
+    QVERIFY(!toolbar->isVisible());
+    QVERIFY(fits());
+    QTRY_COMPARE_WITH_TIMEOUT(viewport->cursor().shape(), Qt::BlankCursor, 4000);
+    move_pointer(QPoint(210, 300));
+    QVERIFY(viewport->cursor().shape() != Qt::BlankCursor);
+    viewer.showNormal();
+    QTRY_VERIFY(!viewer.isFullScreen());
+    QVERIFY(toolbar->isVisible() && viewer.statusBar()->isVisible());
 }
 
 void viewer_test::zoom_stays_in_range()

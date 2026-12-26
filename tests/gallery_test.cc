@@ -143,6 +143,9 @@ class gallery_test : public QObject
     void extreme_tall_image_shows_top();
     void tooltip_shows_literal_path();
     void recent_menu_shows_ampersand();
+    void arrows_select_adjacent_cards();
+    void arrows_scroll_only_as_needed();
+    void context_menu_marks_card();
     void widened_while_loading_refreshes_afterwards();
     void small_width_change_keeps_thumbnail();
     void refresh_does_not_loop_data();
@@ -377,6 +380,85 @@ void gallery_test::recent_menu_shows_ampersand()
     event.setScreenPos(QPoint(100, 100));
     QApplication::sendEvent(&scene, &event);
     QCOMPARE(labels.filter("a&&b").size(), 1);
+}
+
+void gallery_test::arrows_select_adjacent_cards()
+{
+    using direction = waterfall_scene::direction;
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    // 两列：a、c 在左列，b、d 在右列。
+    scene.add_images({{"a", QSize(100, 100)}, {"b", QSize(100, 110)}, {"c", QSize(100, 100)}, {"d", QSize(100, 100)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).size(), 4);
+    const QList<std::pair<direction, QString>> steps = {
+        {direction::down, "a"},  {direction::right, "b"}, {direction::down, "d"}, {direction::down, "d"},
+        {direction::left, "c"},  {direction::up, "a"},    {direction::left, "a"}, {direction::last, "d"},
+        {direction::first, "a"}};
+    for (const auto& [towards, expected] : steps)
+    {
+        scene.select_neighbor(towards);
+        QCOMPARE(scene.selected_path(), expected);
+        QCOMPARE(scene.selectedItems().size(), 1);
+    }
+}
+
+void gallery_test::arrows_scroll_only_as_needed()
+{
+    using direction = waterfall_scene::direction;
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 700);
+    view.show();
+    scene.add_images(make_images(0, 200));
+    scene.layout_models(440);
+    QTRY_VERIFY(visible_cards(scene).contains(image_path(0)));
+    scene.select_neighbor(direction::down);
+    QCOMPARE(scene.selected_path(), image_path(0));
+    QCOMPARE(view.verticalScrollBar()->value(), 0);
+    for (int i = 0; i < 20; ++i)
+    {
+        const QString previous = scene.selected_path();
+        scene.select_neighbor(direction::down);
+        QVERIFY(scene.selected_path() != previous);
+        const QRectF card = visible_geometry(scene).value(scene.selected_path());
+        QVERIFY2(visible_rect(view).contains(card), qPrintable(scene.selected_path()));
+    }
+    QVERIFY(view.verticalScrollBar()->value() > 0);
+}
+
+void gallery_test::context_menu_marks_card()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    scene.add_images({{"a", QSize(100, 100)}, {"b", QSize(100, 100)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).size(), 2);
+    visible_cards(scene).value("a")->setSelected(true);
+    QSignalSpy opened(&scene, &waterfall_scene::image_double_clicked);
+    QString marked;
+    QTimer::singleShot(0, &scene, [&]()
+    {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu == nullptr)
+        {
+            return;
+        }
+        marked = scene.selected_path();
+        menu->actions().constFirst()->trigger();
+        menu->close();
+    });
+    QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+    event.setScenePos(visible_cards(scene).value("b")->sceneBoundingRect().center());
+    event.setScreenPos(QPoint(100, 100));
+    QApplication::sendEvent(&scene, &event);
+    QCOMPARE(marked, QString("b"));
+    QCOMPARE(opened.size(), 1);
+    QCOMPARE(opened.first().first().toString(), QString("b"));
 }
 
 void gallery_test::widened_column_refreshes_thumbnail()

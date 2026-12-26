@@ -1,9 +1,11 @@
 #ifndef IMAGE_VIEWER_WINDOW_H
 #define IMAGE_VIEWER_WINDOW_H
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QFutureWatcher>
 #include <QCloseEvent>
+#include <QPoint>
 #include <QString>
 #include <QStringList>
 #include <QTransform>
@@ -42,6 +44,7 @@ class image_viewer_window : public QMainWindow
    signals:
     void current_image_changed(QString path);
     void request_move_to_trash(QString path);
+    void request_reveal_path(QString path);
 
    protected:
     void resizeEvent(QResizeEvent* event) override;
@@ -73,6 +76,11 @@ class image_viewer_window : public QMainWindow
     void navigate_image(int delta);
     void apply_auto_view();
     void zoom_by(qreal factor);
+    void toggle_actual_size();
+    bool handle_wheel(const QWheelEvent& event);
+    void show_context_menu(const QPoint& global_pos);
+    void set_bars_visible(bool visible);
+    void track_full_screen_pointer(const QMouseEvent& event);
     void load_settings();
     void save_settings() const;
     void display_image(const QPixmap& pixmap, const QString& path);
@@ -121,6 +129,13 @@ class image_viewer_window : public QMainWindow
     QLabel* zoom_label_ = nullptr;
     QTimer* loading_timer_ = nullptr;
     QTimer* slideshow_timer_ = nullptr;
+    QTimer* cursor_timer_ = nullptr;
+    QAction* copy_path_action_ = nullptr;
+    QAction* reveal_action_ = nullptr;
+    QAction* trash_action_ = nullptr;
+    int wheel_remainder_ = 0;
+    QElapsedTimer wheel_navigation_;
+    QPoint pointer_position_;
     QMovie* movie_ = nullptr;
     bool slideshow_loop_enabled_ = false;
     int slideshow_interval_ms_ = 3000;

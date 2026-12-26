@@ -2172,8 +2172,9 @@ void correctness_test::viewer_wheel_zoom_data()
     QTest::newRow("zero-begin") << QPoint() << QPoint() << int(Qt::ScrollBegin) << true << 1.0;
     QTest::newRow("zero-end") << QPoint() << QPoint() << int(Qt::ScrollEnd) << true << 1.0;
     QTest::newRow("zero-update") << QPoint() << QPoint() << int(Qt::ScrollUpdate) << true << 1.0;
-    QTest::newRow("pixel-up") << QPoint() << QPoint(0, 12) << int(Qt::ScrollUpdate) << true << 1.2;
-    QTest::newRow("pixel-down") << QPoint() << QPoint(0, -12) << int(Qt::ScrollUpdate) << true << 1.0 / 1.2;
+    QTest::newRow("pixel-up") << QPoint() << QPoint(0, 12) << int(Qt::ScrollUpdate) << true << std::pow(1.2, 0.2);
+    QTest::newRow("pixel-down") << QPoint() << QPoint(0, -12) << int(Qt::ScrollUpdate) << true << std::pow(1.2, -0.2);
+    QTest::newRow("touchpad-step") << QPoint(0, 12) << QPoint() << int(Qt::ScrollUpdate) << true << std::pow(1.2, 0.1);
     QTest::newRow("pixel-horizontal") << QPoint() << QPoint(12, 0) << int(Qt::ScrollUpdate) << true << 1.0;
     QTest::newRow("pan-angle") << QPoint(0, 120) << QPoint() << int(Qt::NoScrollPhase) << false << 1.0;
     QTest::newRow("pan-pixel") << QPoint() << QPoint(0, 12) << int(Qt::ScrollUpdate) << false << 1.0;
