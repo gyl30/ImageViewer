@@ -1,7 +1,7 @@
 use gpui::{Context, Div, Pixels, Point, Size, anchored, div, img, point, prelude::*, px, rgb};
 use imageviewer_core::{
     icons,
-    viewer::{Action, Command, Menu},
+    viewer::{Action, Command, Menu, focus_index},
 };
 
 use super::PhotoWindow;
@@ -95,6 +95,10 @@ impl PhotoWindow {
     ) -> impl IntoElement + use<> {
         let viewer = &self.session.read(cx).viewer;
         let tools = viewer.toolbar(self.preview, width);
+        let focus = self
+            .cursor
+            .as_ref()
+            .and_then(|cmd| focus_index(&tools, cmd));
         let dark = viewer.dark();
         let mut bar = div()
             .h(px(48.))
@@ -116,7 +120,7 @@ impl PhotoWindow {
             let primary = tool.command == Command::Run(Action::Folder);
             let mut button = control(if primary { 0x1b57bf } else { palette.hover })
                 .id(("tool", i))
-                .when(self.menu.is_none() && self.cursor == Some(i), |b| {
+                .when(self.menu.is_none() && focus == Some(i), |b| {
                     b.border_2().border_color(rgb(0x488df1))
                 })
                 .when(primary, |b| b.bg(rgb(0x2667dc)).text_color(rgb(0xffffff)));
@@ -164,6 +168,10 @@ impl PhotoWindow {
             .read(cx)
             .viewer
             .menu(popup.menu, self.preview, size.width.into());
+        let focus = self
+            .cursor
+            .as_ref()
+            .and_then(|cmd| focus_index(&items, cmd));
         let panel = div()
             .id("menu")
             .max_h(size.height - px(56.))
@@ -183,7 +191,7 @@ impl PhotoWindow {
             .children(items.into_iter().enumerate().map(|(i, item)| {
                 let button = control(palette.hover)
                     .id(("option", i))
-                    .when(self.cursor == Some(i), |b| b.bg(rgb(palette.hover)))
+                    .when(focus == Some(i), |b| b.bg(rgb(palette.hover)))
                     .child(div().truncate().child(item.label))
                     .when(matches!(item.command, Command::Show(_)), |b| b.child("  ›"));
                 if item.enabled {

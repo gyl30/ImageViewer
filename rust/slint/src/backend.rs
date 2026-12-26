@@ -3,7 +3,9 @@
 use crate::{Entry, Screen, Tile};
 use imageviewer_core::{
     icons,
-    viewer::{Action, Card, Command, Menu, Navigation, Tool, Viewer, navigate_controls},
+    viewer::{
+        Action, Card, Command, Menu, Navigation, Tool, Viewer, focus_index, navigate_controls,
+    },
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, VecModel,
@@ -380,6 +382,15 @@ impl Window {
         }
         let tools = viewer.toolbar(self.preview, size.0);
         if *self.controls.tools.borrow() != tools || viewer.dark() != self.screen.get_dark() {
+            if !self.screen.get_menu_open()
+                && let Ok(i) = usize::try_from(self.screen.get_cursor_index())
+            {
+                let previous = self.controls.tools.borrow();
+                let focus = previous
+                    .get(i)
+                    .and_then(|item| focus_index(&tools, &item.command));
+                self.screen.set_cursor_index(focus.map_or(-1, |i| i as i32));
+            }
             self.screen
                 .set_tools(entries(&tools, &self.controls.icons, viewer.dark()));
             self.controls.tools.replace(tools);

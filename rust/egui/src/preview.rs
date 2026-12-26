@@ -311,9 +311,6 @@ impl Preview {
         let bars = self.bars_visible(&ctx, fullscreen);
         let mut command = None;
         let interactive = !blocked && !Popup::is_any_open(&ctx);
-        if interactive {
-            command = ctx.input(|i| controls::shortcut(i, fullscreen));
-        }
         let playing = self.slideshow.playing();
         if bars {
             Panel::top("preview_toolbar")
@@ -331,6 +328,9 @@ impl Preview {
                         )
                     });
                 });
+        }
+        if interactive && command.is_none() && !Popup::is_any_open(&ctx) {
+            command = ctx.input(|i| controls::shortcut(i, fullscreen));
         }
         let size = match &self.content {
             Content::Image { texture, .. } => texture.size_vec2(),

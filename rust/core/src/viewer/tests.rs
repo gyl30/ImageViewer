@@ -231,3 +231,66 @@ fn animation_only_invalidates_preview() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn preview_focus_follows_the_command_across_resize() {
+    use proptest::prelude::*;
+
+    let mut viewer = gallery();
+    viewer.dispatch(Preview(0));
+    proptest!(|(
+        before in 420u16..=1600,
+        after in 420u16..=1600,
+        tabs in 1usize..=6,
+        space in any::<bool>(),
+    )| {
+        let bar = viewer.toolbar(true, before.into());
+        let mut cursor = None;
+        for _ in 0..tabs {
+            let Navigation::Focus(next) = navigate_controls(&bar, None, cursor, "tab", true) else {
+                return Err(TestCaseError::fail("Shift+Tab 未移动焦点"));
+            };
+            cursor = next;
+        }
+        let i = cursor.ok_or_else(|| TestCaseError::fail("工具栏过早失去焦点"))?;
+        prop_assert!(bar[i].enabled);
+        let focused = &bar[i].command;
+        let resized = viewer.toolbar(true, after.into());
+        let expected = if resized.iter().any(|t| &t.command == focused) {
+            focused.clone()
+        } else {
+            prop_assert!(viewer.menu(Menu::More, true, after.into())
+                .iter().any(|t| &t.command == focused));
+            Command::Show(Menu::More)
+        };
+        let key = if space { "space" } else { "enter" };
+        prop_assert_eq!(
+            navigate_focused(&resized, None, Some(focused), key, false),
+            Navigation::Activate(expected)
+        );
+    });
+}
+
+#[test]
+fn invalid_focus_does_not_activate_the_first_item() {
+    let mut viewer = gallery();
+    viewer.dispatch(Preview(0));
+    let bar = viewer.toolbar(true, 420.);
+    for command in [Command::Run(Previous), Command::Label, Command::Run(Folder)] {
+        assert_eq!(
+            navigate_focused(&bar, None, Some(&command), "return", false),
+            Navigation::Dismiss
+        );
+    }
+    for focus in [1, bar.len()] {
+        assert_eq!(
+            navigate_controls(&bar, None, Some(focus), "return", false),
+            Navigation::Dismiss
+        );
+    }
+    let recent = viewer.menu(Menu::Recent, false, 420.);
+    assert_eq!(
+        navigate_controls(&recent, Some(Menu::Recent), None, "enter", false),
+        Navigation::Activate(Command::Run(Open(fixtures())))
+    );
+}

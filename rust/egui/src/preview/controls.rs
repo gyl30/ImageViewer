@@ -233,20 +233,35 @@ pub(super) fn toolbar(
         }
         // 为窗口控制和“更多”保留空间，页码较长时也能收起次要操作。
         let compact = ui.available_width() < 250.;
-        if !compact && icon_button(ui, icons::ROTATE_RIGHT, "右转（Ctrl+R）").clicked() {
-            *cmd = Some(View(Change::Right));
-        }
-        let (icon, tip) = if playing {
+        let (play_icon, play_tip) = if playing {
             (icons::PAUSE, "暂停幻灯片（F5）")
         } else {
             (icons::PLAY, "播放幻灯片（F5）")
         };
-        if (!compact || playing) && icon_button(ui, icon, tip).clicked() {
-            *cmd = Some(Play);
+        let mut focus_more = false;
+        for (visible, icon, tip, command) in [
+            (
+                !compact,
+                icons::ROTATE_RIGHT,
+                "右转（Ctrl+R）",
+                View(Change::Right),
+            ),
+            (!compact || playing, play_icon, play_tip, Play),
+        ] {
+            if !visible {
+                // 保留收起按钮的 ID，避免后续按钮继承它的键盘焦点。
+                focus_more |= ui.memory(|m| m.has_focus(ui.next_auto_id()));
+                ui.skip_ahead_auto_ids(1);
+            } else if icon_button(ui, icon, tip).clicked() {
+                *cmd = Some(command);
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             window::controls(ui);
             let more = icon_button(ui, icons::MORE, "更多");
+            if focus_more {
+                more.request_focus();
+            }
             Popup::menu(&more)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {

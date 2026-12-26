@@ -2,7 +2,7 @@ use super::{Event, Queue};
 use gtk4::{self as gtk, gdk, glib, prelude::*};
 use imageviewer_core::{
     icons,
-    viewer::{Action, Command, Menu, Tool, Viewer},
+    viewer::{Action, Command, Menu, Tool, Viewer, focus_index},
 };
 
 #[derive(Default)]
@@ -11,7 +11,7 @@ pub struct Bar {
     pub recent: gtk::MenuButton,
     more: gtk::MenuButton,
     options: gtk::MenuButton,
-    tools: Vec<Tool>,
+    tools: Vec<(Tool, gtk::Widget)>,
     menus: Vec<(Menu, Vec<Tool>)>,
     dark: bool,
     textures: icons::Cache<gdk::MemoryTexture>,
@@ -138,6 +138,8 @@ impl Bar {
         };
         bar.root.add_css_class("toolbar");
         bar.root.add_css_class("imageviewer-tools");
+        bar.more.set_hexpand(true);
+        bar.more.set_halign(gtk::Align::End);
         bar
     }
 
@@ -150,14 +152,10 @@ impl Bar {
                 _ => None,
             })
             .collect();
-        if self.tools == tools && self.dark == viewer.dark() && self.menus == menus {
+        let rebuild =
+            self.dark != viewer.dark() || self.tools.iter().map(|(tool, _)| tool).ne(&tools);
+        if !rebuild && self.menus == menus {
             return;
-        }
-        let rebuild = self.tools != tools || self.dark != viewer.dark();
-        if rebuild {
-            while let Some(child) = self.root.first_child() {
-                self.root.remove(&child);
-            }
         }
         for (m, items) in &menus {
             let button = match m {
@@ -174,9 +172,17 @@ impl Bar {
             }
         }
         if rebuild {
-            for tool in &tools {
-                match &tool.command {
-                    Command::Label => self.root.append(&gtk::Label::new(Some(&tool.label))),
+            let focus = self.root.focus_child();
+            let mut restore = None;
+            for (tool, widget) in self.tools.drain(..) {
+                if focus.as_ref() == Some(&widget) {
+                    restore = focus_index(&tools, &tool.command);
+                }
+                self.root.remove(&widget);
+            }
+            for tool in tools {
+                let widget: gtk::Widget = match &tool.command {
+                    Command::Label => gtk::Label::new(Some(&tool.label)).upcast(),
                     Command::Run(action) => {
                         let button = gtk::Button::new();
                         if let Some(svg) = tool.icon {
@@ -196,7 +202,7 @@ impl Bar {
                         let send = queue.clone();
                         let action = action.clone();
                         button.connect_clicked(move |_| send.action(action.clone()));
-                        self.root.append(&button);
+                        button.upcast()
                     }
                     Command::Show(m) => {
                         let menu = match m {
@@ -204,11 +210,6 @@ impl Bar {
                             Menu::More => self.more.clone(),
                             _ => self.options.clone(),
                         };
-                        if *m == Menu::More {
-                            let space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                            space.set_hexpand(true);
-                            self.root.append(&space);
-                        }
                         if let Some(svg) = tool.icon {
                             menu.set_child(Some(&image(&self.textures, svg, viewer.dark())));
                             menu.set_tooltip_text(Some(&tool.label));
@@ -217,13 +218,17 @@ impl Bar {
                             menu.set_label(&tool.label);
                         }
                         menu.add_css_class("flat");
-                        self.root.append(&menu);
+                        menu.upcast()
                     }
                     Command::Copy => unreachable!(),
-                }
+                };
+                self.root.append(&widget);
+                self.tools.push((tool, widget));
+            }
+            if let Some(i) = restore {
+                self.tools[i].1.grab_focus();
             }
         }
-        self.tools = tools;
         self.menus = menus;
         self.dark = viewer.dark();
     }

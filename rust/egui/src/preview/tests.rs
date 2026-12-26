@@ -6,6 +6,7 @@ struct Window {
     ctx: Context,
     preview: Preview,
     settings: PreviewSettings,
+    width: Option<f32>,
     index: usize,
     blocked: bool,
     fullscreen: bool,
@@ -15,6 +16,9 @@ impl Window {
     fn update(&mut self, time: f64, key: Option<Key>) -> (Option<Action>, Vec<ViewportCommand>) {
         let mut raw = RawInput {
             time: Some(time),
+            screen_rect: self
+                .width
+                .map(|w| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, 600.))),
             ..Default::default()
         };
         raw.viewports.get_mut(&ViewportId::ROOT).unwrap().fullscreen = Some(self.fullscreen);
@@ -42,6 +46,31 @@ impl Window {
             result,
             output.viewport_output[&ViewportId::ROOT].commands.clone(),
         )
+    }
+}
+
+#[test]
+fn folded_preview_buttons_transfer_focus_to_more() {
+    // 首图跳过禁用的“上一张”，第六、七个可聚焦按钮分别是右转和播放。
+    for tabs in [6, 7] {
+        let mut window = Window {
+            width: Some(1200.),
+            ..Default::default()
+        };
+        window.update(0., None);
+        for i in 1..=tabs {
+            window.update(i as f64, Some(Key::Tab));
+        }
+        window.width = Some(440.);
+        window.update(8., None);
+        assert!(window.update(9., Some(Key::Space)).0.is_none());
+        assert!(Popup::is_any_open(&window.ctx));
+        assert!(window.update(10., Some(Key::Escape)).0.is_none());
+        assert!(!Popup::is_any_open(&window.ctx));
+        assert!(matches!(
+            window.update(11., Some(Key::End)).0,
+            Some(Action::Navigate(2))
+        ));
     }
 }
 

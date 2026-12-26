@@ -133,12 +133,21 @@ fn icon(ui: &Ui, svg: &'static [u8], size: f32) -> egui::Image<'static> {
 }
 
 pub fn icon_button(ui: &mut Ui, svg: &'static [u8], tip: &str) -> Response {
-    ui.add(
-        Button::new(icon(ui, svg, 19.))
-            .frame_when_inactive(false)
-            .min_size(Vec2::splat(30.)),
-    )
-    .on_hover_text(tip)
+    let button = ui
+        .add(
+            Button::new(icon(ui, svg, 19.))
+                .frame_when_inactive(false)
+                .min_size(Vec2::splat(30.)),
+        )
+        .on_hover_text(tip);
+    // 键盘激活按钮后，图库和预览不能再次用同一按键打开或切换图片。
+    if button.has_focus() && button.clicked() {
+        ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, Key::Space);
+            input.consume_key(egui::Modifiers::NONE, Key::Enter);
+        });
+    }
+    button
 }
 
 fn recent(ui: &mut Ui, settings: &Settings) -> Option<Action> {

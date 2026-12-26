@@ -11,7 +11,7 @@ use iced::{
 };
 use imageviewer_core::{
     icons,
-    viewer::{Action, Menu, Navigation, Viewer, navigate_controls},
+    viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
 };
 use surface::Surface;
 use toolbar::Popup;
@@ -99,7 +99,7 @@ struct App {
     preview: Option<Window>,
     reveal: bool,
     context: Option<Popup>,
-    cursor: Option<(bool, usize)>,
+    cursor: Option<(bool, Command)>,
     icons: icons::Cache<iced::widget::image::Handle>,
 }
 
@@ -151,8 +151,9 @@ impl App {
         let popup = self.context.filter(|p| p.preview == preview);
         let focus = self
             .cursor
+            .as_ref()
             .filter(|(owner, _)| *owner == preview)
-            .map(|(_, i)| i);
+            .map(|(_, command)| command);
         if popup.is_some() || focus.is_some() || key == "tab" {
             let size = if preview {
                 self.preview.as_ref().map_or(self.gallery.size, |w| w.size)
@@ -164,9 +165,9 @@ impl App {
             } else {
                 self.viewer.toolbar(preview, size.width)
             };
-            match navigate_controls(&items, popup.map(|p| p.menu), focus, key, mods.shift()) {
+            match navigate_focused(&items, popup.map(|p| p.menu), focus, key, mods.shift()) {
                 Navigation::Focus(index) => {
-                    self.cursor = index.map(|i| (preview, i));
+                    self.cursor = index.map(|i| (preview, items[i].command.clone()));
                     if let Some(i) = index
                         && popup.is_some()
                     {
@@ -208,7 +209,10 @@ impl App {
         {
             return task;
         }
-        if !matches!(message, Message::Tick | Message::ShowControls(_)) {
+        if !matches!(
+            message,
+            Message::Tick | Message::ShowControls(_) | Message::Resized(_, _)
+        ) {
             self.context = None;
             self.cursor = None;
         }
@@ -338,8 +342,9 @@ impl App {
         };
         let focus = self
             .cursor
+            .as_ref()
             .filter(|(owner, _)| *owner == preview)
-            .map(|(_, i)| i);
+            .map(|(_, command)| command);
         let picture: Element<'_, Message> = if window.surface.empty() {
             let prompt = if preview {
                 self.viewer.status(true)

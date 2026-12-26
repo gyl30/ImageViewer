@@ -9,7 +9,7 @@ use gpui::{
 };
 use imageviewer_core::{
     icons,
-    viewer::{Action, Menu, Navigation, Viewer, navigate_controls},
+    viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
 };
 
 use controls::{Palette, Popup};
@@ -27,7 +27,7 @@ struct PhotoWindow {
     focus: FocusHandle,
     textures: Textures,
     menu: Option<Popup>,
-    cursor: Option<usize>,
+    cursor: Option<Command>,
     menu_scroll: gpui::ScrollHandle,
     icons: icons::Cache<std::sync::Arc<gpui::RenderImage>>,
     drag: Option<Point<Pixels>>,
@@ -202,13 +202,13 @@ impl PhotoWindow {
             let pos = self
                 .menu
                 .map_or(gpui::point(px(100.), px(44.)), |p| p.position);
-            let nav = navigate_controls(&items, menu, self.cursor, &key, modifiers.shift);
+            let nav = navigate_focused(&items, menu, self.cursor.as_ref(), &key, modifiers.shift);
             self.cursor = None;
             cx.notify();
             let handled = nav != Navigation::Pass;
             match nav {
                 Navigation::Focus(index) => {
-                    self.cursor = index;
+                    self.cursor = index.map(|i| items[i].command.clone());
                     if let Some(i) = index
                         && menu.is_some()
                     {

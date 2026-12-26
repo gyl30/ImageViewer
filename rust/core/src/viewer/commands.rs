@@ -253,6 +253,19 @@ impl Menu {
     }
 }
 
+/// 工具栏重排后按命令定位焦点。收起的操作由“更多”接收焦点。
+pub fn focus_index(items: &[Tool], command: &Command) -> Option<usize> {
+    let find = |target: &Command| {
+        items
+            .iter()
+            .position(|item| item.enabled && item.command == *target)
+    };
+    find(command).or_else(|| match command {
+        Command::Run(Action::RotateRight | Action::Slideshow) => find(&Command::Show(Menu::More)),
+        _ => None,
+    })
+}
+
 /// 自绘控件的键盘导航。越过工具栏两端时将焦点归还画布。
 #[derive(Debug, PartialEq)]
 pub enum Navigation {
@@ -260,6 +273,20 @@ pub enum Navigation {
     Activate(Command),
     Dismiss,
     Pass,
+}
+
+pub fn navigate_focused(
+    items: &[Tool],
+    menu: Option<Menu>,
+    focus: Option<&Command>,
+    key: &str,
+    shift: bool,
+) -> Navigation {
+    let index = focus.and_then(|cmd| focus_index(items, cmd));
+    if focus.is_some() && index.is_none() {
+        return Navigation::Dismiss;
+    }
+    navigate_controls(items, menu, index, key, shift)
 }
 
 pub fn navigate_controls(
@@ -285,9 +312,12 @@ pub fn navigate_controls(
     let reverse = match key {
         "escape" => return Dismiss,
         "space" | "enter" | "return" => {
-            return current
-                .or_else(|| enabled.next())
-                .map_or(Dismiss, |i| Activate(items[i].command.clone()));
+            let target = if focus.is_none() {
+                enabled.next()
+            } else {
+                current
+            };
+            return target.map_or(Dismiss, |i| Activate(items[i].command.clone()));
         }
         "tab" => shift,
         "up" | "arrowup" | "left" | "arrowleft" => true,

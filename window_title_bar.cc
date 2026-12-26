@@ -3,6 +3,7 @@
 #include <QIcon>
 #include <QIconEngine>
 #include <QApplication>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QMainWindow>
 #include <QMouseEvent>
@@ -150,6 +151,21 @@ void window_title_bar::update_window_controls()
     const int margin = maximized || full_screen ? 0 : kResizeMargin;
     window()->setContentsMargins(margin, margin, margin, margin);
     window()->unsetCursor();
+}
+
+void window_title_bar::keyPressEvent(QKeyEvent* event)
+{
+    auto* button = qobject_cast<QToolButton*>(focusWidget());
+    if (button && button->popupMode() == QToolButton::InstantPopup && button->menu() &&
+        (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
+    {
+        if (!event->isAutoRepeat())
+        {
+            button->showMenu();
+        }
+        return;
+    }
+    QFrame::keyPressEvent(event);
 }
 
 bool window_title_bar::eventFilter(QObject* watched, QEvent* event)

@@ -18,7 +18,7 @@ fi
 
 binary=$2
 . tools/viewer-x11.sh
-python3 - "$3" "$4" "$work/photos" >"$work/actions" <<'PY'
+python3 - "$3" "$4" "$work/photos" "$work/resize" >"$work/actions" <<'PY'
 from pathlib import Path
 import random
 import sys
@@ -57,6 +57,11 @@ for step in range(1, steps + 1):
             full = False
     title = "ImageViewer" if index is None else f"Viewer - {names[index]} (128x96) [{index + 1}/{len(names)}]"
     print(step, key, "fullscreen" if full else "windowed", title)
+
+# 在导航序列之后取样，保证已有种子的翻图顺序不变。
+with Path(sys.argv[4]).open("w") as sizes:
+    for width in (rng.randint(440, 526), rng.randint(560, 1180)):
+        print(width, rng.randint(320, 700), names[0], names[-1], file=sizes)
 PY
 start_viewer
 
@@ -83,6 +88,43 @@ if ! focused ImageViewer; then
     xdotool key Escape
     wait_for focused ImageViewer
 fi
+resized() {
+    xdotool getwindowgeometry "$win" | grep -Fq "Geometry: ${width}x$height"
+}
+
+# Qt 和 egui 的标题栏还有窗口按钮，倒序聚焦“更多”所需的按键数不同。
+focus_more() {
+    case "${binary##*/}" in
+        ImageViewer)
+            # Qt 关闭菜单后保留按钮焦点。
+            if [ "$activate" = Return ]; then
+                xdotool key --delay 120 shift+Tab shift+Tab shift+Tab shift+Tab
+            fi ;;
+        imageviewer) xdotool key --delay 120 shift+Tab shift+Tab shift+Tab ;;
+        *) xdotool key --delay 120 shift+Tab ;;
+    esac
+}
+
+xdotool key --delay 120 Home Return
+activate=Return
+while read -r width height first last; do
+    echo "工具栏焦点  ${width}x$height  更多 $activate Escape End"
+    wait_for focused "Viewer - $first (128x96) [1/5]"
+    focus_more
+    win=$(xdotool getwindowfocus)
+    xdotool windowsize "$win" "$width" "$height"
+    wait_for resized
+    sleep 0.15
+    # 激活按钮不能同时翻图。Escape 只应关闭菜单，End 应能翻到末张。
+    xdotool key --delay 150 "$activate"
+    wait_for focused "Viewer - $first (128x96) [1/5]"
+    xdotool key --delay 150 Escape End
+    wait_for focused "Viewer - $last (128x96) [5/5]"
+    xdotool key Home
+    activate=space
+done < "$work/resize"
+xdotool key Escape
+wait_for focused ImageViewer
 xdotool key alt+F4
 wait "$app"
 app=

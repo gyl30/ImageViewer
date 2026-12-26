@@ -1,5 +1,7 @@
 mod commands;
-pub use commands::{Command, Menu, Navigation, Tool, navigate_controls};
+pub use commands::{
+    Command, Menu, Navigation, Tool, focus_index, navigate_controls, navigate_focused,
+};
 mod keys;
 mod preview;
 #[cfg(test)]

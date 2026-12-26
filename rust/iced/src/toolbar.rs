@@ -8,7 +8,7 @@ use iced::{
 };
 use imageviewer_core::{
     icons::{Cache, SIZE},
-    viewer::{Action, Command, Menu, Viewer},
+    viewer::{Action, Command, Menu, Viewer, focus_index},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -33,9 +33,10 @@ impl Popup {
         content: Element<'a, Message>,
         viewer: &Viewer,
         size: Size,
-        focus: Option<usize>,
+        focus: Option<&Command>,
     ) -> Element<'a, Message> {
         let items = viewer.menu(self.menu, self.preview, size.width);
+        let focus = focus.and_then(|cmd| focus_index(&items, cmd));
         let height = (8. + items.len() as f32 * 32.).min(size.height - 12.);
         let width = if self.menu == Menu::Recent {
             340.
@@ -82,10 +83,12 @@ pub fn view(
     preview: bool,
     width: f32,
     icons: &Cache<image::Handle>,
-    focus: Option<usize>,
+    focus: Option<&Command>,
 ) -> Element<'static, Message> {
     let mut bar = row![].align_y(Alignment::Center).spacing(3);
-    for (i, item) in viewer.toolbar(preview, width).into_iter().enumerate() {
+    let items = viewer.toolbar(preview, width);
+    let focus = focus.and_then(|cmd| focus_index(&items, cmd));
+    for (i, item) in items.into_iter().enumerate() {
         if item.command == Command::Label {
             bar = bar.push(text(item.label).size(14));
             continue;

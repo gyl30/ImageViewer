@@ -17,6 +17,7 @@ class window_title_bar : public QFrame
 
    protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
 
    private:
     void toggle_maximized();
