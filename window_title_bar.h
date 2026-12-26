@@ -13,7 +13,7 @@ QIcon toolbar_icon(const QString& path);
 class window_title_bar : public QFrame
 {
    public:
-    window_title_bar(QMainWindow* owner, QToolBar* toolbar);
+    window_title_bar(QMainWindow* owner, QToolBar* toolbar, QToolButton* trailing = nullptr);
 
    protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

@@ -53,7 +53,7 @@ QIcon toolbar_icon(const QString& path)
     return QIcon(new toolbar_icon_engine(QIcon(path)));
 }
 
-window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar)
+window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QToolButton* trailing)
     : QFrame(owner), toolbar_(toolbar)
 {
     setObjectName("window_title_bar");
@@ -67,6 +67,7 @@ window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar)
     layout->setContentsMargins(0, 0, 4, 0);
     layout->setSpacing(0);
     layout->addWidget(toolbar, 1);
+    if (trailing) { layout->addWidget(trailing); }
 
     auto* controls = new QWidget(this);
     auto* control_layout = new QHBoxLayout(controls);
@@ -117,7 +118,7 @@ void window_title_bar::update_palette()
     const QString hover = palette.color(QPalette::AlternateBase).name();
     const QString pressed = palette.color(QPalette::Mid).name();
     const QString accent = palette.color(QPalette::Highlight).name();
-    toolbar_->setStyleSheet(QString(
+    setStyleSheet(QString(
         "QToolBar { background: transparent; border: 0; spacing: 1px; padding: 4px 0; }"
         "QToolButton { padding: 6px; min-height: 20px; border: 1px solid transparent; border-radius: 5px; }"
         "QToolButton::menu-button { background: transparent; border: 0; width: 12px; }"

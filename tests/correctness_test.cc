@@ -2309,6 +2309,14 @@ void correctness_test::compact_preview_controls()
             << "DPR" << viewer.devicePixelRatioF();
     QVERIFY(more->isVisibleTo(&viewer));
     QVERIFY(viewer.rect().contains(more->mapTo(&viewer, more->rect().bottomRight())));
+    viewer.resize(420, 320);
+    QTRY_VERIFY(more->isVisible() && viewer.rect().contains(more->mapTo(&viewer, more->rect().bottomRight())));
+    more->menu()->popup(more->mapToGlobal(more->rect().bottomLeft()));
+    QTRY_VERIFY(more->menu()->isVisible());
+    const auto overflow = more->menu()->actions();
+    QVERIFY(std::any_of(overflow.cbegin(), overflow.cend(),
+                        [](QAction* action) { return action->shortcut() == QKeySequence(Qt::Key_F5); }));
+    more->menu()->hide();
     QTest::mouseClick(back, Qt::LeftButton);
     QVERIFY(!viewer.isVisible());
 }

@@ -330,7 +330,19 @@ void image_viewer_window::setup_ui()
     more_button->setPopupMode(QToolButton::InstantPopup);
     auto* more_menu = new QMenu(more_button);
     more_button->setMenu(more_menu);
-    toolbar->addWidget(more_button);
+    // “更多”独立于工具栏的溢出区域，按实际排版补入被折叠的操作。
+    mode_menu->setTitle("显示方式");
+    const QList<QAction*> collapsible = {zoom_out_action, zoom_in_action, rotate_right_action_, slideshow_action_};
+    connect(more_menu, &QMenu::aboutToShow, this, [this, toolbar, mode_button, mode_menu, more_menu, collapsible]()
+    {
+        more_menu->removeAction(mode_menu->menuAction());
+        if (!mode_button->isVisible()) { more_menu->insertMenu(rotate_left_action_, mode_menu); }
+        for (auto* action : collapsible)
+        {
+            more_menu->removeAction(action);
+            if (!toolbar->widgetForAction(action)->isVisible()) { more_menu->insertAction(rotate_left_action_, action); }
+        }
+    });
     more_menu->addAction(rotate_left_action_);
     more_menu->addAction(flip_horizontal_action_);
     more_menu->addAction(flip_vertical_action_);
@@ -399,7 +411,7 @@ void image_viewer_window::setup_ui()
     connect(cursor_timer_, &QTimer::timeout, view_, [this]() { view_->viewport()->setCursor(Qt::BlankCursor); });
 
     update_navigation_buttons();
-    setMenuWidget(new window_title_bar(this, toolbar));
+    setMenuWidget(new window_title_bar(this, toolbar, more_button));
 }
 
 void image_viewer_window::set_image_path(const QString& path)
