@@ -186,7 +186,7 @@ impl Gallery {
         self.viewport =
             Rect::from_min_size(Pos2::ZERO + result.state.offset, result.inner_rect.size());
         if let Some(i) = self.selection
-            && !self.layout.cards[i].intersects(self.viewport)
+            && !self.layout.cards[i].intersect(self.viewport).is_positive()
             && !egui::Popup::is_any_open(ui.ctx())
         {
             self.selection = None;

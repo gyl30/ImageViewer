@@ -283,7 +283,9 @@ impl Viewer {
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
         let photos = &self.catalog.photos;
         let size = vec2(width.max(1.), height.max(1.));
-        let anchor = (self.viewport.is_positive() && size != self.viewport.size())
+        // 与 Rect::from_min_size 保持相同的运算顺序，避免反算高度的舍入误差。
+        let resized = self.viewport.max != self.viewport.min + size;
+        let anchor = (self.viewport.is_positive() && resized)
             .then(|| self.layout.anchor(self.viewport, self.selection))
             .flatten();
         self.layout.update(photos, size.x);
@@ -294,7 +296,7 @@ impl Viewer {
         self.viewport = Rect::from_min_size(pos2(0., self.scroll), size);
         if self
             .selection
-            .is_some_and(|i| !self.layout.cards[i].intersects(self.viewport))
+            .is_some_and(|i| !self.layout.cards[i].intersect(self.viewport).is_positive())
         {
             self.selection = None;
         }
@@ -372,8 +374,13 @@ impl Viewer {
         if i >= source.count(&self.catalog) {
             return;
         }
-        if matches!(source, Source::Gallery) {
-            self.select(i);
+        let gallery_index = match &source {
+            Source::Gallery => Some(i),
+            Source::Snapshot(photos) => self.catalog.index(&photos[i].path),
+            Source::Single(_) => None,
+        };
+        if let Some(index) = gallery_index {
+            self.select(index);
         }
         let mut next = Preview::new(source, i, &self.catalog, &self.decoder);
         if let Some(p) = &self.preview {

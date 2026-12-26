@@ -76,6 +76,35 @@ fn thumbnail_loads_progressively_and_selection_follows_the_viewport() {
 }
 
 #[test]
+fn home_after_resize_reveals_first_photo() {
+    let mut v = gallery();
+    v.gallery(514., 272.);
+    v.key("home", false, false, false, false);
+    let cards = v.gallery(514., 272.);
+    assert!(cards.iter().any(|c| c.index == 0 && c.selected));
+}
+
+#[test]
+fn gallery_selection_requires_a_visible_part_of_the_photo() {
+    use proptest::prelude::*;
+
+    let viewer = std::cell::RefCell::new(gallery());
+    proptest!(|(width in 420u16..650, height in 240u16..320, delta in -1i8..=1)| {
+        let mut v = viewer.borrow_mut();
+        let (w, h) = (f32::from(width), f32::from(height));
+        v.gallery(w, h);
+        v.key("home", false, false, false, false);
+        let cards = v.gallery(w, h);
+        let first = cards.iter().find(|c| c.index == 0 && c.selected)
+            .ok_or_else(|| TestCaseError::fail("Home 后没有选中首图"))?;
+        v.dispatch(Scroll(first.y + first.h + f32::from(delta)));
+        let cards = v.gallery(w, h);
+        prop_assert_eq!(cards.iter().any(|c| c.index == 0), delta < 0);
+        prop_assert_eq!(v.current(false).is_some(), delta < 0);
+    });
+}
+
+#[test]
 fn preview_survives_resort_and_escape_exits_fullscreen_first() {
     let mut v = gallery();
     v.dispatch(Preview(0));
@@ -90,6 +119,30 @@ fn preview_survives_resort_and_escape_exits_fullscreen_first() {
     assert!(!v.fullscreen() && v.has_preview());
     v.key("escape", false, false, false, true);
     assert!(!v.has_preview());
+}
+
+#[test]
+fn preview_navigation_follows_paths_across_gallery_changes() {
+    let other = tempfile::tempdir().unwrap();
+    for name in ["color.bmp", "color.gif"] {
+        std::fs::copy(fixtures().join(name), other.path().join(name)).unwrap();
+    }
+    for (change, expected) in [
+        (Reverse, fixtures().join("color.gif")),
+        (Open(other.path().into()), other.path().join("color.bmp")),
+    ] {
+        let mut v = gallery();
+        v.dispatch(Preview(0));
+        v.dispatch(change);
+        wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+        v.gallery(440., 280.);
+        v.dispatch(Select(0));
+        v.dispatch(Next);
+        v.dispatch(Close);
+        v.gallery(440., 280.);
+        v.key("enter", false, false, false, false);
+        assert_eq!(v.current(true), Some(expected.as_path()));
+    }
 }
 
 #[test]
