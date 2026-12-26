@@ -1,3 +1,4 @@
+use imageviewer_core::source::Removal;
 mod dialog;
 mod gallery;
 mod geometry;
@@ -61,7 +62,7 @@ fn preview_id() -> ViewportId {
 impl App {
     fn scan(&mut self, ctx: &Context, root: PathBuf) {
         if let Some(viewer) = &mut self.viewer {
-            viewer.source.detach(&self.catalog);
+            viewer.source.detach(std::mem::take(&mut self.catalog));
         }
         self.gallery.reset();
         let sort = self.settings.sort;
@@ -82,7 +83,7 @@ impl App {
             if let Some(i) = self.catalog.index(&path) {
                 self.show(ctx, Source::Gallery, i);
             } else {
-                self.show(ctx, Source::Snapshot(vec![path]), 0);
+                self.show(ctx, Source::Single(path), 0);
             }
         } else {
             self.notice = Some((Instant::now(), "路径不存在，请检查后重试"));
@@ -125,20 +126,13 @@ impl App {
         let Some(viewer) = &mut self.viewer else {
             return;
         };
-        let removed = match &mut viewer.source {
-            Source::Gallery => removed,
-            Source::Snapshot(list) => list.iter().position(|p| p == path).inspect(|&i| {
-                list.remove(i);
-            }),
-        };
-        let Some(i) = removed else { return };
-        let count = viewer.source.count(&self.catalog);
-        if count == 0 {
-            self.viewer = None;
-        } else if i < viewer.index {
-            viewer.index -= 1;
-        } else if i == viewer.index {
-            viewer.navigate(&self.decoder, ctx, &self.catalog, i.min(count - 1));
+        match viewer
+            .source
+            .removed(&self.catalog, removed, path, &mut viewer.index)
+        {
+            Removal::Keep => {}
+            Removal::Close => self.viewer = None,
+            Removal::Navigate(i) => viewer.navigate(&self.decoder, ctx, &self.catalog, i),
         }
     }
 
@@ -174,8 +168,8 @@ impl App {
                     v.navigate(&self.decoder, ctx, &self.catalog, index);
                     match &v.source {
                         Source::Gallery => self.gallery.focus(index),
-                        Source::Snapshot(paths) => {
-                            if let Some(i) = self.catalog.index(&paths[index]) {
+                        source => {
+                            if let Some(i) = self.catalog.index(source.path(&self.catalog, index)) {
                                 self.gallery.focus(i);
                             }
                         }

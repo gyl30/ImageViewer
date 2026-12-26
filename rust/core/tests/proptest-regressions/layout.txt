@@ -1,0 +1,2 @@
+# 零宽视口不应返回可见图片。
+cc 9b2b3399325c138ed5508b14ab8e230dcef2a19f90ce1aaedaa864dd7467f11e

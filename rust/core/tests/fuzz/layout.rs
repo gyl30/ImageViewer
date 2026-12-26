@@ -105,3 +105,36 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn stale_selection_waits_for_the_next_layout() {
+    let empty = Layout::default();
+    assert_eq!(empty.neighbor(Some(0), Key::ArrowUp, Rect::ZERO), None);
+}
+
+#[test]
+fn extreme_aspect_ratios_keep_a_visible_pixel_at_large_offsets() {
+    let mut sizes = vec![(1, 1024); 1001];
+    sizes.push((4096, 1));
+    let mut layout = Layout::default();
+    layout.update(&photos(&sizes), 220.);
+    assert!(layout.cards.iter().all(|r| r.is_positive()));
+}
+
+proptest! {
+    #[test]
+    fn collapsed_or_partial_viewports_only_show_intersections(
+        left in 0u16..1280, width in 0u16..640,
+        top in 0u16..800, height in 0u16..600,
+    ) {
+        let mut layout = Layout::default();
+        layout.update(&photos(&[(4, 3); 32]), 1280.);
+        let viewport = Rect::from_min_size(pos2(left.into(), top.into()), vec2(width.into(), height.into()));
+        let mut visible = layout.visible(viewport).collect::<Vec<_>>();
+        visible.sort_unstable();
+        let wanted = layout.cards.iter().enumerate()
+            .filter(|(_, r)| r.intersect(viewport).is_positive()).map(|(i, _)| i).collect::<Vec<_>>();
+        prop_assert_eq!(&visible, &wanted);
+        prop_assert_eq!(layout.anchor(viewport, None).is_some(), !visible.is_empty());
+    }
+}

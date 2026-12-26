@@ -1,5 +1,5 @@
 use crate::catalog::Photo;
-use emath::{Rect, pos2, vec2};
+use emath::{Rect, pos2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -28,7 +28,7 @@ impl Layout {
         let available = (width - 2.0 * GAP).max(1.0);
         let count = ((available / (MIN_WIDTH + GAP)) as usize).max(1);
         let width = ((available + GAP) / count as f32).floor() - GAP;
-        if self.width != width || self.columns.len() != count {
+        if self.width != width || self.columns.len() != count || photos.len() < self.cards.len() {
             self.cards.clear();
             self.columns = vec![Vec::new(); count];
             self.width = width;
@@ -42,13 +42,16 @@ impl Layout {
                 .enumerate()
                 .map(|(column, items)| {
                     let bottom = items.last().map_or(0.0, |&i| self.cards[i].bottom());
-                    (column, bottom + GAP)
+                    (column, (bottom + GAP).max(bottom.next_up()))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .unwrap();
             let ratio = (photo.height as f32 / photo.width as f32).min(MAX_ASPECT);
             let origin = pos2(GAP + column as f32 * (width + GAP), top);
-            let rect = Rect::from_min_size(origin, vec2(width, (width * ratio).floor().max(1.0)));
+            // 超过 2^24 像素后，f32 加一可能仍等于原值。
+            let height = (width * ratio).floor().max(1.);
+            let bottom = (top + height).max(top.next_up());
+            let rect = Rect::from_min_max(origin, pos2(origin.x + width, bottom));
             self.height = self.height.max(rect.bottom() + GAP + 50.0);
             self.columns[column].push(self.cards.len());
             self.cards.push(rect);
@@ -56,13 +59,22 @@ impl Layout {
     }
 
     pub fn visible(&self, viewport: Rect) -> impl Iterator<Item = usize> + '_ {
-        self.columns.iter().flat_map(move |column| {
-            let start = column.partition_point(|&i| self.cards[i].bottom() <= viewport.top());
-            column[start..]
-                .iter()
-                .copied()
-                .take_while(move |&i| self.cards[i].top() < viewport.bottom())
-        })
+        self.columns
+            .iter()
+            .filter(move |column| {
+                viewport.is_positive()
+                    && column.first().is_some_and(|&i| {
+                        self.cards[i].right() > viewport.left()
+                            && self.cards[i].left() < viewport.right()
+                    })
+            })
+            .flat_map(move |column| {
+                let start = column.partition_point(|&i| self.cards[i].bottom() <= viewport.top());
+                column[start..]
+                    .iter()
+                    .copied()
+                    .take_while(move |&i| self.cards[i].top() < viewport.bottom())
+            })
     }
 
     pub fn neighbor(&self, current: Option<usize>, key: Key, viewport: Rect) -> Option<usize> {
@@ -76,7 +88,7 @@ impl Layout {
                 .visible(viewport)
                 .min_by_key(|&i| (self.cards[i].top() < viewport.top(), i));
         };
-        let card = self.cards[i];
+        let card = *self.cards.get(i)?;
         let col = ((card.left() - GAP) / (self.width + GAP)).round() as usize;
         match key {
             Key::ArrowUp | Key::ArrowDown => {

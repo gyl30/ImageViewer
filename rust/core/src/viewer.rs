@@ -11,7 +11,7 @@ use crate::{
     catalog::{self, Catalog, SortKey, State, name},
     layout::Layout,
     platform::{self, Settings},
-    source::Source,
+    source::{Removal, Source},
     thumbnails::Thumbnails,
     worker::Worker,
 };
@@ -327,7 +327,7 @@ impl Viewer {
 
     fn scan(&mut self, path: PathBuf) {
         if let Some(p) = &mut self.preview {
-            p.source.detach(&self.catalog);
+            p.source.detach(std::mem::take(&mut self.catalog));
         }
         self.selection = None;
         self.scroll = 0.;
@@ -351,7 +351,7 @@ impl Viewer {
             if let Some(i) = self.catalog.index(&path) {
                 self.show(Source::Gallery, i);
             } else {
-                self.show(Source::Snapshot(vec![path]), 0);
+                self.show(Source::Single(path), 0);
             }
         } else {
             self.notify("路径不存在，请检查后重试");
@@ -407,20 +407,10 @@ impl Viewer {
             });
         }
         let Some(p) = &mut self.preview else { return };
-        let i = match &mut p.source {
-            Source::Gallery => removed,
-            Source::Snapshot(paths) => paths.iter().position(|p| p == path).inspect(|&i| {
-                paths.remove(i);
-            }),
-        };
-        let Some(i) = i else { return };
-        let count = p.source.count(&self.catalog);
-        if count == 0 {
-            self.preview = None;
-        } else if i < p.index {
-            p.index -= 1;
-        } else if i == p.index {
-            self.navigate(i.min(count - 1));
+        match p.source.removed(&self.catalog, removed, path, &mut p.index) {
+            Removal::Keep => {}
+            Removal::Close => self.preview = None,
+            Removal::Navigate(i) => self.navigate(i),
         }
     }
 
