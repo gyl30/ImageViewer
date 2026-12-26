@@ -1,9 +1,11 @@
 #include <QClipboard>
 #include <QGraphicsSceneContextMenuEvent>
 #include <QMenu>
+#include <QPainter>
 #include <QScrollBar>
 #include <QSemaphore>
 #include <QSignalSpy>
+#include <QTextDocument>
 #include <QThreadPool>
 #include <QTimer>
 #include <algorithm>
@@ -135,6 +137,12 @@ class gallery_test : public QObject
     void context_menu_keeps_path();
     void content_near_viewport_height_is_stable();
     void widened_column_refreshes_thumbnail();
+    void resize_corrects_foreign_layout();
+    void scene_follows_width_within_same_columns();
+    void extreme_tall_image_keeps_neighbors();
+    void extreme_tall_image_shows_top();
+    void tooltip_shows_literal_path();
+    void recent_menu_shows_ampersand();
     void widened_while_loading_refreshes_afterwards();
     void small_width_change_keeps_thumbnail();
     void refresh_does_not_loop_data();
@@ -243,6 +251,132 @@ void gallery_test::content_near_viewport_height_is_stable()
     // 覆盖多个 150 毫秒的重排周期；首次显示允许一次重排。
     QTest::qWait(900);
     QVERIFY2(resized.size() <= 1, qPrintable(QString("relayouts=%1").arg(resized.size())));
+}
+
+void gallery_test::resize_corrects_foreign_layout()
+{
+    waterfall_scene scene;
+    waterfall_view view;
+    view.setScene(&scene);
+    connect(&view, &waterfall_view::view_resized, &scene, &waterfall_scene::layout_models);
+    scene.add_images(make_images(0, 40));
+    view.resize(900, 600);
+    view.show();
+    const auto fits = [&]() { return qRound(scene.sceneRect().width()) == view.viewport()->width(); };
+    QTRY_VERIFY(fits());
+    // 视口短暂变宽时场景按宽的布局，随后视口回到原宽度。
+    view.resize(1500, 600);
+    scene.layout_models(view.viewport()->width());
+    QTRY_VERIFY(fits());
+    view.resize(900, 600);
+    QTRY_VERIFY(fits());
+}
+
+void gallery_test::scene_follows_width_within_same_columns()
+{
+    waterfall_scene scene;
+    scene.add_images(make_images(0, 10));
+    scene.layout_models(440);
+    QTRY_COMPARE(scene.sceneRect().width(), 440.0);
+    scene.layout_models(441);
+    QTRY_COMPARE(scene.sceneRect().width(), 441.0);
+}
+
+void gallery_test::extreme_tall_image_keeps_neighbors()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    scene.add_images({{"tall", QSize(1, 100'000'000)}, {"b", QSize(100, 100)}, {"c", QSize(100, 100)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).size(), 3);
+    const auto geometry = visible_geometry(scene);
+    QCOMPARE(geometry["tall"].topLeft(), QPointF(10, 10));
+    QCOMPARE(geometry["b"], QRectF(225, 10, 205, 205));
+    QCOMPARE(geometry["c"], QRectF(225, 225, 205, 205));
+    QVERIFY(scene.sceneRect().height() > geometry["c"].bottom());
+}
+
+void gallery_test::extreme_tall_image_shows_top()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    scene.add_images({{"tall", QSize(2, 800)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(requests.size(), 1);
+    // 上半红、下半蓝。卡片只显示顶部，底边处仍应是红色。
+    QImage image(2, 800, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    for (int y = 0; y < 400; ++y)
+    {
+        image.setPixelColor(0, y, Qt::red);
+        image.setPixelColor(1, y, Qt::red);
+    }
+    const load_task task = all_tasks(requests).last();
+    scene.on_image_loaded(task.id, task.path, image, task.session_id);
+
+    const QRectF card = visible_geometry(scene).value("tall");
+    QImage shown(20, 20, QImage::Format_RGB32);
+    shown.fill(Qt::green);
+    QPainter painter(&shown);
+    scene.render(&painter, shown.rect(), QRectF(card.center().x(), card.bottom() - 60, 20, 20));
+    painter.end();
+    QCOMPARE(shown.pixelColor(10, 10), QColor(Qt::red));
+}
+
+void gallery_test::tooltip_shows_literal_path()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(500, 600);
+    view.show();
+    const QStringList paths = {"/x/<b>bold</b>  a.png", "/x/plain & <1>.png"};
+    scene.add_images({{paths[0], QSize(100, 100)}, {paths[1], QSize(100, 100)}});
+    scene.layout_models(440);
+    QTRY_COMPARE(visible_cards(scene).size(), 2);
+    for (const QString& path : paths)
+    {
+        const QString tip = visible_cards(scene).value(path)->toolTip();
+        QTextDocument document;
+        document.setHtml(tip);
+        const QString shown = Qt::mightBeRichText(tip) ? document.toPlainText().replace(QChar::Nbsp, ' ') : tip;
+        QCOMPARE(shown, path);
+    }
+}
+
+void gallery_test::recent_menu_shows_ampersand()
+{
+    QTemporaryDir directory;
+    QVERIFY(QDir(directory.path()).mkdir("a&b"));
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.show();
+    scene.set_recent_paths({directory.filePath("a&b")}, {});
+    QStringList labels;
+    QTimer::singleShot(0, &scene, [&]()
+    {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu == nullptr)
+        {
+            return;
+        }
+        for (const auto* child : menu->findChildren<QMenu*>())
+        {
+            for (const auto* action : child->actions())
+            {
+                labels.append(action->text());
+            }
+        }
+        menu->close();
+    });
+    QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+    event.setScreenPos(QPoint(100, 100));
+    QApplication::sendEvent(&scene, &event);
+    QCOMPARE(labels.filter("a&&b").size(), 1);
 }
 
 void gallery_test::widened_column_refreshes_thumbnail()

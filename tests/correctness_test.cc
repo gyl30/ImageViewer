@@ -46,7 +46,11 @@
 #include <QSettings>
 #include <QLibrary>
 #include <QCursor>
+#include <csignal>
 #include <memory>
+#ifdef Q_OS_UNIX
+#include <sys/resource.h>
+#endif
 
 namespace
 {
@@ -190,6 +194,7 @@ class correctness_test : public QObject
     void thumbnail_budget_and_bound();
     void visible_requests_first();
     void disk_cache_budget();
+    void failed_cache_write_leaves_no_file();
     void thumbnail_alpha_roundtrip();
     void main_close_closes_viewer();
     void scanner_reports_root_error();
@@ -1253,6 +1258,53 @@ void correctness_test::disk_cache_budget()
     QVERIFY(QDir(directory).entryList(QDir::Files).size() <= 1000);
     loader.clear_cache();
     QVERIFY(QDir(directory).entryList(QDir::Files).isEmpty());
+}
+
+void correctness_test::failed_cache_write_leaves_no_file()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("用 RLIMIT_FSIZE 模拟写入失败，仅限 Unix");
+#else
+    QTemporaryDir dir;
+    const QString path = dir.filePath("noise.png");
+    QImage source(200, 200, QImage::Format_RGB32);
+    quint32 seed = 1;
+    for (int y = 0; y < source.height(); ++y)
+    {
+        for (int x = 0; x < source.width(); ++x)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            source.setPixel(x, y, 0xff000000u | (seed >> 8));
+        }
+    }
+    QVERIFY(source.save(path));
+    const load_task task{1, path, source.size(), 1};
+    loader_worker worker;
+    worker.loader->clear_cache();
+    QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
+
+    // 文件写到 4 KiB 后失败，与磁盘写满的表现一致。
+    rlimit original{};
+    QCOMPARE(getrlimit(RLIMIT_FSIZE, &original), 0);
+    const auto previous_handler = std::signal(SIGXFSZ, SIG_IGN);
+    const auto restore = qScopeGuard([&]()
+    {
+        setrlimit(RLIMIT_FSIZE, &original);
+        std::signal(SIGXFSZ, previous_handler);
+    });
+    rlimit limited = original;
+    limited.rlim_cur = 4096;
+    QCOMPARE(setrlimit(RLIMIT_FSIZE, &limited), 0);
+    worker.loader->request_thumbnails({task});
+    worker.thread.start();
+    QTRY_COMPARE(loaded.size(), 1);
+    QMetaObject::invokeMethod(worker.loader, []() {}, Qt::BlockingQueuedConnection);
+
+    QVERIFY(!qvariant_cast<QImage>(loaded.first()[2]).isNull());
+    const QFileInfo cached(worker.loader->disk_cache_path(task));
+    QVERIFY(!cached.exists());
+    QVERIFY(cached.dir().entryList(QDir::Files).isEmpty());
+#endif
 }
 
 void correctness_test::thumbnail_alpha_roundtrip()

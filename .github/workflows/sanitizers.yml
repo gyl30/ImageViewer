@@ -1,0 +1,33 @@
+name: 内存与未定义行为检查
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sanitize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 准备构建环境
+        run: docker build -t imageviewer-builder -f tools/release/debian.Dockerfile tools/release
+      - name: 使用 ASan 和 UBSan 构建并测试
+        run: |
+          mkdir -p dist/sanitize
+          docker run --rm --init --user "$(id -u):$(id -g)" \
+            -e UBSAN_OPTIONS=print_stacktrace=1 \
+            -v "$PWD:/src:ro" -v "$PWD/dist/sanitize:/out" \
+            imageviewer-builder sh -euc '
+              cmake -S /src -B /out -G Ninja \
+                -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON -DIMAGEVIEWER_SANITIZE=ON
+              cmake --build /out --target imageviewer_tests --parallel 4
+              ctest --test-dir /out --output-on-failure
+            '

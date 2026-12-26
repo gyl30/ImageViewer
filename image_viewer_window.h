@@ -45,6 +45,7 @@ class image_viewer_window : public QMainWindow
 
    protected:
     void resizeEvent(QResizeEvent* event) override;
+    void changeEvent(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
@@ -71,6 +72,7 @@ class image_viewer_window : public QMainWindow
     void load_image(const QString& path);
     void navigate_image(int delta);
     void apply_auto_view();
+    void zoom_by(qreal factor);
     void load_settings();
     void save_settings() const;
     void display_image(const QPixmap& pixmap, const QString& path);

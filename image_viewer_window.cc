@@ -39,6 +39,13 @@
 
 namespace
 {
+constexpr qreal kZoomStep = 1.2;
+constexpr qreal kMinZoom = 0.05;
+constexpr qreal kMaxZoom = 32.0;
+constexpr int kDefaultSlideshowIntervalMs = 3000;
+constexpr int kMinSlideshowIntervalMs = 100;
+constexpr int kMaxSlideshowIntervalMs = 60 * 1000;
+
 bool is_animated_image(const QString& path)
 {
     QImageReader reader(path);
@@ -521,7 +528,11 @@ void image_viewer_window::load_settings()
     {
         current_view_mode_ = view_mode::fit_window;
     }
-    slideshow_interval_ms_ = settings.value("viewer_window/slideshow_interval_ms", 3000).toInt();
+    slideshow_interval_ms_ = settings.value("viewer_window/slideshow_interval_ms", kDefaultSlideshowIntervalMs).toInt();
+    if (slideshow_interval_ms_ < kMinSlideshowIntervalMs || slideshow_interval_ms_ > kMaxSlideshowIntervalMs)
+    {
+        slideshow_interval_ms_ = kDefaultSlideshowIntervalMs;
+    }
     slideshow_loop_enabled_ = settings.value("viewer_window/slideshow_loop_enabled", false).toBool();
     update_view_mode_actions();
     if (slideshow_loop_action_ != nullptr)
@@ -830,6 +841,16 @@ void image_viewer_window::resizeEvent(QResizeEvent* event)
 
 }
 
+void image_viewer_window::changeEvent(QEvent* event)
+{
+    QMainWindow::changeEvent(event);
+    // 全屏状态也会被系统或其他窗口操作改变，菜单勾选以实际状态为准。
+    if (event->type() == QEvent::WindowStateChange)
+    {
+        update_view_mode_actions();
+    }
+}
+
 bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == view_->viewport() && event->type() == QEvent::MouseButtonPress)
@@ -920,19 +941,19 @@ bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
     return QMainWindow::eventFilter(watched, event);
 }
 
-void image_viewer_window::zoom_in()
+void image_viewer_window::zoom_by(qreal factor)
 {
     has_manual_zoom_ = true;
-    view_->scale(1.2, 1.2);
+    const qreal current = view_->transform().m11();
+    // 适应窗口得到的比例可能已在范围外，此时不强行拉回，只阻止继续远离。
+    const qreal target = std::clamp(current * factor, std::min(current, kMinZoom), std::max(current, kMaxZoom));
+    view_->scale(target / current, target / current);
     update_zoom_status();
 }
 
-void image_viewer_window::zoom_out()
-{
-    has_manual_zoom_ = true;
-    view_->scale(1.0 / 1.2, 1.0 / 1.2);
-    update_zoom_status();
-}
+void image_viewer_window::zoom_in() { zoom_by(kZoomStep); }
+
+void image_viewer_window::zoom_out() { zoom_by(1.0 / kZoomStep); }
 
 void image_viewer_window::load_prev_image() { navigate_image(-1); }
 

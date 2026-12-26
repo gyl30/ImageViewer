@@ -36,6 +36,7 @@
 #include "app_theme.h"
 #include "gallery_empty_state.h"
 #include "main_window.h"
+#include "tooltip_text.h"
 #include "image_loader.h"
 #include "common_types.h"
 #include "waterfall_view.h"
@@ -198,7 +199,7 @@ void main_window::setup_ui()
     view_->addAction(open_selected_action);
     // 没有选中图片时让出 Enter 和空格，供空状态的按钮使用。
     open_selected_action->setEnabled(false);
-    connect(scene_, &QGraphicsScene::selectionChanged, open_selected_action,
+    connect(scene_, &QGraphicsScene::selectionChanged, this,
             [this, open_selected_action]() { open_selected_action->setEnabled(!scene_->selectedItems().isEmpty()); });
     connect(open_selected_action, &QAction::triggered, this, [this]()
     {
@@ -580,7 +581,8 @@ void main_window::show_image_viewer(const QString& path, const QStringList& imag
 
     if (viewer_window_->isMinimized())
     {
-        viewer_window_->showNormal();
+        // 只取消最小化，保留原来的全屏或最大化状态。
+        viewer_window_->setWindowState(viewer_window_->windowState() & ~Qt::WindowMinimized);
     }
     viewer_window_->show();
     viewer_window_->raise();
@@ -638,8 +640,8 @@ void main_window::update_status_bar()
     const QString folder = QDir(current_root_path_).dirName();
     const QString context = current_root_path_.isEmpty() ? QString() :
         status_label_->fontMetrics().elidedText(folder, Qt::ElideMiddle, 160) + " · ";
-    status_label_->setToolTip(is_scanning_ || current_root_path_.isEmpty() ? folder :
-        QString("%1\n扫描耗时 %2 秒").arg(folder, QString::number(scan_duration_ / 1000.0, 'f', 2)));
+    status_label_->setToolTip(literal_tooltip(is_scanning_ || current_root_path_.isEmpty() ? folder :
+        QString("%1\n扫描耗时 %2 秒").arg(folder, QString::number(scan_duration_ / 1000.0, 'f', 2))));
     if (is_scanning_)
     {
         status_label_->setText(context + QString("正在读取图片信息… %1 张").arg(total_count_));
@@ -736,6 +738,8 @@ void main_window::on_move_path_to_trash(const QString& path)
                         QString("确认将 \"%1\" 移到回收站吗？").arg(file_info.fileName()),
                         QMessageBox::Yes | QMessageBox::No,
                         this);
+    // 文件名可能像 HTML，必须按原文显示。
+    confirm.setTextFormat(Qt::PlainText);
     confirm.setDefaultButton(QMessageBox::No);
     confirm.button(QMessageBox::Yes)->setText("移到回收站");
     confirm.button(QMessageBox::No)->setText("取消");
@@ -752,7 +756,14 @@ void main_window::on_move_path_to_trash(const QString& path)
 #endif
     if (!QFile::moveToTrash(path))
     {
-        QMessageBox::warning(this, "移到回收站失败", QString("无法将 \"%1\" 移到回收站。").arg(file_info.fileName()));
+        QMessageBox failure(QMessageBox::Warning,
+                            "移到回收站失败",
+                            QString("无法将 \"%1\" 移到回收站。").arg(file_info.fileName()),
+                            QMessageBox::Ok,
+                            this);
+        failure.setTextFormat(Qt::PlainText);
+        failure.button(QMessageBox::Ok)->setText("确定");
+        failure.exec();
         return;
     }
 

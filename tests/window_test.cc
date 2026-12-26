@@ -40,9 +40,11 @@ class window_test : public QObject
     void empty_state_opens_folder_with_keyboard();
     void empty_state_keeps_context_menu_and_drop();
     void scrollbar_handle_only_when_scrollable();
+    void trash_confirmation_shows_literal_name();
     void trash_foreign_image_keeps_gallery();
     void trash_listed_image_while_scanning();
     void trash_queued_image_while_scanning();
+    void reopened_preview_keeps_full_screen();
     void preview_follows_running_scan();
     void preview_ignores_scan_data();
     void preview_ignores_scan();
@@ -288,6 +290,45 @@ void window_test::scrollbar_handle_only_when_scrollable()
     open_folder(directory_->path());
     QTRY_VERIFY(bar->maximum() > 0);
     QVERIFY(bar->isEnabled());
+}
+
+void window_test::trash_confirmation_shows_literal_name()
+{
+    const QString path = add_image("<img src=q>.png");
+    open_folder(directory_->path());
+    auto format = Qt::AutoText;
+    QString text;
+    QTimer::singleShot(0, window_, [&]()
+    {
+        if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+            format = box->textFormat();
+            text = box->text();
+            box->reject();
+        }
+    });
+    emit window_->scene_->request_move_to_trash(path);
+    QVERIFY(text.contains("<img src=q>.png"));
+    QCOMPARE(format, Qt::PlainText);
+    QVERIFY(QFileInfo::exists(path));
+}
+
+void window_test::reopened_preview_keeps_full_screen()
+{
+    const QString first = add_image("1.png");
+    const QString second = add_image("2.png");
+    window_->open_path(first, false);
+    auto* viewer = window_->viewer_window_;
+    QVERIFY(viewer != nullptr);
+    viewer->showFullScreen();
+    QTRY_VERIFY(viewer->isFullScreen());
+    viewer->showMinimized();
+    QTRY_VERIFY(viewer->isMinimized());
+
+    window_->open_path(second, false);
+
+    QTRY_VERIFY(!viewer->isMinimized());
+    QVERIFY(viewer->isFullScreen());
 }
 
 void window_test::trash_foreign_image_keeps_gallery()

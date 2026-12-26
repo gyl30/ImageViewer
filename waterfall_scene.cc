@@ -25,6 +25,9 @@
 // 须低于常见系统缩放档位间的最小比值（1.75 到 2 约为 1.14，2 到 2.25 为 1.125），
 // 换屏才总能刷新；不足一成的放大肉眼难辨，不值得重载整屏缩略图。
 static constexpr double kThumbnailRefreshRatio = 1.1;
+static constexpr int kBottomPadding = 50;
+// 视图坐标以 int 表示。单张图片的高度已受限，这里防止海量图片累加后溢出。
+static constexpr qint64 kMaxColumnHeight = 2'000'000'000;
 
 struct column_grid
 {
@@ -54,8 +57,8 @@ static QRectF place_image(const QSize& original_size, int col_width, std::vector
     {
         ratio = static_cast<double>(original_size.height()) / original_size.width();
     }
-    const int h = std::max(1, static_cast<int>(col_width * ratio));
-    *min_itr += h + kItemMargin;
+    const int h = std::max(1, static_cast<int>(col_width * std::min(ratio, static_cast<double>(kMaxCardAspect))));
+    *min_itr = static_cast<int>(std::min(qint64{*min_itr} + h + kItemMargin, kMaxColumnHeight));
     return QRectF(x, y, col_width, h);
 }
 
@@ -261,25 +264,21 @@ void waterfall_scene::layout_models(int view_width)
 
     if (!need_full_relayout)
     {
-        if (last_layout_index_ < all_models_.size())
+        for (size_t i = last_layout_index_; i < all_models_.size(); ++i)
         {
-            for (size_t i = last_layout_index_; i < all_models_.size(); ++i)
-            {
-                layout_model& model = all_models_[i];
-                model.layout_rect = place_image(model.original_size, grid.width, col_heights_);
-                const int previous_bottom = i == 0 ? 0 : item_bottom_index_[i - 1];
-                item_bottom_index_[i] = std::max(previous_bottom, static_cast<int>(model.layout_rect.bottom()));
-            }
+            layout_model& model = all_models_[i];
+            model.layout_rect = place_image(model.original_size, grid.width, col_heights_);
+            const int previous_bottom = i == 0 ? 0 : item_bottom_index_[i - 1];
+            item_bottom_index_[i] = std::max(previous_bottom, static_cast<int>(model.layout_rect.bottom()));
+        }
+        last_layout_index_ = all_models_.size();
 
-            last_layout_index_ = all_models_.size();
-            int max_height = *std::max_element(col_heights_.begin(), col_heights_.end());
-
-            setSceneRect(0, 0, view_width, max_height + 50);
-
-            if (!views().isEmpty())
-            {
-                update_viewport(views().first()->mapToScene(views().first()->viewport()->rect()).boundingRect());
-            }
+        // 列宽不变时视口宽度仍可能差几个像素，场景范围需要同步。
+        const int max_height = *std::max_element(col_heights_.begin(), col_heights_.end());
+        setSceneRect(0, 0, view_width, max_height + kBottomPadding);
+        if (!views().isEmpty())
+        {
+            update_viewport(views().first()->mapToScene(views().first()->viewport()->rect()).boundingRect());
         }
         return;
     }
@@ -374,7 +373,7 @@ void waterfall_scene::on_layout_finished()
     }
     else
     {
-        setSceneRect(0, 0, result.view_width, result.max_height + 50);
+        setSceneRect(0, 0, result.view_width, result.max_height + kBottomPadding);
     }
     if (view != nullptr)
     {
@@ -674,7 +673,7 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
                     continue;
                 }
                 const QString display_path =
-                    folder_menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 520);
+                    folder_menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
                 QString label = display_path;
                 if (i < 9)
                 {
@@ -708,7 +707,7 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
                     continue;
                 }
                 const QString display_path =
-                    image_menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 520);
+                    image_menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
                 QString label = display_path;
                 if (i < 9)
                 {

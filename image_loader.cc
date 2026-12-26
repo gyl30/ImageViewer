@@ -2,12 +2,14 @@
 #include <algorithm>
 #include <QCryptographicHash>
 #include <QDebug>
+#include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QImageReader>
 #include <QImageWriter>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include "image_loader.h"
 #ifdef __GLIBC__
@@ -16,7 +18,8 @@
 
 namespace
 {
-constexpr int kThumbnailCacheVersion = 4;
+// 5：旧版本写入中断时可能留下残缺文件，升级版本使其失效。
+constexpr int kThumbnailCacheVersion = 5;
 constexpr qint64 kMaxDiskCacheBytes = 128LL * 1024 * 1024;
 constexpr int kMaxDiskCacheFiles = 1000;
 constexpr int kCacheRetainPercent = 80;
@@ -253,7 +256,10 @@ void image_loader::load_image_internal(const load_task& current_task)
         const bool existed = previous.exists();
         const qint64 previous_size = previous.size();
         const bool jpeg = (source_format == "jpeg" || source_format == "jpg") && !image.hasAlphaChannel();
-        QImageWriter writer(cache_key, jpeg ? "JPEG" : "PNG");
+        // 先在内存中编码：Qt 的 PNG 编码器在写入中途失败时会泄漏内存。
+        QByteArray encoded;
+        QBuffer buffer(&encoded);
+        QImageWriter writer(&buffer, jpeg ? "JPEG" : "PNG");
         if (jpeg)
         {
             writer.setQuality(kJpegQuality);
@@ -262,7 +268,13 @@ void image_loader::load_image_internal(const load_task& current_task)
         {
             writer.setCompression(kPngCompression);
         }
-        if (writer.write(image))
+        if (!writer.write(image))
+        {
+            return;
+        }
+        // 写完整后才替换正式文件，磁盘写满或进程中断不会留下残缺的缩略图。
+        QSaveFile cache_file(cache_key);
+        if (cache_file.open(QIODevice::WriteOnly) && cache_file.write(encoded) == encoded.size() && cache_file.commit())
         {
             disk_cache_bytes_ += QFileInfo(cache_key).size() - previous_size;
             disk_cache_files_ += existed ? 0 : 1;

@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QtConcurrent>
 #include <algorithm>
+#include <limits>
 #include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "shortcut_dialog.h"
@@ -103,6 +104,9 @@ class viewer_test : public QObject
     void slideshow_end_of_list();
     void slideshow_single_image_loop();
     void slideshow_passes_failures_and_movies();
+    void slideshow_ignores_invalid_interval_data();
+    void slideshow_ignores_invalid_interval();
+    void zoom_stays_in_range();
     void orientation_follows_screen_data();
     void orientation_follows_screen();
     void title_keeps_percent_in_name();
@@ -113,6 +117,7 @@ class viewer_test : public QObject
     void partial_gif_is_displayed();
     void full_screen_restores_state_data();
     void full_screen_restores_state();
+    void full_screen_action_follows_window();
     void status_shows_png_text();
     void status_shows_jpeg_exif();
     void shortcut_table_is_complete();
@@ -475,6 +480,67 @@ void viewer_test::full_screen_restores_state()
     QTRY_COMPARE(viewer.isMaximized(), maximized);
     QVERIFY(viewer.isVisible());
     QVERIFY(!full_screen->isChecked());
+}
+
+void viewer_test::full_screen_action_follows_window()
+{
+    image_viewer_window viewer;
+    viewer.show();
+    const auto* full_screen = find_action(viewer, "全屏");
+    // 不经过菜单动作，模拟窗口管理器或系统改变状态。
+    viewer.showFullScreen();
+    QTRY_VERIFY(viewer.isFullScreen());
+    QVERIFY(full_screen->isChecked());
+    viewer.showNormal();
+    QTRY_VERIFY(!viewer.isFullScreen());
+    QVERIFY(!full_screen->isChecked());
+}
+
+void viewer_test::slideshow_ignores_invalid_interval_data()
+{
+    QTest::addColumn<int>("interval_ms");
+    QTest::newRow("zero") << 0;
+    QTest::newRow("negative") << -5;
+    QTest::newRow("huge") << std::numeric_limits<int>::max();
+}
+
+void viewer_test::slideshow_ignores_invalid_interval()
+{
+    QFETCH(int, interval_ms);
+    set_slideshow(interval_ms, false);
+    const QStringList paths = {write_image("a.png"), write_image("b.png"), write_image("c.png")};
+    image_viewer_window viewer;
+    viewer.set_image_list(paths);
+    viewer.set_image_path(paths[0]);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    find_action(viewer, "幻灯片")->trigger();
+    // 退回默认的 3 秒：一秒内不翻页，之后正常翻页。
+    QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 1000));
+    QTRY_COMPARE_WITH_TIMEOUT(viewer.current_image_path(), paths[1], 4000);
+}
+
+void viewer_test::zoom_stays_in_range()
+{
+    const QString path = write_image("zoom.png");
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    const auto* view = viewer.findChild<QGraphicsView*>();
+    const auto scale_after = [&](const QString& action, int steps)
+    {
+        for (int i = 0; i < steps; ++i)
+        {
+            find_action(viewer, action)->trigger();
+        }
+        return view->transform().m11();
+    };
+    const qreal largest = scale_after("放大", 100);
+    QVERIFY2(largest >= 8 && largest <= 100, qPrintable(QString::number(largest)));
+    const qreal smallest = scale_after("缩小", 200);
+    QVERIFY2(smallest >= 0.01 && smallest <= 0.1, qPrintable(QString::number(smallest)));
+    // 到达边界后仍能往回缩放。
+    QVERIFY(scale_after("放大", 1) > smallest);
 }
 
 void viewer_test::status_shows_png_text()

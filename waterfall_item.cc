@@ -5,6 +5,7 @@
 #include <QPainterPath>
 #include <QPalette>
 #include <algorithm>
+#include "tooltip_text.h"
 #include "waterfall_item.h"
 
 static QPixmap& get_placeholder()
@@ -49,7 +50,7 @@ void waterfall_item::bind_model(const layout_model& model, int index, const QStr
     setZValue(0);
 
     setPos(model.layout_rect.topLeft());
-    setToolTip(path);
+    setToolTip(literal_tooltip(path));
     update_scale();
     setVisible(true);
 }
@@ -144,7 +145,13 @@ void waterfall_item::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     painter->setClipPath(clip);
     if (state_ == load_state::ready || state_ == load_state::refreshing)
     {
-        painter->drawPixmap(bounds, pixmap(), QRectF(pixmap().rect()));
+        QRectF source(pixmap().rect());
+        if (original_size_.height() > static_cast<qint64>(original_size_.width()) * kMaxCardAspect)
+        {
+            // 卡片高度受限时只取顶部，保持图片比例。
+            source.setHeight(std::min(source.height(), bounds.height()));
+        }
+        painter->drawPixmap(bounds, pixmap(), source);
     }
     else
     {

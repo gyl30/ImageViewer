@@ -45,6 +45,8 @@ Q_DECLARE_METATYPE(layout_result)
 const int kColumnMargin = 10;
 const int kItemMargin = 10;
 const int kMinColWidth = 200;
+// 卡片高宽比上限，更长的图片只显示顶部，避免一张极端长图撑满整列。
+const int kMaxCardAspect = 100;
 const int kMaxImageAllocMB = 256;
 const int kQtImageReaderAllocMB = 1024;
 inline constexpr int kThumbnailCacheMiB = 64;

@@ -21,6 +21,12 @@ set(CMAKE_AUTOUIC ON)
 
 find_package(Qt6 6.4.2 REQUIRED COMPONENTS Widgets Core Gui Concurrent Svg)
 
+option(IMAGEVIEWER_SANITIZE "使用 ASan 和 UBSan 构建，发现错误立即失败" OFF)
+if(IMAGEVIEWER_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 add_library(imageviewer_core OBJECT
     app_theme.cc
     capture_info.cc
@@ -31,6 +37,7 @@ add_library(imageviewer_core OBJECT
     image_viewer_window.cc
     main_window.cc
     shortcut_dialog.cc
+    tooltip_text.cc
     waterfall_item.cc
     waterfall_scene.cc
     waterfall_view.cc

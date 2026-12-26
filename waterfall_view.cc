@@ -67,9 +67,9 @@ void waterfall_view::scrollContentsBy(int dx, int dy)
 void waterfall_view::on_interaction_finished()
 {
     const int current_width = viewport()->width();
-    if (current_width != last_width_ && current_width > 0)
+    // 不与上次通知的宽度比较：期间场景可能已按其他宽度布局。宽度未变时布局本身不做多余工作。
+    if (current_width > 0)
     {
-        last_width_ = current_width;
         emit view_resized(current_width);
     }
 }
