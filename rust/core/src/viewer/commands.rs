@@ -1,0 +1,312 @@
+//! 共享操作及其可用状态。窗口负责菜单的定位、焦点和剪贴板。
+use super::{Action, Viewer};
+use crate::{catalog::SortKey, icons, view::Mode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Recent,
+    Sort,
+    Display,
+    Interval,
+    More,
+    Context,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Run(Action),
+    Show(Menu),
+    Copy,
+    Label,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tool {
+    pub label: String,
+    pub command: Command,
+    pub icon: Option<&'static [u8]>,
+    pub enabled: bool,
+}
+
+impl Tool {
+    fn new(label: impl Into<String>, command: Command) -> Self {
+        let enabled = command != Command::Label;
+        Self {
+            label: label.into(),
+            command,
+            icon: None,
+            enabled,
+        }
+    }
+
+    fn icon(mut self, svg: &'static [u8]) -> Self {
+        self.icon = Some(svg);
+        self
+    }
+
+    fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    fn checked(mut self, checked: bool) -> Self {
+        if checked {
+            self.label.insert_str(0, "✓  ");
+        }
+        self
+    }
+}
+
+fn run(label: impl Into<String>, action: Action) -> Tool {
+    Tool::new(label, Command::Run(action))
+}
+fn show(label: impl Into<String>, menu: Menu) -> Tool {
+    Tool::new(label, Command::Show(menu))
+}
+
+const WIDE: f32 = 540.;
+
+impl Viewer {
+    pub fn toolbar(&self, preview: bool, width: f32) -> Vec<Tool> {
+        use Action::*;
+        let more = show("更多", Menu::More).icon(icons::MORE);
+        if !preview {
+            return vec![
+                run("打开文件夹", Folder),
+                show("最近", Menu::Recent),
+                show("排序", Menu::Sort),
+                more,
+            ];
+        }
+        let Some(p) = &self.preview else {
+            return vec![];
+        };
+        let count = p.source.count(&self.catalog);
+        let mode = match self.settings.preview.mode {
+            Mode::Fit => icons::FIT,
+            Mode::Actual => icons::ACTUAL_SIZE,
+            Mode::Width => icons::FIT_WIDTH,
+        };
+        let mut items = vec![
+            run("返回图库  Esc", Close).icon(icons::GRID),
+            run("上一张  ←", Previous)
+                .icon(icons::PREVIOUS)
+                .enabled(p.index > 0),
+            Tool::new(format!("{} / {count}", p.index + 1), Command::Label),
+            run("下一张  →", Next)
+                .icon(icons::NEXT)
+                .enabled(p.index + 1 < count),
+            show("显示方式", Menu::Display).icon(mode),
+            run("缩小  −", Zoom(1. / 1.2)).icon(icons::ZOOM_OUT),
+            run("放大  +", Zoom(1.2)).icon(icons::ZOOM_IN),
+        ];
+        if width >= WIDE {
+            items.push(run("右转  Ctrl+R", RotateRight).icon(icons::ROTATE_RIGHT));
+        }
+        if width >= WIDE || p.playing {
+            items.push(if p.playing {
+                run("暂停幻灯片  F5", Slideshow).icon(icons::PAUSE)
+            } else {
+                run("播放幻灯片  F5", Slideshow).icon(icons::PLAY)
+            });
+        }
+        items.push(more);
+        items
+    }
+
+    pub fn menu(&self, menu: Menu, preview: bool, width: f32) -> Vec<Tool> {
+        use Action::*;
+        let settings = &self.settings.preview;
+        let context = menu == Menu::Context;
+        match menu {
+            Menu::Recent => {
+                let mut items: Vec<_> = self
+                    .settings
+                    .recent()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        run(
+                            format!("{}   {}", i + 1, super::name(path)),
+                            Open(path.clone()),
+                        )
+                    })
+                    .collect();
+                if items.is_empty() {
+                    items.push(Tool::new("暂无最近记录", Command::Label));
+                }
+                return items;
+            }
+            Menu::Sort => {
+                let sort = self.settings.sort;
+                return vec![
+                    run("文件名", Sort(SortKey::Name)).checked(sort.key == SortKey::Name),
+                    run("修改时间", Sort(SortKey::Modified)).checked(sort.key == SortKey::Modified),
+                    run("文件大小", Sort(SortKey::Size)).checked(sort.key == SortKey::Size),
+                    run("倒序", Reverse).checked(sort.descending),
+                ];
+            }
+            Menu::Display => {
+                return vec![
+                    run("适应窗口  Ctrl+0", Fit).checked(settings.mode == Mode::Fit),
+                    run("原始大小  Ctrl+1", Original).checked(settings.mode == Mode::Actual),
+                    run("适应宽度  Ctrl+2", FitWidth).checked(settings.mode == Mode::Width),
+                ];
+            }
+            Menu::Interval => {
+                let mut values = vec![1, 3, 5, 10, 30, 60];
+                values.push(settings.seconds.clamp(1, 60));
+                values.sort_unstable();
+                values.dedup();
+                return values
+                    .into_iter()
+                    .map(|s| run(format!("{s} 秒"), Interval(s)).checked(s == settings.seconds))
+                    .collect();
+            }
+            Menu::More | Menu::Context => {}
+        }
+        let mut items = Vec::new();
+        if preview {
+            let playing = self.preview.as_ref().is_some_and(|p| p.playing);
+            if context {
+                items.push(show("显示方式", Menu::Display));
+            }
+            items.push(run("左转  Ctrl+L", RotateLeft));
+            if context || width < WIDE {
+                items.push(run("右转  Ctrl+R", RotateRight));
+            }
+            items.extend([run("水平翻转", FlipH), run("垂直翻转", FlipV)]);
+            if context || (width < WIDE && !playing) {
+                items.push(run(
+                    if playing {
+                        "暂停幻灯片  F5"
+                    } else {
+                        "播放幻灯片  F5"
+                    },
+                    Slideshow,
+                ));
+            }
+            items.extend([
+                show(
+                    format!("播放间隔 · {} 秒", settings.seconds),
+                    Menu::Interval,
+                ),
+                run("循环播放", Loop).checked(settings.looping),
+                run(
+                    if self.fullscreen() {
+                        "退出全屏  F11"
+                    } else {
+                        "全屏  F11"
+                    },
+                    Fullscreen,
+                ),
+            ]);
+        } else {
+            if context {
+                items.extend([run("打开文件夹  Ctrl+O", Folder), show("排序", Menu::Sort)]);
+            }
+            items.extend([
+                run("打开图片  Ctrl+Shift+O", File),
+                run("清理缩略图缓存", ClearCache),
+            ]);
+        }
+        let has_file = self.current(preview).is_some();
+        items.extend([
+            Tool::new("复制图片路径  Ctrl+C", Command::Copy).enabled(has_file),
+            run(
+                "在文件管理器中显示",
+                if preview { Reveal } else { RevealSelection },
+            )
+            .enabled(has_file),
+            run(
+                if self.dark() {
+                    "浅色主题"
+                } else {
+                    "深色主题"
+                },
+                Theme,
+            ),
+            run("快捷键  F1", Help),
+            run(
+                "移到回收站  Delete",
+                if preview { Trash } else { TrashSelection },
+            )
+            .enabled(has_file),
+        ]);
+        items
+    }
+}
+
+impl Menu {
+    pub fn shortcut(key: &str, ctrl: bool, alt: bool, preview: bool) -> Option<Self> {
+        (ctrl && alt && !preview && key.eq_ignore_ascii_case("o")).then_some(Self::Recent)
+    }
+
+    pub fn numbered(self, key: &str, items: &[Tool]) -> Option<Command> {
+        if self != Self::Recent {
+            return None;
+        }
+        let i = key.parse::<usize>().ok()?.checked_sub(1)?;
+        items
+            .get(i)
+            .filter(|t| t.enabled)
+            .map(|t| t.command.clone())
+    }
+}
+
+/// 自绘控件的键盘导航。越过工具栏两端时将焦点归还画布。
+#[derive(Debug, PartialEq)]
+pub enum Navigation {
+    Focus(Option<usize>),
+    Activate(Command),
+    Dismiss,
+    Pass,
+}
+
+pub fn navigate_controls(
+    items: &[Tool],
+    menu: Option<Menu>,
+    focus: Option<usize>,
+    key: &str,
+    shift: bool,
+) -> Navigation {
+    use Navigation::*;
+    if let Some(cmd) = menu.and_then(|m| m.numbered(key, items)) {
+        return Activate(cmd);
+    }
+    if menu.is_none() && focus.is_none() && key != "tab" {
+        return Pass;
+    }
+    let mut enabled = items
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.enabled)
+        .map(|(i, _)| i);
+    let current = focus.filter(|&i| items.get(i).is_some_and(|t| t.enabled));
+    let reverse = match key {
+        "escape" => return Dismiss,
+        "space" | "enter" | "return" => {
+            return current
+                .or_else(|| enabled.next())
+                .map_or(Dismiss, |i| Activate(items[i].command.clone()));
+        }
+        "tab" => shift,
+        "up" | "arrowup" | "left" | "arrowleft" => true,
+        "down" | "arrowdown" | "right" | "arrowright" => false,
+        _ if menu.is_some() => return Focus(current),
+        _ => return Pass,
+    };
+    let next = if reverse {
+        enabled.clone().rfind(|&i| current.is_none_or(|c| i < c))
+    } else {
+        enabled.clone().find(|&i| current.is_none_or(|c| i > c))
+    };
+    if menu.is_some() && next.is_none() {
+        Focus(if reverse {
+            enabled.next_back()
+        } else {
+            enabled.next()
+        })
+    } else {
+        Focus(next)
+    }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "imageviewer-gtk4"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel = "2.5"
+imageviewer-core.workspace = true
+gtk4 = { version = "0.10", features = ["v4_6"] }
+
+[lints]
+workspace = true

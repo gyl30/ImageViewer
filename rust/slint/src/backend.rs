@@ -1,0 +1,451 @@
+#![forbid(unsafe_code)]
+
+use crate::{Entry, Screen, Tile};
+use imageviewer_core::{
+    icons,
+    viewer::{Action, Card, Command, Menu, Navigation, Tool, Viewer, navigate_controls},
+};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, VecModel,
+    platform::Key,
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::event::{ElementState, MouseButton, WindowEvent},
+    },
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::Duration,
+};
+
+fn entries(items: &[Tool], icons: &icons::Cache<Image>, dark: bool) -> ModelRc<Entry> {
+    ModelRc::new(VecModel::from_iter(items.iter().map(|item| {
+        let icon = item
+            .icon
+            .map(|svg| {
+                icons.get(svg, dark, |rgba| {
+                    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+                        &rgba,
+                        icons::SIZE,
+                        icons::SIZE,
+                    ))
+                })
+            })
+            .unwrap_or_default();
+        Entry {
+            label: if item.icon.is_none()
+                && matches!(item.command, Command::Show(Menu::Interval | Menu::Display))
+            {
+                format!("{}  ›", item.label).into()
+            } else {
+                item.label.as_str().into()
+            },
+            icon,
+            has_icon: item.icon.is_some(),
+            enabled: item.enabled,
+        }
+    })))
+}
+
+#[derive(Default)]
+struct Controls {
+    tools: RefCell<Vec<Tool>>,
+    options: RefCell<Vec<Tool>>,
+    menu: Cell<Option<Menu>>,
+    icons: icons::Cache<Image>,
+}
+
+impl Controls {
+    fn show(&self, ui: &Screen, v: &Viewer, menu: Menu) {
+        let options = v.menu(menu, ui.get_preview(), ui.get_view_width());
+        ui.set_options(entries(&options, &self.icons, v.dark()));
+        self.options.replace(options);
+        self.menu.set(Some(menu));
+        ui.set_menu_right(matches!(menu, Menu::More | Menu::Interval | Menu::Context));
+        ui.set_cursor_index(-1);
+        ui.set_menu_open(true);
+    }
+}
+
+fn key_name(text: &str) -> String {
+    if text == " " {
+        return "space".into();
+    }
+    let special = [
+        (Key::Tab, "tab"),
+        (Key::Backtab, "tab"),
+        (Key::LeftArrow, "left"),
+        (Key::RightArrow, "right"),
+        (Key::UpArrow, "up"),
+        (Key::DownArrow, "down"),
+        (Key::Return, "enter"),
+        (Key::Backspace, "backspace"),
+        (Key::Home, "home"),
+        (Key::End, "end"),
+        (Key::Escape, "escape"),
+        (Key::PageUp, "pageup"),
+        (Key::PageDown, "pagedown"),
+        (Key::Delete, "delete"),
+        (Key::F1, "f1"),
+        (Key::F5, "f5"),
+        (Key::F11, "f11"),
+    ];
+    for (key, name) in special {
+        if text.starts_with(char::from(key)) {
+            return name.into();
+        }
+    }
+    text.to_lowercase()
+}
+
+struct Controller {
+    timer: std::rc::Weak<slint::Timer>,
+    viewer: RefCell<Viewer>,
+    dirty: Cell<bool>,
+    clipboard: RefCell<Option<arboard::Clipboard>>,
+    zoom_delta: Cell<f32>,
+}
+
+impl Controller {
+    fn wake(&self) {
+        if let Some(timer) = self.timer.upgrade()
+            && !timer.running()
+        {
+            timer.restart();
+        }
+    }
+
+    fn act(&self, action: Action) {
+        self.viewer.borrow_mut().dispatch(action);
+        self.dirty.set(true);
+        self.wake();
+    }
+
+    fn copy_path(&self, preview: bool) -> Result<(), arboard::Error> {
+        let viewer = self.viewer.borrow();
+        let Some(path) = viewer.current(preview) else {
+            return Ok(());
+        };
+        let mut clipboard = self.clipboard.borrow_mut();
+        let target = match clipboard.as_mut() {
+            Some(target) => target,
+            None => clipboard.insert(arboard::Clipboard::new()?),
+        };
+        target.set_text(path.to_string_lossy().into_owned())
+    }
+
+    fn activate(&self, ui: &Screen, controls: &Controls, cmd: Command) {
+        ui.set_cursor_index(-1);
+        ui.set_menu_open(false);
+        match cmd {
+            Command::Run(a) => self.act(a),
+            Command::Copy => {
+                if let Err(e) = self.copy_path(ui.get_preview()) {
+                    eprintln!("复制路径失败，{e}");
+                }
+            }
+            Command::Show(menu) => controls.show(ui, &self.viewer.borrow(), menu),
+            Command::Label => {}
+        }
+    }
+
+    fn connect(self: &Rc<Self>, screen: &Screen, preview: bool, controls: Rc<Controls>) {
+        let app = self.clone();
+        screen.on_resize(move || app.wake());
+        let app = self.clone();
+        let buttons = controls.clone();
+        let weak = screen.as_weak();
+        screen.on_tool(move |i, menu| {
+            let Some(ui) = weak.upgrade() else { return };
+            let items = if menu {
+                &buttons.options
+            } else {
+                &buttons.tools
+            };
+            let choice = items
+                .borrow()
+                .get(i as usize)
+                .filter(|t| t.enabled)
+                .map(|t| t.command.clone());
+            if let Some(cmd) = choice {
+                app.activate(&ui, &buttons, cmd);
+            }
+        });
+        let app = self.clone();
+        let buttons = controls.clone();
+        let weak = screen.as_weak();
+        screen.on_context_menu(move || {
+            if let Some(ui) = weak.upgrade() {
+                buttons.show(&ui, &app.viewer.borrow(), Menu::Context);
+            }
+        });
+        let app = self.clone();
+        screen.on_select(move |i, open| {
+            app.act(if open {
+                Action::Preview(i as usize)
+            } else {
+                Action::Select(i as usize)
+            })
+        });
+        let app = self.clone();
+        screen.on_toggle_fit(move || app.act(Action::ToggleFit));
+        let app = self.clone();
+        screen.on_pan(move |x, y| app.act(Action::Pan(x, y)));
+        let app = self.clone();
+        screen.on_wheel(move |delta, ctrl| {
+            if delta != 0. {
+                if !preview {
+                    app.act(Action::Scroll(delta));
+                } else if ctrl {
+                    app.zoom_delta.set(app.zoom_delta.get() - delta);
+                    app.wake();
+                } else {
+                    app.act(Action::Wheel(delta));
+                }
+            }
+        });
+        let app = self.clone();
+        let ui = screen.as_weak();
+        screen.on_key(move |text, ctrl, shift, alt| {
+            let Some(ui) = ui.upgrade() else {
+                return false;
+            };
+            let key = key_name(&text);
+            if let Some(menu) = Menu::shortcut(&key, ctrl, alt, preview) {
+                controls.show(&ui, &app.viewer.borrow(), menu);
+                return true;
+            }
+            if ui.get_menu_open() || ui.get_cursor_index() >= 0 || key == "tab" {
+                let menu = controls.menu.get().filter(|_| ui.get_menu_open());
+                let focus = usize::try_from(ui.get_cursor_index()).ok();
+                let items = if menu.is_some() {
+                    &controls.options
+                } else {
+                    &controls.tools
+                };
+                let nav = navigate_controls(&items.borrow(), menu, focus, &key, shift);
+                match nav {
+                    Navigation::Focus(i) => {
+                        ui.set_cursor_index(i.map_or(-1, |ix| ix as i32));
+                        return true;
+                    }
+                    Navigation::Activate(cmd) => {
+                        app.activate(&ui, &controls, cmd);
+                        return true;
+                    }
+                    Navigation::Dismiss => {
+                        ui.set_menu_open(false);
+                        ui.set_cursor_index(-1);
+                        return true;
+                    }
+                    Navigation::Pass => ui.set_cursor_index(-1),
+                }
+            }
+            if ctrl && key == "c" {
+                app.activate(&ui, &controls, Command::Copy);
+                return true;
+            }
+            let handled = app.viewer.borrow_mut().key(&key, ctrl, shift, alt, preview);
+            if handled {
+                app.dirty.set(true);
+                app.wake();
+            }
+            handled
+        });
+        let app = self.clone();
+        screen.window().on_winit_window_event(move |_, event| {
+            let action = match event {
+                WindowEvent::Resized(_) => {
+                    app.wake();
+                    return EventResult::Propagate;
+                }
+                WindowEvent::DroppedFile(path) => Action::Open(path.clone()),
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Back,
+                    ..
+                } if preview => Action::Previous,
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Forward,
+                    ..
+                } if preview => Action::Next,
+                _ => return EventResult::Propagate,
+            };
+            app.act(action);
+            EventResult::PreventDefault
+        });
+        let app = self.clone();
+        screen.window().on_close_requested(move || {
+            if preview {
+                app.act(Action::Close);
+            } else {
+                let _ = slint::quit_event_loop();
+            }
+            CloseRequestResponse::HideWindow
+        });
+    }
+}
+
+struct Window {
+    controls: Rc<Controls>,
+    screen: Screen,
+    preview: bool,
+    size: (f32, f32),
+    images: HashMap<u64, Image>,
+    tiles: Rc<VecModel<Tile>>,
+}
+
+impl Window {
+    fn new(app: &Rc<Controller>, preview: bool) -> Result<Self, slint::PlatformError> {
+        let screen = Screen::new()?;
+        screen.set_preview(preview);
+        let controls = Rc::new(Controls::default());
+        app.connect(&screen, preview, controls.clone());
+        let tiles = Rc::new(VecModel::default());
+        screen.set_tiles(tiles.clone().into());
+        Ok(Self {
+            controls,
+            screen,
+            preview,
+            size: (0., 0.),
+            images: HashMap::new(),
+            tiles,
+        })
+    }
+
+    fn set_tiles(&mut self, cards: Vec<Card>) {
+        let mut visible = HashMap::with_capacity(cards.len());
+        let tiles: Vec<_> = cards
+            .into_iter()
+            .map(|c| {
+                let mut tile = Tile {
+                    index: c.index as i32,
+                    left: c.x,
+                    top: c.y,
+                    w: c.w,
+                    h: c.h,
+                    selected: c.selected && !self.preview,
+                    label: c.name.into(),
+                    pixels: Image::default(),
+                };
+                if let Some(picture) = c.image {
+                    tile.pixels = self.images.remove(&picture.id).unwrap_or_else(|| {
+                        let rgba = &picture.pixels;
+                        Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+                            rgba.as_raw(),
+                            rgba.width(),
+                            rgba.height(),
+                        ))
+                    });
+                    visible.insert(picture.id, tile.pixels.clone());
+                }
+                tile
+            })
+            .collect();
+        self.images = visible;
+        if tiles.len() != self.tiles.row_count() {
+            self.tiles.set_vec(tiles);
+        } else {
+            for (i, tile) in tiles.into_iter().enumerate() {
+                if self.tiles.row_data(i).as_ref() != Some(&tile) {
+                    self.tiles.set_row_data(i, tile);
+                }
+            }
+        }
+    }
+
+    fn refresh(&mut self, viewer: &mut Viewer, dirty: bool) -> Result<(), slint::PlatformError> {
+        if self.preview && !viewer.has_preview() {
+            self.screen.set_cursor_index(-1);
+            self.screen.set_menu_open(false);
+            if self.screen.window().is_visible() {
+                self.screen.hide()?;
+            }
+            if !self.images.is_empty() {
+                self.images.clear();
+                self.tiles.clear();
+            }
+            return Ok(());
+        }
+        // 窗口首次显示前 Slint 可能只提供最小尺寸。先显示再读取实际画布。
+        if !self.screen.window().is_visible() {
+            self.screen.show()?;
+        }
+        let size = (self.screen.get_view_width(), self.screen.get_view_height());
+        if !dirty && self.size == size {
+            return Ok(());
+        }
+        let tools = viewer.toolbar(self.preview, size.0);
+        if *self.controls.tools.borrow() != tools || viewer.dark() != self.screen.get_dark() {
+            self.screen
+                .set_tools(entries(&tools, &self.controls.icons, viewer.dark()));
+            self.controls.tools.replace(tools);
+        }
+        self.screen.set_dark(viewer.dark());
+        self.screen.set_caption(viewer.title(self.preview).into());
+        if self.preview {
+            let full = viewer.fullscreen();
+            self.screen.set_immersive(full);
+            if full != self.screen.window().is_fullscreen() {
+                self.screen.window().set_fullscreen(full);
+            }
+        }
+        self.size = (self.screen.get_view_width(), self.screen.get_view_height());
+        let (w, h) = self.size;
+        if w > 0. && h > 0. {
+            let cards = if self.preview {
+                viewer.preview(w, h).into_iter().collect()
+            } else {
+                viewer.gallery(w, h)
+            };
+            self.set_tiles(cards);
+        }
+        self.screen.set_status(viewer.status(self.preview).into());
+        Ok(())
+    }
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let timer = Rc::new(slint::Timer::default());
+    let app = Rc::new(Controller {
+        timer: Rc::downgrade(&timer),
+        viewer: RefCell::new(Viewer::new()?),
+        dirty: Cell::new(true),
+        clipboard: RefCell::default(),
+        zoom_delta: Cell::default(),
+    });
+    let mut gallery = Window::new(&app, false)?;
+    let mut preview = Window::new(&app, true)?;
+    gallery.refresh(&mut app.viewer.borrow_mut(), true)?;
+
+    let state = app.clone();
+    timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(20),
+        move || {
+            let mut viewer = app.viewer.borrow_mut();
+            let zoom = app.zoom_delta.take();
+            if zoom != 0. {
+                viewer.dispatch(Action::Zoom(1.2_f32.powf((zoom / 60.).clamp(-1., 1.))));
+            }
+            let updates = viewer.tick();
+            let dirty = app.dirty.replace(false) || zoom != 0.;
+            if let Err(error) = gallery
+                .refresh(&mut viewer, dirty || updates.gallery)
+                .and_then(|_| preview.refresh(&mut viewer, dirty || updates.preview))
+            {
+                eprintln!("窗口更新失败，{error}");
+                let _ = slint::quit_event_loop();
+            }
+            if viewer.busy() || app.dirty.get() {
+                app.wake();
+            }
+        },
+    );
+    let result = slint::run_event_loop();
+    state.viewer.borrow().save();
+    Ok(result?)
+}

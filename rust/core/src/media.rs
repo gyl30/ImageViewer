@@ -1,0 +1,307 @@
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Seek},
+    path::Path,
+    time::{Duration, SystemTime},
+};
+
+use image::{
+    AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
+    RgbaImage,
+    codecs::{gif::GifDecoder, webp::WebPDecoder},
+    metadata::{LoopCount, Orientation},
+};
+
+mod jpeg;
+mod status;
+
+#[cfg(test)]
+mod tests;
+
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const TOO_LARGE: &str = "图片过大，无法安全解码";
+const CORRUPT: &str = "文件格式不受支持或文件已损坏";
+const CHANGED: &str = "文件已更改，请重新打开";
+
+pub struct Frame {
+    pub pixels: RgbaImage,
+    pub delay: Option<Duration>,
+    pub status: String,
+}
+
+enum Decoder {
+    Still(Box<dyn ImageDecoder>),
+    Jpeg(Box<jpeg::Decoder>),
+    Animation(Frames<'static>, LoopCount),
+}
+
+struct Source {
+    format: ImageFormat,
+    size: (u32, u32),
+    orientation: Orientation,
+    exif: Option<exif::Exif>,
+    decoder: Decoder,
+}
+
+fn read_error(e: impl std::fmt::Display) -> String {
+    format!("无法读取图片数据：{e}")
+}
+
+impl Source {
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(read_error)?;
+        let mut reader = ImageReader::new(BufReader::new(file))
+            .with_guessed_format()
+            .map_err(read_error)?;
+        let format = reader.format().ok_or(CORRUPT)?;
+        let mut limits = Limits::default();
+        limits.max_alloc = Some(MAX_BYTES);
+        let (size, exif, decoder) = match format {
+            ImageFormat::Jpeg => {
+                let decoder = jpeg::open(reader.into_inner())?;
+                let (w, h) = decoder.dimensions().ok_or(CORRUPT)?;
+                let exif = decoder
+                    .exif()
+                    .and_then(|data| exif::Reader::new().read_raw(data.clone()).ok());
+                ((w as u32, h as u32), exif, Decoder::Jpeg(Box::new(decoder)))
+            }
+            ImageFormat::Gif => {
+                let mut decoder = GifDecoder::new(reader.into_inner()).map_err(read_error)?;
+                decoder.set_limits(limits).map_err(read_error)?;
+                let loops = decoder.loop_count();
+                (
+                    decoder.dimensions(),
+                    None,
+                    Decoder::Animation(decoder.into_frames(), loops),
+                )
+            }
+            ImageFormat::WebP => {
+                let mut file = reader.into_inner();
+                // 避免根据 RIFF 中不可信的 EXIF 长度直接分配空间。
+                let header = file.fill_buf().map_err(read_error)?;
+                let has_exif = header.get(12..16) == Some(b"VP8X")
+                    && header.get(20).is_some_and(|b| b & 8 != 0);
+                let exif = if has_exif
+                    && file.get_ref().metadata().map_err(read_error)?.len() <= MAX_BYTES
+                {
+                    let data = exif::Reader::new().read_from_container(&mut file).ok();
+                    file.rewind().map_err(read_error)?;
+                    data
+                } else {
+                    None
+                };
+                let decoder = WebPDecoder::new(file).map_err(read_error)?;
+                let size = decoder.dimensions();
+                let decoder = if decoder.has_animation() {
+                    let loops = decoder.loop_count();
+                    Decoder::Animation(decoder.into_frames(), loops)
+                } else {
+                    Decoder::Still(Box::new(decoder))
+                };
+                (size, exif, decoder)
+            }
+            ImageFormat::Bmp | ImageFormat::Png => {
+                reader.limits(limits);
+                let mut decoder = reader.into_decoder().map_err(read_error)?;
+                let exif = decoder
+                    .exif_metadata()
+                    .ok()
+                    .flatten()
+                    .and_then(|data| exif::Reader::new().read_raw(data).ok());
+                (
+                    decoder.dimensions(),
+                    exif,
+                    Decoder::Still(Box::new(decoder)),
+                )
+            }
+            _ => return Err(CORRUPT.into()),
+        };
+        if size.0 == 0 || size.1 == 0 {
+            return Err(CORRUPT.into());
+        }
+        let orientation = exif
+            .as_ref()
+            .and_then(|data| data.get_field(exif::Tag::Orientation, exif::In::PRIMARY))
+            .and_then(|field| field.value.get_uint(0))
+            .and_then(|n| Orientation::from_exif(n.try_into().ok()?))
+            .unwrap_or(Orientation::NoTransforms);
+        let size = if orientation.to_exif() >= 5 {
+            (size.1, size.0)
+        } else {
+            size
+        };
+        Ok(Self {
+            format,
+            size,
+            orientation,
+            exif,
+            decoder,
+        })
+    }
+
+    fn plays(&self, path: &Path) -> Result<Option<u32>, String> {
+        // image 将缺少循环标记和无限循环都映射为 Infinite。
+        if self.format == ImageFormat::Gif {
+            let file = File::open(path).map_err(read_error)?;
+            let decoder = gif::Decoder::new(BufReader::new(file)).map_err(read_error)?;
+            return Ok(match decoder.repeat() {
+                gif::Repeat::Finite(n) => Some(u32::from(n) + 1),
+                gif::Repeat::Infinite => None,
+            });
+        }
+        Ok(match self.decoder {
+            Decoder::Animation(_, LoopCount::Finite(count)) => Some(count.get()),
+            Decoder::Animation(_, LoopCount::Infinite) => None,
+            _ => Some(1),
+        })
+    }
+
+    fn frames(self, target: (u32, u32)) -> Result<Frames<'static>, String> {
+        if target.0 == 0 || target.1 == 0 {
+            return Err("无效的显示尺寸".into());
+        }
+        let pixels = u64::from(self.size.0) * u64::from(self.size.1);
+        // 即使按比例读 JPEG，渐进式扫描也可能需要保留原图的系数。
+        if pixels > 1024 * 1024 * 1024 / 4 {
+            return Err(TOO_LARGE.into());
+        }
+        let frames = match self.decoder {
+            Decoder::Jpeg(mut decoder) => single(jpeg::decode(&mut decoder, self.size, target)?),
+            _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),
+            Decoder::Still(decoder) => {
+                if decoder.total_bytes() > MAX_BYTES {
+                    return Err(TOO_LARGE.into());
+                }
+                single(
+                    DynamicImage::from_decoder(decoder)
+                        .map_err(read_error)?
+                        .into_rgba8(),
+                )
+            }
+            Decoder::Animation(frames, _) => frames,
+        };
+        Ok(Frames::new(Box::new(frames.map(move |result| {
+            let frame = result?;
+            let delay = frame.delay();
+            let mut image = DynamicImage::ImageRgba8(frame.into_buffer());
+            image.apply_orientation(self.orientation);
+            // thumbnail 用 u32 累加像素，极端缩小时先降低采样范围。
+            if image.width() / target.0 > 1024 || image.height() / target.1 > 1024 {
+                image = image.thumbnail(image.width().div_ceil(16), image.height().div_ceil(16));
+            }
+            if image.width() > target.0 || image.height() > target.1 {
+                image = image.thumbnail(target.0, target.1);
+            }
+            Ok(image::Frame::from_parts(image.into_rgba8(), 0, 0, delay))
+        }))))
+    }
+}
+
+fn single(image: RgbaImage) -> Frames<'static> {
+    Frames::new(Box::new(std::iter::once(Ok(image::Frame::new(image)))))
+}
+
+pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    Source::open(path).ok().map(|source| source.size)
+}
+
+pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<RgbaImage> {
+    let source = Source::open(path).ok()?;
+    let mut frames = source.frames((width, height)).ok()?;
+    Some(frames.next()?.ok()?.into_buffer())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileVersion {
+    pub bytes: u64,
+    pub modified: SystemTime,
+}
+
+impl FileVersion {
+    pub fn read(path: &Path) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        Some(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+        })
+    }
+
+    fn check(self, path: &Path) -> Result<(), String> {
+        if Self::read(path) == Some(self) {
+            Ok(())
+        } else {
+            Err(CHANGED.into())
+        }
+    }
+}
+
+pub fn preview(
+    path: &Path,
+    max_side: u32,
+    mut emit: impl FnMut(Frame) -> bool,
+) -> Result<(), String> {
+    for _ in 0..2 {
+        let version = FileVersion::read(path).ok_or("文件不存在，可能已被移动或删除")?;
+        let mut displayed = false;
+        let result = play(path, version, max_side, |frame| {
+            displayed = true;
+            emit(frame)
+        });
+        if displayed || result.is_ok() || version.check(path).is_ok() {
+            return result;
+        }
+    }
+    Err(CHANGED.into())
+}
+
+fn play(
+    path: &Path,
+    original: FileVersion,
+    max_side: u32,
+    mut emit: impl FnMut(Frame) -> bool,
+) -> Result<(), String> {
+    let mut source = Source::open(path)?;
+    let capture = status::capture(path, &source);
+    let mut status = None;
+    let mut remaining = source.plays(path)?;
+    let format = source.format;
+    let size = source.size;
+    loop {
+        let mut frames = source.frames((max_side, max_side))?;
+        let first = frames.next().ok_or(CORRUPT)?.map_err(read_error)?;
+        let status = status.get_or_insert_with(|| {
+            status::text(
+                path,
+                original.bytes,
+                format,
+                &capture,
+                size,
+                first.buffer().dimensions(),
+            )
+        });
+        let mut rest = frames.peekable();
+        let animated = matches!(rest.peek(), Some(Ok(_)));
+        for result in std::iter::once(Ok(first)).chain(rest) {
+            let Ok(frame) = result else { return Ok(()) };
+            original.check(path)?;
+            let delay =
+                animated.then(|| Duration::from(frame.delay()).max(Duration::from_millis(10)));
+            if !emit(Frame {
+                pixels: frame.into_buffer(),
+                delay,
+                status: status.clone(),
+            }) {
+                return Ok(());
+            }
+        }
+        if !animated || remaining == Some(1) {
+            return Ok(());
+        }
+        remaining = remaining.map(|n| n - 1);
+        original.check(path)?;
+        source = Source::open(path)?;
+    }
+}

@@ -1,0 +1,345 @@
+mod controls;
+mod surface;
+
+use std::time::Duration;
+
+use gpui::{
+    App, AsyncApp, Bounds, Entity, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, Pixels,
+    Point, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
+};
+use imageviewer_core::{
+    icons,
+    viewer::{Action, Menu, Navigation, Viewer, navigate_controls},
+};
+
+use controls::{Palette, Popup};
+use surface::Textures;
+
+struct Session {
+    viewer: Viewer,
+    wake: async_channel::Sender<()>,
+    preview: Option<WindowHandle<PhotoWindow>>,
+}
+
+struct PhotoWindow {
+    session: Entity<Session>,
+    preview: bool,
+    focus: FocusHandle,
+    textures: Textures,
+    menu: Option<Popup>,
+    cursor: Option<usize>,
+    menu_scroll: gpui::ScrollHandle,
+    icons: icons::Cache<std::sync::Arc<gpui::RenderImage>>,
+    drag: Option<Point<Pixels>>,
+    fullscreen: bool,
+    title: String,
+    reveal: bool,
+}
+
+async fn open(
+    session: Entity<Session>,
+    preview: bool,
+    cx: &mut AsyncApp,
+) -> Option<WindowHandle<PhotoWindow>> {
+    let bounds = cx.update(|cx| Bounds::centered(None, size(px(1200.), px(800.)), cx));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(420.), px(280.))),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            cx.observe(&session, |_, session, cx| {
+                let _ = session.read(cx).wake.try_send(());
+                cx.notify();
+            })
+            .detach();
+            PhotoWindow {
+                session,
+                preview,
+                focus,
+                textures: Textures::default(),
+                menu: None,
+                cursor: None,
+                menu_scroll: gpui::ScrollHandle::new(),
+                icons: Default::default(),
+                drag: None,
+                fullscreen: false,
+                title: String::new(),
+                reveal: false,
+            }
+        })
+    })
+    .await
+    .inspect_err(|error| eprintln!("无法打开窗口，{error}"))
+    .ok()
+}
+
+fn launch(viewer: Viewer, cx: &mut App) {
+    let (wake, pending) = async_channel::bounded(1);
+    let session = cx.new(|_| Session {
+        wake,
+        viewer,
+        preview: None,
+    });
+    cx.spawn(async move |cx| {
+        let Some(main) = open(session.clone(), false, cx).await else {
+            cx.update(|cx| cx.quit());
+            return;
+        };
+        cx.update(|cx| {
+            cx.activate(true);
+            let session = session.clone();
+            cx.on_window_closed(move |cx, id| {
+                if id == main.window_id() {
+                    session.read(cx).viewer.save();
+                    cx.quit();
+                } else {
+                    session.update(cx, |app, cx| {
+                        if app.preview.is_some_and(|handle| handle.window_id() == id) {
+                            app.preview = None;
+                            app.viewer.dispatch(Action::Close);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        });
+
+        loop {
+            let (needs_preview, closing) = session.update(cx, |app, cx| {
+                let updates = app.viewer.tick();
+                if updates.gallery {
+                    cx.notify();
+                } else if updates.preview
+                    && let Some(handle) = app.preview
+                {
+                    let _ = handle.update(cx, |_, _, cx| cx.notify());
+                }
+                if app.viewer.has_preview() {
+                    (app.preview.is_none(), None)
+                } else {
+                    (false, app.preview.take())
+                }
+            });
+            if let Some(handle) = closing {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+            if needs_preview {
+                let preview = open(session.clone(), true, cx).await;
+                session.update(cx, |app, cx| {
+                    app.preview = preview;
+                    if preview.is_none() {
+                        app.viewer.dispatch(Action::Close);
+                        cx.notify();
+                    }
+                });
+            }
+            if session.read_with(cx, |app, _| app.viewer.busy()) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(24))
+                    .await;
+            } else if pending.recv().await.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+impl PhotoWindow {
+    fn copy_path(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.session.read(cx).viewer.current(self.preview) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                path.to_string_lossy().into_owned(),
+            ));
+        }
+        self.menu = None;
+        self.cursor = None;
+        cx.notify();
+    }
+
+    fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.cursor = None;
+        let activate =
+            !self.preview && matches!(action, Action::Open(_) | Action::Preview(_) | Action::File);
+        self.session.update(cx, |app, cx| {
+            app.viewer.dispatch(action);
+            if activate && let Some(handle) = app.preview {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            cx.notify();
+        });
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        let key = stroke.key.to_ascii_lowercase();
+        let modifiers = stroke.modifiers;
+        let ctrl = modifiers.control || modifiers.platform;
+        if let Some(menu) = Menu::shortcut(&key, ctrl, modifiers.alt, self.preview) {
+            self.cursor = None;
+            self.menu = Some(Popup {
+                menu,
+                position: gpui::point(px(104.), px(44.)),
+            });
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.menu.is_some() || self.cursor.is_some() || key == "tab" {
+            let viewer = &self.session.read(cx).viewer;
+            let width = window.viewport_size().width.into();
+            let menu = self.menu.map(|p| p.menu);
+            let items = match menu {
+                Some(m) => viewer.menu(m, self.preview, width),
+                None => viewer.toolbar(self.preview, width),
+            };
+            let pos = self
+                .menu
+                .map_or(gpui::point(px(100.), px(44.)), |p| p.position);
+            let nav = navigate_controls(&items, menu, self.cursor, &key, modifiers.shift);
+            self.cursor = None;
+            cx.notify();
+            let handled = nav != Navigation::Pass;
+            match nav {
+                Navigation::Focus(index) => {
+                    self.cursor = index;
+                    if let Some(i) = index
+                        && menu.is_some()
+                    {
+                        self.menu_scroll.scroll_to_item(i);
+                    }
+                }
+                Navigation::Activate(cmd) => self.activate(cmd, pos, cx),
+                Navigation::Dismiss => self.menu = None,
+                Navigation::Pass => {}
+            }
+            if handled {
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if ctrl && key == "c" && !modifiers.alt && !modifiers.shift {
+            self.copy_path(cx);
+            cx.stop_propagation();
+            return;
+        }
+        self.session.update(cx, |app, cx| {
+            if app
+                .viewer
+                .key(&key, ctrl, modifiers.shift, modifiers.alt, self.preview)
+            {
+                if !self.preview
+                    && matches!(key.as_str(), "enter" | "space")
+                    && let Some(handle) = app.preview
+                {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+        });
+    }
+}
+
+impl Render for PhotoWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewer = &self.session.read(cx).viewer;
+        if self.preview && !viewer.has_preview() {
+            return div().size_full();
+        }
+        let palette = Palette::new(viewer.dark());
+        let title = viewer.title(self.preview);
+        if title != self.title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+        let fullscreen = self.preview && viewer.fullscreen();
+        if fullscreen != self.fullscreen {
+            self.fullscreen = fullscreen;
+            self.reveal = false;
+            if fullscreen != window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        let bar = !fullscreen || self.reveal || self.menu.is_some() || self.cursor.is_some();
+        let status = viewer.status(self.preview);
+        let size = window.viewport_size();
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let chrome = if fullscreen { 0. } else { 78. };
+        let surface = self.surface(width, (height - chrome).max(1.), palette, window, cx);
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .relative()
+            .track_focus(&self.focus)
+            .bg(rgb(palette.panel))
+            .text_color(rgb(palette.text))
+            .text_size(px(14.))
+            .on_key_down(cx.listener(Self::on_key))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    this.dispatch(Action::Open(path.clone()), cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                let reveal = event.position.y < px(if this.reveal { 48. } else { 6. });
+                if this.fullscreen && reveal != this.reveal {
+                    this.reveal = reveal;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.cursor = None;
+                    this.menu = Some(Popup {
+                        menu: Menu::Context,
+                        position: event.position,
+                    });
+                    cx.notify();
+                }),
+            );
+        root.when(!fullscreen, |root| {
+            root.child(self.toolbar(width, palette, cx))
+        })
+        .child(surface)
+        .when(!fullscreen, |root| {
+            root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(30.))
+                    .px_3()
+                    .text_size(px(13.))
+                    .child(div().truncate().child(status)),
+            )
+        })
+        .when(fullscreen && bar, |root| {
+            root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .w_full()
+                    .occlude()
+                    .child(self.toolbar(width, palette, cx)),
+            )
+        })
+        .when_some(self.menu, |root, menu| {
+            root.child(self.popup(menu, size, palette, cx))
+        })
+    }
+}
+
+fn main() -> std::io::Result<()> {
+    let viewer = Viewer::new()?;
+    gpui_platform::application().run(move |cx| launch(viewer, cx));
+    Ok(())
+}

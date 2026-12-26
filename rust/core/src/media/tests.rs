@@ -1,0 +1,213 @@
+use super::*;
+use std::{fs, path::PathBuf};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tools/release/fixtures")
+        .join(name)
+}
+
+#[test]
+fn gallery_and_preview_support_five_formats() {
+    for suffix in ["jpg", "png", "gif", "bmp", "webp"] {
+        let name = format!("color.{suffix}");
+        let path = fixture(&name);
+        assert_eq!(dimensions(&path), Some((128, 96)), "{name}");
+        assert_eq!(
+            thumbnail(&path, 32, 32).unwrap().dimensions(),
+            (32, 24),
+            "{name}"
+        );
+        let mut frames = 0;
+        preview(&path, 1024, |frame| {
+            assert_eq!(frame.pixels.dimensions(), (128, 96));
+            assert_eq!(
+                frame.delay,
+                (suffix == "gif").then_some(Duration::from_millis(100))
+            );
+            assert!(frame.status.starts_with(&name));
+            assert!(frame.status.contains(" | 128x96 | "));
+            frames += 1;
+            frames < 3
+        })
+        .unwrap();
+        assert_eq!(frames, if suffix == "gif" { 3 } else { 1 });
+    }
+}
+
+#[test]
+fn broken_file_is_not_displayed() {
+    let path = fixture("corrupt.png");
+    assert_eq!(dimensions(&path), None);
+    assert!(thumbnail(&path, 32, 32).is_none());
+    assert!(preview(&path, 1024, |_| panic!()).is_err());
+}
+
+#[test]
+fn changed_animation_stops_before_sending_stale_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replace.gif");
+    fs::copy(fixture("color.gif"), &path).unwrap();
+    let mut count = 0;
+    let result = preview(&path, 2048, |_| {
+        count += 1;
+        fs::write(&path, b"replaced").unwrap();
+        count < 2
+    });
+    assert!(result.is_err());
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn png_metadata_and_literal_filename() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text%2.png");
+    let mut encoder = png::Encoder::new(File::create(&path).unwrap(), 1, 1);
+    encoder
+        .add_text_chunk("DateTime".into(), "2024:01:02 03:04:05".into())
+        .unwrap();
+    encoder.add_itxt_chunk("Make".into(), "Abc".into()).unwrap();
+    encoder
+        .add_ztxt_chunk("Model".into(), "X10".into())
+        .unwrap();
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(&[255])
+        .unwrap();
+    let mut status = String::new();
+    preview(&path, 2048, |frame| {
+        status = frame.status;
+        false
+    })
+    .unwrap();
+    assert_eq!(
+        status,
+        format!(
+            "text%2.png | PNG | 1x1 | {} B | 2024:01:02 03:04:05 | Abc X10",
+            path.metadata().unwrap().len()
+        )
+    );
+}
+
+#[test]
+fn exif_orientation_agrees_in_gallery_thumbnail_and_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("camera.jpg");
+    let jpeg = fs::read(fixture("color.jpg")).unwrap();
+    let mut data = b"\xff\xd8\xff\xe1\x00\x3aExif\0\0II\x2a\0\x08\0\0\0\x03\0".to_vec();
+    data.extend_from_slice(b"\x0f\x01\x02\0\x04\0\0\0Abc\0");
+    data.extend_from_slice(b"\x10\x01\x02\0\x04\0\0\0X10\0");
+    data.extend_from_slice(b"\x12\x01\x03\0\x01\0\0\0\x06\0\0\0");
+    data.extend_from_slice(&[0; 4]);
+    data.extend_from_slice(&jpeg[2..]);
+    fs::write(&path, data).unwrap();
+    assert_eq!(dimensions(&path), Some((96, 128)));
+    assert_eq!(thumbnail(&path, 24, 32).unwrap().dimensions(), (24, 32));
+    let mut frames = Vec::new();
+    preview(&path, 64, |frame| {
+        frames.push(frame);
+        false
+    })
+    .unwrap();
+    assert_eq!(frames[0].pixels.dimensions(), (48, 64));
+    assert!(frames[0].status.contains(" | Abc X10 | 原图 96x128"));
+}
+
+#[test]
+fn large_gif_is_rejected_before_allocating_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("huge.gif");
+    let mut gif = fs::read(fixture("color.gif")).unwrap();
+    gif[6..10].fill(0xff);
+    fs::write(&path, gif).unwrap();
+    assert_eq!(dimensions(&path), Some((65535, 65535)));
+    assert!(thumbnail(&path, 32, 32).is_none());
+    assert!(preview(&path, 1024, |_| panic!()).is_err());
+}
+
+#[test]
+fn gif_loop_count_distinguishes_absent_marker_from_one_repeat() {
+    use image::codecs::gif::{GifEncoder, Repeat};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("finite.gif");
+    for repeats in [0, 1] {
+        let mut encoder = GifEncoder::new(File::create(&path).unwrap());
+        encoder.set_repeat(Repeat::Finite(repeats)).unwrap();
+        for value in [0, 255] {
+            let image = RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255]));
+            encoder.encode_frame(image::Frame::new(image)).unwrap();
+        }
+        drop(encoder);
+        let mut values = Vec::new();
+        preview(&path, 64, |frame| {
+            values.push(frame.pixels.get_pixel(0, 0)[0]);
+            values.len() < 5
+        })
+        .unwrap();
+        assert_eq!(values, [0, 255].repeat(usize::from(repeats) + 1));
+    }
+}
+
+#[test]
+fn greyscale_jpeg_keeps_opaque_alpha_at_every_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("grey.jpg");
+    image::GrayImage::from_pixel(83, 61, image::Luma([120]))
+        .save(&path)
+        .unwrap();
+    for size in [10, 20, 30, 40, 50, 60, 70, 80, 90] {
+        let image = thumbnail(&path, size, size).unwrap();
+        assert_eq!(image.width(), size.min(83));
+        assert!(
+            image
+                .pixels()
+                .all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255)
+        );
+    }
+}
+
+#[test]
+fn animated_webp_respects_delays_and_loop_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("animation.webp");
+    let webp = fs::read(fixture("color.webp")).unwrap();
+    let vp8 = &webp[12..];
+    let mut data =
+        b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x7f\0\0\x5f\0\0ANIM\x06\0\0\0\0\0\0\0\x01\0"
+            .to_vec();
+    for delay in [30, 80] {
+        data.extend_from_slice(b"ANMF");
+        data.extend_from_slice(&(16 + vp8.len() as u32).to_le_bytes());
+        data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 127, 0, 0, 95, 0, 0, delay, 0, 0, 0]);
+        data.extend_from_slice(vp8);
+    }
+    let len = data.len() as u32 - 8;
+    data[4..8].copy_from_slice(&len.to_le_bytes());
+    fs::write(&path, data).unwrap();
+    let mut delays = Vec::new();
+    preview(&path, 1024, |frame| {
+        delays.push(frame.delay.unwrap().as_millis());
+        delays.len() < 3
+    })
+    .unwrap();
+    assert_eq!(delays, [30, 80]);
+}
+
+#[test]
+fn a_truncated_gif_keeps_its_first_complete_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.gif");
+    let mut data = fs::read(fixture("color.gif")).unwrap();
+    data.truncate(data.len() - 32);
+    fs::write(&path, data).unwrap();
+    let mut count = 0;
+    preview(&path, 128, |frame| {
+        assert_eq!(frame.delay, None);
+        count += 1;
+        count < 2
+    })
+    .unwrap();
+    assert_eq!(count, 1);
+}

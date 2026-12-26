@@ -1,0 +1,299 @@
+use crate::{media, worker::Results};
+use icu_collator::{
+    Collator, CollatorPreferences,
+    options::{CollatorOptions, Strength},
+    preferences::CollationNumericOrdering,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use walkdir::WalkDir;
+
+pub const FORMATS: &[&str] = &["jpg", "jpeg", "png", "bmp", "gif", "webp"];
+
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+}
+
+#[derive(Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sort {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+pub struct Photo {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+}
+
+struct Entry {
+    path: PathBuf,
+    bytes: u64,
+    modified: SystemTime,
+}
+
+pub enum Batch {
+    Prepared(usize),
+    Images(Vec<Photo>),
+    Failed,
+    Finished(Duration),
+}
+
+pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Batch) -> bool) {
+    let start = Instant::now();
+    if !root.is_dir() || std::fs::read_dir(root).is_err() {
+        send(Batch::Failed);
+        return;
+    }
+    let mut files = Vec::new();
+    let entries = WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !e.file_name().as_encoded_bytes().starts_with(b"."));
+    for entry in entries {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| FORMATS.iter().any(|f| ext.eq_ignore_ascii_case(f)))
+        {
+            continue;
+        }
+        let Ok(info) = path.metadata() else { continue };
+        if info.is_file() {
+            files.push(Entry {
+                path: entry.into_path(),
+                bytes: info.len(),
+                modified: info.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            });
+        }
+    }
+    let mut prefs = sys_locale::get_locale()
+        .and_then(|s| s.parse::<icu_locale_core::Locale>().ok())
+        .map(CollatorPreferences::from)
+        .unwrap_or_default();
+    prefs.numeric_ordering = Some(CollationNumericOrdering::True);
+    let mut options = CollatorOptions::default();
+    options.strength = Some(Strength::Secondary);
+    let collator = Collator::try_new(prefs, options).expect("内置 ICU 排序数据");
+    files.sort_unstable_by(|a, b| {
+        let order = match sort.key {
+            SortKey::Name => std::cmp::Ordering::Equal,
+            SortKey::Modified => a.modified.cmp(&b.modified),
+            SortKey::Size => a.bytes.cmp(&b.bytes),
+        }
+        .then_with(|| collator.compare(&name(&a.path), &name(&b.path)))
+        .then_with(|| a.path.cmp(&b.path));
+        if sort.descending {
+            order.reverse()
+        } else {
+            order
+        }
+    });
+    if !send(Batch::Prepared(files.len())) {
+        return;
+    }
+    let mut batch = Vec::new();
+    for file in files {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some((width, height)) = media::dimensions(&file.path) {
+            batch.push(Photo {
+                path: file.path,
+                width,
+                height,
+                bytes: file.bytes,
+            });
+            if batch.len() == 500 && !send(Batch::Images(std::mem::take(&mut batch))) {
+                return;
+            }
+        }
+    }
+    if !batch.is_empty() {
+        send(Batch::Images(batch));
+    }
+    send(Batch::Finished(start.elapsed()));
+}
+
+pub fn name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+}
+
+pub enum State {
+    Welcome,
+    Scanning {
+        stream: Results<Batch>,
+        expected: usize,
+        removed: HashSet<PathBuf>,
+    },
+    Ready(Duration),
+    Failed,
+}
+
+pub struct Catalog {
+    pub root: PathBuf,
+    pub photos: Vec<Photo>,
+    pub state: State,
+}
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            photos: vec![],
+            state: State::Welcome,
+        }
+    }
+}
+
+impl Catalog {
+    pub fn new(root: PathBuf, stream: Results<Batch>) -> Self {
+        Self {
+            root,
+            photos: vec![],
+            state: State::Scanning {
+                stream,
+                expected: 0,
+                removed: HashSet::new(),
+            },
+        }
+    }
+
+    pub fn update(&mut self) -> bool {
+        let mut changed = false;
+        while let State::Scanning {
+            stream,
+            expected,
+            removed,
+        } = &mut self.state
+        {
+            match stream.messages.try_recv() {
+                Ok(Batch::Prepared(count)) => *expected = count,
+                Ok(Batch::Images(images)) => self
+                    .photos
+                    .extend(images.into_iter().filter(|p| !removed.contains(&p.path))),
+                Ok(Batch::Finished(time)) => self.state = State::Ready(time),
+                Ok(Batch::Failed) | Err(TryRecvError::Disconnected) => self.state = State::Failed,
+                Err(TryRecvError::Empty) => break,
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn index(&self, path: &Path) -> Option<usize> {
+        self.photos.iter().position(|p| p.path == path)
+    }
+
+    pub fn remove(&mut self, path: &Path) -> Option<usize> {
+        if let State::Scanning { removed, .. } = &mut self.state {
+            removed.insert(path.into());
+        }
+        let index = self.index(path)?;
+        self.photos.remove(index);
+        Some(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    #[test]
+    fn sort_modes_skip_hidden_and_corrupt_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::copy(
+            "../../tools/release/fixtures/color.png",
+            root.join(".hidden.png"),
+        )
+        .unwrap();
+        fs::write(root.join("bad.png"), b"corrupt").unwrap();
+        fs::copy(
+            "../../tools/release/fixtures/color.png",
+            root.join("A10.png"),
+        )
+        .unwrap();
+        let large = root.join("nested/a2.BMP");
+        fs::copy("../../tools/release/fixtures/color.bmp", &large).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(30);
+        fs::File::options()
+            .write(true)
+            .open(large)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
+            for descending in [false, true] {
+                let mut names = vec![];
+                scan(
+                    root,
+                    Sort { key, descending },
+                    &AtomicBool::new(false),
+                    &mut |b| {
+                        if let Batch::Images(items) = b {
+                            names.extend(items.iter().map(|p| name(&p.path).into_owned()));
+                        }
+                        true
+                    },
+                );
+                let mut expected = match key {
+                    SortKey::Name => ["a2.BMP", "A10.png"],
+                    SortKey::Modified | SortKey::Size => ["A10.png", "a2.BMP"],
+                };
+                if descending {
+                    expected.reverse();
+                }
+                assert_eq!(names, expected, "{key:?} descending={descending}");
+            }
+        }
+    }
+
+    #[test]
+    fn queued_batch_cannot_restore_a_trashed_photo() {
+        let worker = crate::worker::Worker::new("test-scan").unwrap();
+        let stream = worker.start(
+            || {},
+            |_, send| {
+                let photos = ["removed", "visible"].map(|path| Photo {
+                    path: path.into(),
+                    width: 1,
+                    height: 1,
+                    bytes: 1,
+                });
+                send(Batch::Images(photos.into()));
+                send(Batch::Finished(Duration::ZERO));
+            },
+        );
+        let mut catalog = Catalog::new("gallery".into(), stream);
+        assert_eq!(catalog.remove(Path::new("removed")), None);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while matches!(catalog.state, State::Scanning { .. }) {
+            assert!(Instant::now() < deadline);
+            catalog.update();
+            std::thread::yield_now();
+        }
+        assert!(matches!(catalog.state, State::Ready(_)));
+        assert_eq!(catalog.photos.len(), 1);
+        assert_eq!(catalog.photos[0].path, Path::new("visible"));
+    }
+}

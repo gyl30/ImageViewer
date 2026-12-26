@@ -1,0 +1,224 @@
+use super::{Action, Card, Picture};
+use crate::{
+    catalog::{Catalog, name},
+    media::{self, Frame},
+    source::Source,
+    view::{Change, Mode, PreviewSettings, View},
+    worker::{Results, Worker},
+};
+use emath::{Pos2, Rect, Vec2, vec2};
+use image::{RgbaImage, imageops};
+use std::{
+    sync::mpsc::TryRecvError,
+    time::{Duration, Instant},
+};
+
+pub(super) struct Preview {
+    pub source: Source,
+    pub index: usize,
+    pub fullscreen: bool,
+    pub playing: bool,
+    pub last_page: Option<Instant>,
+    pub status: String,
+    frames: Option<Results<Result<Frame, String>>>,
+    next_frame: Instant,
+    slide_start: Option<Instant>,
+    view: View,
+    image: Option<Picture>,
+    original: Vec2,
+    area: Vec2,
+    scale: f32,
+}
+
+impl Preview {
+    pub fn new(source: Source, index: usize, catalog: &Catalog, worker: &Worker) -> Self {
+        let path = source.path(catalog, index).to_owned();
+        let frames = worker.start(
+            || {},
+            move |_, send| {
+                if let Err(e) = media::preview(&path, 8192, |f| send(Ok(f))) {
+                    send(Err(e));
+                }
+            },
+        );
+        Self {
+            source,
+            index,
+            fullscreen: false,
+            playing: false,
+            last_page: None,
+            status: "正在加载…".into(),
+            frames: Some(frames),
+            next_frame: Instant::now(),
+            slide_start: None,
+            view: View::default(),
+            image: None,
+            original: Vec2::ZERO,
+            area: Vec2::ZERO,
+            scale: 1.,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.frames.is_some() || self.playing
+    }
+
+    pub fn title(&self, catalog: &Catalog) -> String {
+        let file = name(self.source.path(catalog, self.index));
+        if self.image.is_none() {
+            return if self.frames.is_some() {
+                format!("正在打开 {file}…")
+            } else {
+                "加载图片失败".into()
+            };
+        }
+        format!(
+            "Viewer - {file} ({}x{}) [{}/{}]",
+            self.original.x,
+            self.original.y,
+            self.index + 1,
+            self.source.count(catalog)
+        )
+    }
+
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if now < self.next_frame {
+            return false;
+        }
+        let Some(frames) = &self.frames else {
+            return false;
+        };
+        match frames.messages.try_recv() {
+            Ok(Ok(frame)) => {
+                self.original = vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
+                self.image = Some(Picture::new(oriented(frame.pixels, &self.view)));
+                self.status = frame.status;
+                if let Some(delay) = frame.delay {
+                    self.next_frame = now + delay;
+                } else {
+                    self.frames = None;
+                }
+            }
+            Ok(Err(e)) => {
+                self.status = e;
+                self.frames = None;
+            }
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => {
+                self.frames = None;
+            }
+        }
+        self.slide_start.get_or_insert(now);
+        true
+    }
+
+    pub fn due(&self, settings: &PreviewSettings) -> bool {
+        self.playing
+            && self.slide_start.is_some_and(|start| {
+                start.elapsed() >= Duration::from_secs(settings.seconds.clamp(1, 60).into())
+            })
+    }
+
+    pub fn card(&mut self, area: Vec2, mode: Mode) -> Option<Card> {
+        self.area = area;
+        let image = self.image.as_ref()?;
+        self.scale = self.view.scale(mode, self.original, area);
+        let size = self.view.size(self.original) * self.scale;
+        let rect = self
+            .view
+            .bounds(Rect::from_min_size(Pos2::ZERO, area), size);
+        Some(Card::new(
+            self.index,
+            rect,
+            false,
+            String::new(),
+            Some(image.clone()),
+        ))
+    }
+
+    pub fn input(&mut self, action: Action, settings: &mut PreviewSettings) -> Option<Action> {
+        use Action::*;
+        let change = match action {
+            Fullscreen => {
+                self.fullscreen = !self.fullscreen;
+                return None;
+            }
+            Slideshow => {
+                self.playing = !self.playing;
+                self.slide_start = self.slide_start.map(|_| Instant::now());
+                return None;
+            }
+            Pan(x, y) => {
+                self.view.offset += vec2(x, y);
+                return None;
+            }
+            Wheel(dy) => {
+                let size = self.view.size(self.original) * self.scale;
+                if size.y > self.area.y {
+                    self.view.offset.y -= dy;
+                } else if size.x > self.area.x {
+                    self.view.offset.x -= dy;
+                } else if dy != 0.
+                    && self
+                        .last_page
+                        .is_none_or(|time| time.elapsed() >= Duration::from_millis(150))
+                {
+                    self.last_page = Some(Instant::now());
+                    return Some(if dy > 0. { Next } else { Previous });
+                }
+                return None;
+            }
+            Zoom(factor) if factor.is_finite() && factor > 0. => Change::Zoom(factor),
+            Original => Change::Mode(Mode::Actual),
+            Fit => Change::Mode(Mode::Fit),
+            FitWidth => Change::Mode(Mode::Width),
+            ToggleFit => Change::ToggleSize,
+            RotateLeft => Change::Left,
+            RotateRight => Change::Right,
+            FlipH => Change::Horizontal,
+            FlipV => Change::Vertical,
+            _ => return None,
+        };
+        if matches!(
+            change,
+            Change::Left | Change::Right | Change::Horizontal | Change::Vertical
+        ) && let Some(old) = self.image.take()
+        {
+            let mut operation = View::default();
+            operation.change(change, &mut settings.mode, 1., Vec2::ZERO);
+            self.image = Some(Picture::new(oriented(
+                std::sync::Arc::unwrap_or_clone(old.pixels),
+                &operation,
+            )));
+        }
+        self.view
+            .change(change, &mut settings.mode, self.scale, Vec2::ZERO);
+        if self.image.is_some() {
+            self.scale = self.view.scale(settings.mode, self.original, self.area);
+        }
+        None
+    }
+}
+
+// 用左上和右上两点确定八种朝向，动图的后续帧沿用相同变换。
+fn oriented(mut pixels: RgbaImage, view: &View) -> RgbaImage {
+    let [a, b, ..] = view.uv();
+    if a.x == b.x {
+        pixels = if a.x == 0. {
+            imageops::rotate90(&pixels)
+        } else {
+            imageops::rotate270(&pixels)
+        };
+        if a.x == a.y {
+            imageops::flip_horizontal_in_place(&mut pixels);
+        }
+    } else {
+        if a.x == 1. {
+            imageops::flip_horizontal_in_place(&mut pixels);
+        }
+        if a.y == 1. {
+            imageops::flip_vertical_in_place(&mut pixels);
+        }
+    }
+    pixels
+}

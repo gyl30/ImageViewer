@@ -1,0 +1,144 @@
+use crate::catalog::Photo;
+use emath::{Rect, pos2, vec2};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Home,
+    End,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+}
+
+const GAP: f32 = 10.0;
+const MIN_WIDTH: f32 = 200.0;
+pub const MAX_ASPECT: f32 = 100.0;
+
+#[derive(Default)]
+pub struct Layout {
+    pub cards: Vec<Rect>,
+    columns: Vec<Vec<usize>>,
+    pub(crate) width: f32,
+    pub height: f32,
+}
+
+impl Layout {
+    pub fn update(&mut self, photos: &[Photo], width: f32) {
+        let available = (width - 2.0 * GAP).max(1.0);
+        let count = ((available / (MIN_WIDTH + GAP)) as usize).max(1);
+        let width = ((available + GAP) / count as f32).floor() - GAP;
+        if self.width != width || self.columns.len() != count {
+            self.cards.clear();
+            self.columns = vec![Vec::new(); count];
+            self.width = width;
+            self.height = 0.0;
+        }
+        self.cards.reserve(photos.len() - self.cards.len());
+        for photo in &photos[self.cards.len()..] {
+            let (column, top) = self
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(column, items)| {
+                    let bottom = items.last().map_or(0.0, |&i| self.cards[i].bottom());
+                    (column, bottom + GAP)
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            let ratio = (photo.height as f32 / photo.width as f32).min(MAX_ASPECT);
+            let origin = pos2(GAP + column as f32 * (width + GAP), top);
+            let rect = Rect::from_min_size(origin, vec2(width, (width * ratio).floor().max(1.0)));
+            self.height = self.height.max(rect.bottom() + GAP + 50.0);
+            self.columns[column].push(self.cards.len());
+            self.cards.push(rect);
+        }
+    }
+
+    pub fn visible(&self, viewport: Rect) -> impl Iterator<Item = usize> + '_ {
+        self.columns.iter().flat_map(move |column| {
+            let start = column.partition_point(|&i| self.cards[i].bottom() <= viewport.top());
+            column[start..]
+                .iter()
+                .copied()
+                .take_while(move |&i| self.cards[i].top() < viewport.bottom())
+        })
+    }
+
+    pub fn neighbor(&self, current: Option<usize>, key: Key, viewport: Rect) -> Option<usize> {
+        match key {
+            Key::Home => return (!self.cards.is_empty()).then_some(0),
+            Key::End => return self.cards.len().checked_sub(1),
+            _ => {}
+        }
+        let Some(i) = current else {
+            return self
+                .visible(viewport)
+                .min_by_key(|&i| (self.cards[i].top() < viewport.top(), i));
+        };
+        let card = self.cards[i];
+        let col = ((card.left() - GAP) / (self.width + GAP)).round() as usize;
+        match key {
+            Key::ArrowUp | Key::ArrowDown => {
+                let column = &self.columns[col];
+                let slot = column.binary_search(&i).ok()?;
+                let adjacent = if key == Key::ArrowUp {
+                    slot.checked_sub(1)?
+                } else {
+                    slot + 1
+                };
+                column.get(adjacent).copied()
+            }
+            Key::ArrowLeft | Key::ArrowRight => {
+                let adjacent = if key == Key::ArrowLeft {
+                    col.checked_sub(1)?
+                } else {
+                    col + 1
+                };
+                let column = self.columns.get(adjacent)?;
+                let y = card.center().y;
+                let slot = column.partition_point(|&i| self.cards[i].center().y < y);
+                let distance = |i: usize| (self.cards[i].center().y - y).abs();
+                column[slot.saturating_sub(1)..(slot + 1).min(column.len())]
+                    .iter()
+                    .copied()
+                    .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn reveal(&self, i: usize, viewport: Rect) -> f32 {
+        let min = self.cards[i].bottom() + GAP - viewport.height();
+        let max = self.cards[i].top() - GAP;
+        viewport.top().max(min).min(max)
+    }
+
+    pub fn anchor(&self, viewport: Rect, selected: Option<usize>) -> Option<Anchor> {
+        let y = viewport.center().y;
+        let i = self.visible(viewport).min_by_key(|&i| {
+            let delta = (self.cards[i].center() - viewport.center()).abs();
+            (Some(i) != selected, delta.y as i32, delta.x as i32, i)
+        })?;
+        let card = self.cards[i];
+        let point = y.clamp(card.top(), card.bottom());
+        Some(Anchor {
+            index: i,
+            image_fraction: (point - card.top()) / card.height(),
+            screen_fraction: (point - viewport.top()) / viewport.height(),
+        })
+    }
+}
+
+pub struct Anchor {
+    pub index: usize,
+    image_fraction: f32,
+    screen_fraction: f32,
+}
+
+impl Anchor {
+    pub fn offset(&self, layout: &Layout, height: f32) -> f32 {
+        let card = layout.cards[self.index];
+        card.top() + self.image_fraction * card.height() - self.screen_fraction * height
+    }
+}

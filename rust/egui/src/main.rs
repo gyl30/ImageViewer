@@ -1,0 +1,354 @@
+mod dialog;
+mod gallery;
+mod geometry;
+mod preview;
+mod session;
+mod ui;
+
+use catalog::{Catalog, Sort};
+use dialog::Dialog;
+use eframe::egui::{self, Context, ViewportCommand, ViewportId};
+use gallery::Gallery;
+use geometry::WindowGeometry;
+use imageviewer_core::{catalog, file_size, media, platform, worker};
+use platform::Settings;
+use session::{Session, Source};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use worker::Worker;
+
+fn repaint(ctx: &eframe::egui::Context) -> impl Fn() + Send + Sync + use<> {
+    let ctx = ctx.clone();
+    move || ctx.request_repaint_of(eframe::egui::ViewportId::ROOT)
+}
+
+enum Action {
+    Folder,
+    File,
+    Open(PathBuf),
+    Preview(usize),
+    Navigate(usize),
+    ClosePreview,
+    Theme,
+    Help,
+    Dismiss,
+    Sort(Sort),
+    ClearCache,
+    Notice(&'static str),
+    Reveal(PathBuf),
+    Trash(PathBuf),
+    ConfirmTrash(PathBuf),
+    TrashResult(PathBuf, std::io::Result<()>),
+}
+
+struct App {
+    settings: Settings,
+    catalog: Catalog,
+    gallery: Gallery,
+    viewer: Option<Session>,
+    dialog: Option<(ViewportId, Dialog)>,
+    notice: Option<(Instant, &'static str)>,
+    scanner: Worker,
+    decoder: Worker,
+}
+
+fn preview_id() -> ViewportId {
+    ViewportId::from_hash_of("preview")
+}
+
+impl App {
+    fn scan(&mut self, ctx: &Context, root: PathBuf) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.source.detach(&self.catalog);
+        }
+        self.gallery.reset();
+        let sort = self.settings.sort;
+        let dir = root.clone();
+        let stream = self.scanner.start(repaint(ctx), move |stop, send| {
+            catalog::scan(&dir, sort, stop, send)
+        });
+        self.catalog = Catalog::new(root, stream);
+        self.notice = None;
+    }
+
+    fn open(&mut self, ctx: &Context, path: PathBuf) {
+        if path.is_dir() {
+            self.settings.remember(&path, true);
+            self.scan(ctx, path);
+        } else if path.is_file() {
+            self.settings.remember(&path, false);
+            if let Some(i) = self.catalog.index(&path) {
+                self.show(ctx, Source::Gallery, i);
+            } else {
+                self.show(ctx, Source::Snapshot(vec![path]), 0);
+            }
+        } else {
+            self.notice = Some((Instant::now(), "路径不存在，请检查后重试"));
+        }
+    }
+
+    fn show(&mut self, ctx: &Context, source: Source, index: usize) {
+        if matches!(source, Source::Gallery) {
+            self.gallery.focus(index);
+        }
+        if let Some(v) = &mut self.viewer {
+            v.source = source;
+            v.navigate(&self.decoder, ctx, &self.catalog, index);
+            ctx.send_viewport_cmd_to(preview_id(), ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(preview_id(), ViewportCommand::Focus);
+        } else {
+            let window = self
+                .settings
+                .preview_window
+                .builder([1200., 800.])
+                .with_min_inner_size([440., 260.])
+                .with_active(true);
+            self.viewer = Some(Session::new(
+                &self.decoder,
+                ctx,
+                &self.catalog,
+                source,
+                index,
+                window,
+            ));
+        }
+    }
+
+    fn remove(&mut self, ctx: &Context, path: &Path) {
+        self.settings.images.retain(|p| p != path);
+        let removed = self.catalog.remove(path);
+        if let Some(index) = removed {
+            self.gallery.removed(index, self.catalog.photos.len());
+        }
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        let removed = match &mut viewer.source {
+            Source::Gallery => removed,
+            Source::Snapshot(list) => list.iter().position(|p| p == path).inspect(|&i| {
+                list.remove(i);
+            }),
+        };
+        let Some(i) = removed else { return };
+        let count = viewer.source.count(&self.catalog);
+        if count == 0 {
+            self.viewer = None;
+        } else if i < viewer.index {
+            viewer.index -= 1;
+        } else if i == viewer.index {
+            viewer.navigate(&self.decoder, ctx, &self.catalog, i.min(count - 1));
+        }
+    }
+
+    fn dispatch(&mut self, ctx: &Context, owner: ViewportId, action: Action) {
+        match action {
+            Action::Folder | Action::File => {
+                self.dialog = Some((
+                    owner,
+                    Dialog::picker(&self.settings.last_dir, matches!(action, Action::Folder)),
+                ));
+            }
+            Action::Open(path) => {
+                self.dialog = None;
+                self.open(ctx, path);
+            }
+            Action::Sort(sort) => {
+                self.settings.sort = sort;
+                if !self.catalog.root.as_os_str().is_empty() {
+                    self.scan(ctx, self.catalog.root.clone());
+                }
+            }
+            Action::ClearCache => {
+                self.gallery.clear_cache();
+                self.notice = Some((Instant::now(), "已清理缩略图缓存"));
+            }
+            Action::Notice(message) => {
+                self.dialog = None;
+                self.notice = Some((Instant::now(), message));
+            }
+            Action::Preview(index) => self.show(ctx, Source::Gallery, index),
+            Action::Navigate(index) => {
+                if let Some(v) = &mut self.viewer {
+                    v.navigate(&self.decoder, ctx, &self.catalog, index);
+                    match &v.source {
+                        Source::Gallery => self.gallery.focus(index),
+                        Source::Snapshot(paths) => {
+                            if let Some(i) = self.catalog.index(&paths[index]) {
+                                self.gallery.focus(i);
+                            }
+                        }
+                    }
+                }
+            }
+            Action::ClosePreview => {
+                self.viewer = None;
+                if let Some((id, dialog)) = &mut self.dialog
+                    && *id == owner
+                {
+                    if matches!(dialog, Dialog::Moving(_)) {
+                        *id = ViewportId::ROOT;
+                    } else {
+                        self.dialog = None;
+                    }
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            Action::Theme => {
+                let dark = !ctx.global_style().visuals.dark_mode;
+                self.settings.dark = Some(dark);
+                ui::set_theme(ctx, dark);
+            }
+            Action::Help => self.dialog = Some((owner, Dialog::Help)),
+            Action::Reveal(path) => platform::reveal(path),
+            Action::Trash(path) => self.dialog = Some((owner, Dialog::Confirm(path))),
+            Action::Dismiss => self.dialog = None,
+            Action::ConfirmTrash(path) => {
+                self.dialog = Some((owner, Dialog::move_to_trash(ctx, path)))
+            }
+            Action::TrashResult(path, result) => {
+                self.dialog = None;
+                match result {
+                    Ok(()) => self.remove(ctx, &path),
+                    Err(e) => {
+                        self.dialog = Some((
+                            owner,
+                            Dialog::Error(format!(
+                                "无法将 “{}” 移到回收站。\n{e}",
+                                catalog::name(&path)
+                            )),
+                        ))
+                    }
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn gallery_ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let ctx = ui.ctx().clone();
+        self.settings.gallery_window.record(&ctx);
+        let blocked = self.dialog.is_some();
+        let mut action = ui::toolbar(ui, &mut self.settings, blocked);
+        if let Some((start, _)) = self.notice {
+            let remaining = Duration::from_secs(3).saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                self.notice = None;
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+        ui::status(
+            ui,
+            &self.catalog,
+            self.gallery.selected(),
+            self.notice.map(|(_, text)| text),
+        );
+        let menu = |ui: &mut egui::Ui, index| ui::menu(ui, &self.catalog, &self.settings, index);
+        let panel = egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
+            .show(ui, |ui| {
+                if self.catalog.photos.is_empty() {
+                    ui::empty(ui, &self.catalog.state)
+                } else {
+                    self.gallery.ui(ui, &self.catalog.photos, blocked, menu)
+                }
+            });
+        action = action.or(panel.inner);
+        if self.catalog.photos.is_empty() && !blocked {
+            panel
+                .response
+                .interact(egui::Sense::click())
+                .context_menu(|ui| {
+                    action = menu(ui, None);
+                });
+        }
+        match &mut self.dialog {
+            Some((ViewportId::ROOT, dialog)) => dialog.show(&ctx, false),
+            Some(_) => None,
+            None => action,
+        }
+    }
+
+    fn preview_ui(&mut self, ctx: &Context) -> Option<Action> {
+        let viewer = self.viewer.as_mut()?;
+        viewer.update(ctx);
+        let path = viewer.source.path(&self.catalog, viewer.index);
+        let count = viewer.source.count(&self.catalog);
+        ctx.show_viewport_immediate(preview_id(), viewer.window.clone(), |ui, _| {
+            self.settings.preview_window.record(ui.ctx());
+            if ui.input(|i| i.viewport().close_requested()) {
+                return Some(Action::ClosePreview);
+            }
+            let action = ui::window::frame(ui, |ui| {
+                viewer.view.ui(
+                    ui,
+                    path,
+                    viewer.index,
+                    count,
+                    &mut self.settings.preview,
+                    self.dialog.is_some(),
+                )
+            });
+            match &mut self.dialog {
+                Some((owner, dialog)) if *owner == preview_id() => dialog.show(ui.ctx(), true),
+                Some(_) => None,
+                None => action,
+            }
+        })
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.catalog.update();
+        if let Some(action) = ui::window::frame(ui, |ui| self.gallery_ui(ui)) {
+            self.dispatch(ui.ctx(), ViewportId::ROOT, action);
+        }
+        if let Some(action) = self.preview_ui(ui.ctx()) {
+            self.dispatch(ui.ctx(), preview_id(), action);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Err(error) = self.settings.save() {
+            eprintln!("无法保存设置，{error}");
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    let path = imageviewer_core::startup_path();
+    let settings = Settings::load();
+    let options = eframe::NativeOptions {
+        viewport: settings
+            .gallery_window
+            .builder([1200., 800.])
+            .with_min_inner_size([420., 320.])
+            .with_app_id("io.github.gyl30.ImageViewerRust")
+            .with_icon(ui::app_icon()),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ImageViewer",
+        options,
+        Box::new(move |cc| {
+            ui::init(&cc.egui_ctx, settings.dark);
+            let mut app = App {
+                settings,
+                catalog: Catalog::default(),
+                gallery: Gallery::new(platform::cache_dir())?,
+                viewer: None,
+                dialog: None,
+                notice: None,
+                scanner: Worker::new("scanner")?,
+                decoder: Worker::new("preview")?,
+            };
+            if let Some(path) = path {
+                app.open(&cc.egui_ctx, path);
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

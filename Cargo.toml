@@ -1,0 +1,19 @@
+[workspace]
+members = ["rust/core", "rust/egui", "rust/gpui", "rust/iced", "rust/slint", "rust/gtk4"]
+default-members = ["rust/egui", "rust/core"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0-rc.1"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+imageviewer-core = { path = "rust/core" }
+image = { version = "0.25.10", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = 0

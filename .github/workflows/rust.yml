@@ -1,0 +1,44 @@
+name: Rust 构建与测试
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PACKAGES: ${{ matrix.os == 'ubuntu-24.04' && '--workspace' || '--workspace --exclude imageviewer-gtk4' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: 准备 Linux 构建依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libgl1-mesa-dev libgtk-4-dev libfontconfig1-dev mesa-vulkan-drivers \
+            fonts-noto-cjk zenity xvfb xauth x11-utils xdotool i3-wm imagemagick python3
+      - name: 检查格式
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - run: cargo build --locked ${{ env.PACKAGES }}
+      - run: cargo clippy --locked ${{ env.PACKAGES }} --all-targets -- -D warnings
+      - run: cargo test --locked ${{ env.PACKAGES }}
+      - name: 在虚拟桌面测试五个界面
+        if: runner.os == 'Linux'
+        run: tools/rust-smoke.sh --all
+      - name: 重放窗口和图片导航序列
+        if: runner.os == 'Linux'
+        run: SEED=371 STEPS=24 tools/ui-fuzz.sh
