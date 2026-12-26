@@ -26,6 +26,12 @@ url = "2"
 walkdir = "2"
 zune-jpeg = "0.5.19"
 
+[features]
+x11 = ["dep:x11rb"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", optional = true }
+
 [lints]
 workspace = true
 

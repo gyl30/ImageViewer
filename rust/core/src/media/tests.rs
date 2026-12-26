@@ -131,6 +131,22 @@ fn exif_orientation_agrees_in_gallery_thumbnail_and_preview() {
 }
 
 #[test]
+fn progressive_jpeg_keeps_the_coefficient_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("progressive.jpg");
+    let mut data = fs::read(fixture("color.jpg")).unwrap();
+    let frame = data.windows(2).position(|s| s == [0xff, 0xc0]).unwrap();
+    data[frame + 1] = 0xc2;
+    data[frame + 5..frame + 9].copy_from_slice(&[0x40, 0, 0x48, 0]);
+    let scan = data.windows(2).position(|s| s == [0xff, 0xda]).unwrap();
+    let end = scan + 2 + usize::from(u16::from_be_bytes([data[scan + 2], data[scan + 3]]));
+    data[end - 2] = 0;
+    fs::write(&path, &data[..end]).unwrap();
+    assert_eq!(dimensions(&path), Some((18432, 16384)));
+    assert_eq!(preview(&path, 8192, |_| panic!()).unwrap_err(), TOO_LARGE);
+}
+
+#[test]
 fn large_gif_is_rejected_before_allocating_pixels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("huge.gif");

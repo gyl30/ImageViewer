@@ -6,8 +6,11 @@ publish.workspace = true
 
 [dependencies]
 async-channel = "2.5"
-imageviewer-core.workspace = true
+imageviewer-core = { workspace = true, features = ["x11"] }
 gtk4 = { version = "0.10", features = ["v4_6"] }
 
 [lints]
 workspace = true
+
+[target."cfg(target_os = \"linux\")".dependencies]
+gdk4-x11 = "0.10"

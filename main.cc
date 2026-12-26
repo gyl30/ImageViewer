@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QImageReader>
+#include <QFileInfo>
 #include <QCommandLineParser>
 #include <QIcon>
 #include <QLibraryInfo>
@@ -28,10 +29,14 @@ int main(int argc, char *argv[])
     parser.setApplicationDescription("轻量瀑布流图片浏览器");
     parser.addHelpOption();
     parser.addVersionOption();
+    parser.addPositionalArgument("路径", "打开图片或文件夹", "[路径]");
     parser.process(app);
+    const auto paths = parser.positionalArguments();
+    if (paths.size() > 1) { parser.showHelp(2); }
 
     main_window w;
     w.show();
+    if (!paths.isEmpty()) { w.open_path(QFileInfo(paths.first()).absoluteFilePath()); }
 
     return QApplication::exec();
 }

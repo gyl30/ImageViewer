@@ -12,7 +12,7 @@
 | Rust | Slint | `cargo build --release --locked -p imageviewer-slint` | `target/release/imageviewer-slint` |
 | Rust | GTK4 | `cargo build --release --locked -p imageviewer-gtk4` | `target/release/imageviewer-gtk4` |
 
-下文的 Linux 安装包和 macOS 打包说明适用于 C++ 版。Rust 版可[直接从源码运行](#rust-版)。
+下方 Linux 安装说明适用于 C++ 版。Rust 版可[直接从源码运行](#rust-版)，也可[构建候选包](#rust-候选包)。
 
 当前版本为内部候选 `0.1.0-rc.1`，尚无正式 Release。**项目许可证未确定，本地验收包不构成再分发授权。**
 
@@ -36,7 +36,7 @@ sudo dnf install ./imageviewer-0.1.0-0.1.rc1.fc43.x86_64.rpm
 预览支持方向键、`Space`/`Backspace` 和鼠标侧键翻图，`Esc` 返回图库；全屏时先退出全屏。
 双击在原始大小和适应窗口之间切换；图片完整显示时滚轮翻图，放大后滚轮滚动画面，`Ctrl`+滚轮缩放。
 全屏时隐藏工具栏，指针移到屏幕顶端会重新显示；右键可打开常用操作菜单。
-C++ 版命令行提供 `--help`、`--version`；尚未提供文件位置参数，因此桌面入口不声明“打开方式”文件关联。
+Qt 和五个 Rust 程序都支持 `--help`、`--version`，也可以传入一个图片或文件夹路径。Linux 桌面入口支持用“打开方式”打开图片。
 
 ```sh
 sudo apt purge imageviewer       # Debian / Ubuntu
@@ -78,9 +78,10 @@ cargo build --workspace --locked
 
 每个界面在 `rust/<框架名>/` 中独立声明依赖。单独构建时无需安装其他 UI 框架或 Qt。
 五个界面共用 `rust/core/` 中的扫描、排序、解码、瀑布流布局、缩略图缓存和预览变换。
-GPUI、iced、Slint 和 GTK4 还共用浏览状态、快捷键、工具栏和菜单定义。它们使用系统窗口装饰，
-目前只有 egui 版会记住窗口位置和大小。四个新界面在 CPU 上处理旋转与镜像，
-egui 版通过纹理坐标完成这两项变换。
+GPUI、iced、Slint 和 GTK4 还共用浏览状态、快捷键、工具栏和菜单定义。
+这四个界面使用系统窗口装饰，在 CPU 上处理旋转与镜像，egui 版通过纹理坐标完成这两项变换。
+五个界面分别记住图库和预览窗口的大小与最大化状态，并在系统支持时恢复位置。
+GTK4 仅在 Linux X11 下恢复位置，Wayland 下由合成器决定窗口位置。
 
 按 `Ctrl+O` 打开文件夹，`Ctrl+Shift+O` 打开单图。用方向键选图后按 `Enter` 打开独立预览。
 按 `Ctrl+Alt+O` 展开最近列表，`Alt+1…9` 直接打开对应项目。按 `F1` 查看快捷键。
@@ -88,10 +89,10 @@ egui 版通过纹理坐标完成这两项变换。
 
 五个 Rust 版本的图库工具栏保留打开文件夹、最近、排序和更多。
 预览窗口变窄时，右转和播放会移入更多菜单，播放期间暂停按钮保持可见。
-显示方式按钮提供适应窗口、原始大小和适应宽度，更多菜单可选择播放间隔和循环播放。
+显示方式按钮提供适应窗口、原始大小和适应宽度，更多菜单可按秒选择 1 至 60 秒的播放间隔并设置循环播放。
 使用 `Tab` 和 `Shift+Tab` 移动焦点，用空格或回车激活按钮。
 Rust 版通过 `image` 和 `zune-jpeg` 解码，支持 GIF、WebP 动画、EXIF 方向与拍摄信息。
-Linux 上删除前需要确认，随后调用 `gio trash`，失败时保留原图。
+Linux 上删除前需要确认，随后调用 `gio trash`，失败时保留原图。删除选中图片后会选中下一张，删除末图则选中上一张。
 
 五个 Rust 界面共用最近记录、主题和缩略图缓存，与 C++ 版分开。
 Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
@@ -99,8 +100,9 @@ Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
 缩略图按 64 MiB 目标淘汰非可见项，磁盘缓存目标为 128 MiB 和 1000 个文件。
 正在显示的纹理和解码临时内存会增加实际用量。
 
-Rust 版对超大图采用更保守的限制。JPEG 可缩小解码，原图按每像素 4 字节估算超过 1 GiB 时拒绝加载。
-其他格式的单帧像素预算为 256 MiB。超出预览尺寸限制时，状态栏会标注原始尺寸。
+Rust 版支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
+这项限制会拦截超大渐进式 JPEG 和部分多扫描 JPEG。缩小解码的输出和其他格式的单帧像素预算均为 256 MiB。
+超出预览尺寸限制时，状态栏会标注原始尺寸。
 
 ```sh
 cargo fmt --all --check
@@ -117,6 +119,34 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 
 桌面测试在 Linux X11 下检查五种图片格式、独立预览、旋转、缩放、全屏、取消删除、单图打开和设置保存。
 运行全部测试需要本机的 OpenGL 和 Vulkan 驱动，虚拟机可使用 Mesa 软件渲染。
+
+构建 `build/ImageViewer` 和五个 Rust 调试程序后，在仓库根目录运行 `tools/ui-parity.sh`。
+脚本检查重启前后两个窗口的位置和尺寸，并对临时副本连续执行两次回收站删除，检查回车打开的图片。
+安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
+脚本也接受一个或多个程序路径。
+
+### Rust 候选包
+
+Cargo 编译程序，CMake 3.20 及以上版本的 CPack 负责打包。`imageviewer-rs` 可与 Qt 包共存。
+Linux 包包含五个界面。Windows 和 macOS 包含 egui、GPUI、iced 和 Slint。
+
+```sh
+# Linux
+sudo apt install cmake dpkg-dev rpm rpm2cpio cpio desktop-file-utils
+cargo build --release --workspace --locked
+# Windows 或 macOS 用下面的命令替代上面的 Cargo 命令
+# cargo build --release --workspace --locked --exclude imageviewer-gtk4
+
+cmake -S packaging/rust -B target/package
+cpack --config target/package/CPackConfig.cmake -C Release -B dist/rust
+
+# Linux 上解包检查桌面入口、图标和每个程序的版本输出
+tools/release/verify-rust.sh dist/rust/*.deb dist/rust/*.rpm
+```
+
+自定义 Cargo 输出目录时，在 CMake 配置命令中加上 `-DRUST_BIN_DIR=/path/to/release`。
+Windows 使用 WiX 生成 MSI，macOS 生成包含四个应用的 ZIP。
+手动运行 [Rust 构建与测试](.github/workflows/rust.yml) 可在三个系统上分别生成并检查候选包。
 
 ### 功能模糊测试
 

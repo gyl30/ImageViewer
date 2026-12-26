@@ -10,6 +10,7 @@ use crate::Message;
 pub fn translate(event: Event, status: event::Status, id: window::Id) -> Option<Message> {
     use window::Event as Window;
     match event {
+        Event::Window(Window::Moved(p)) => Some(Message::Moved(id, p)),
         Event::Window(Window::CloseRequested) => Some(Message::Close(id)),
         Event::Window(Window::Opened { size, .. } | Window::Resized(size)) => {
             Some(Message::Resized(id, size))

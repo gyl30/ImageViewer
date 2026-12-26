@@ -165,6 +165,14 @@ impl Viewer {
         })
     }
 
+    pub fn geometry(&mut self, preview: bool) -> &mut platform::Geometry {
+        if preview {
+            &mut self.settings.preview_window
+        } else {
+            &mut self.settings.gallery_window
+        }
+    }
+
     pub fn save(&self) {
         if let Err(e) = self.settings.save() {
             eprintln!("无法保存设置，{e}");
@@ -409,13 +417,16 @@ impl Viewer {
         let removed = self.catalog.remove(path);
         if let Some(i) = removed {
             self.layout = Layout::default();
-            self.selection = self.selection.and_then(|s| {
-                if s == i {
-                    None
-                } else {
-                    Some(s - usize::from(s > i))
+            if self.selection == Some(i) {
+                self.selection = None;
+                if let Some(last) = self.catalog.photos().len().checked_sub(1) {
+                    self.select(i.min(last));
                 }
-            });
+            } else if let Some(s) = &mut self.selection
+                && *s > i
+            {
+                *s -= 1;
+            }
         }
         let Some(p) = &mut self.preview else { return };
         match p.source.removed(&self.catalog, removed, path, &mut p.index) {

@@ -257,7 +257,28 @@ impl Controller {
             handled
         });
         let app = self.clone();
-        screen.window().on_winit_window_event(move |_, event| {
+        screen.window().on_winit_window_event(move |window, event| {
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
+                && let Ok(mut viewer) = app.viewer.try_borrow_mut()
+                && !(preview && viewer.fullscreen())
+            {
+                window.with_winit_window(|native| {
+                    if native.fullscreen().is_some() || native.is_minimized() == Some(true) {
+                        return;
+                    }
+                    let scale = native.scale_factor();
+                    let size = native.inner_size().to_logical::<f32>(scale);
+                    let pos = native
+                        .outer_position()
+                        .ok()
+                        .map(|p| p.to_logical::<f32>(scale));
+                    viewer.geometry(preview).record(
+                        [size.width, size.height],
+                        pos.map(|p| [p.x, p.y]),
+                        native.is_maximized(),
+                    );
+                });
+            }
             let action = match event {
                 WindowEvent::Resized(_) => {
                     app.wake();
@@ -374,7 +395,16 @@ impl Window {
         }
         // 窗口首次显示前 Slint 可能只提供最小尺寸。先显示再读取实际画布。
         if !self.screen.window().is_visible() {
+            let saved = *viewer.geometry(self.preview);
+            let window = self.screen.window();
+            if let Some([x, y]) = saved.position {
+                window.set_position(slint::LogicalPosition::new(x, y));
+            }
             self.screen.show()?;
+            if let Some([w, h]) = saved.size {
+                window.set_size(slint::LogicalSize::new(w, h));
+            }
+            window.set_maximized(saved.maximized);
         }
         let size = (self.screen.get_view_width(), self.screen.get_view_height());
         if !dirty && self.size == size {

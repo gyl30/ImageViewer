@@ -161,10 +161,6 @@ impl Source {
             return Err("无效的显示尺寸".into());
         }
         let pixels = u64::from(self.size.0) * u64::from(self.size.1);
-        // 即使按比例读 JPEG，渐进式扫描也可能需要保留原图的系数。
-        if pixels > 1024 * 1024 * 1024 / 4 {
-            return Err(TOO_LARGE.into());
-        }
         let frames = match self.decoder {
             Decoder::Jpeg(mut decoder) => single(jpeg::decode(&mut decoder, self.size, target)?),
             _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),

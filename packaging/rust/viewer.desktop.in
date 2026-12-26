@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=@title@
+Comment=Browse local images in a waterfall layout
+Comment[zh_CN]=以瀑布流浏览本地图片
+Exec=@binary@ %f
+TryExec=@binary@
+Icon=imageviewer-rs
+Terminal=false
+Categories=Graphics;Viewer;
+MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;

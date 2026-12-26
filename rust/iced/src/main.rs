@@ -45,6 +45,8 @@ enum Message {
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
     Resized(window::Id, Size),
+    Moved(window::Id, Point),
+    Bounds(window::Id, Size, Option<Point>, bool),
     Close(window::Id),
     ShowControls(bool),
     Context {
@@ -64,12 +66,17 @@ struct Window {
 }
 
 impl Window {
-    fn open(preview: bool) -> (Self, Task<Message>) {
-        let size = Size::new(1200., 800.);
+    fn open(viewer: &mut Viewer, preview: bool) -> (Self, Task<Message>) {
+        let saved = viewer.geometry(preview);
+        let [w, h] = saved.size.unwrap_or([1200., 800.]);
+        let size = Size::new(w, h);
         let (id, task) = window::open(window::Settings {
             size,
             min_size: Some(Size::new(420., 300.)),
-            position: window::Position::Centered,
+            position: saved.position.map_or(window::Position::Centered, |[x, y]| {
+                window::Position::Specific(Point::new(x, y))
+            }),
+            maximized: saved.maximized,
             exit_on_close_request: false,
             ..Default::default()
         });
@@ -104,8 +111,8 @@ struct App {
 }
 
 impl App {
-    fn new(viewer: Viewer) -> (Self, Task<Message>) {
-        let (gallery, task) = Window::open(false);
+    fn new(mut viewer: Viewer) -> (Self, Task<Message>) {
+        let (gallery, task) = Window::open(&mut viewer, false);
         (
             Self {
                 viewer,
@@ -201,6 +208,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let was_fullscreen = self.viewer.fullscreen();
+        let mut bounds = Task::none();
         let mut focus_preview = false;
         let mut refresh_gallery = true;
         let mut refresh_preview = true;
@@ -211,12 +219,40 @@ impl App {
         }
         if !matches!(
             message,
-            Message::Tick | Message::ShowControls(_) | Message::Resized(_, _)
+            Message::Tick
+                | Message::ShowControls(_)
+                | Message::Resized(_, _)
+                | Message::Bounds(..)
+                | Message::Moved(..)
         ) {
             self.context = None;
             self.cursor = None;
         }
         match message {
+            Message::Bounds(id, size, pos, maximized) => {
+                let preview = id != self.gallery.id;
+                if !preview
+                    || (!was_fullscreen && self.preview.as_ref().is_some_and(|p| p.id == id))
+                {
+                    self.viewer.geometry(preview).record(
+                        [size.width, size.height],
+                        pos.map(|p| [p.x, p.y]),
+                        maximized,
+                    );
+                }
+                return Task::none();
+            }
+            Message::Moved(id, pos) => {
+                if let Some(window) = std::iter::once(&self.gallery)
+                    .chain(&self.preview)
+                    .find(|w| w.id == id)
+                {
+                    let size = window.size;
+                    return window::is_maximized(id)
+                        .map(move |m| Message::Bounds(id, size, Some(pos), m));
+                }
+                return Task::none();
+            }
             Message::ShowMenu(popup) => {
                 self.context = Some(popup);
                 return Task::none();
@@ -279,10 +315,16 @@ impl App {
                 focus_preview = matches!(action, Action::Preview(_));
                 self.viewer.dispatch(action);
             }
-            Message::Resized(id, size) if id == self.gallery.id => self.gallery.size = size,
             Message::Resized(id, size) => {
-                if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
+                if id == self.gallery.id {
+                    self.gallery.size = size;
+                } else if let Some(window) = self.preview.as_mut().filter(|window| window.id == id)
+                {
                     window.size = size;
+                }
+                if id == self.gallery.id || !was_fullscreen {
+                    bounds =
+                        window::is_maximized(id).map(move |m| Message::Bounds(id, size, None, m));
                 }
             }
             Message::ShowControls(show) if show == self.reveal => return Task::none(),
@@ -295,7 +337,7 @@ impl App {
         }
         let task = match (&self.preview, self.viewer.has_preview()) {
             (None, true) => {
-                let (window, open) = Window::open(true);
+                let (window, open) = Window::open(&mut self.viewer, true);
                 self.preview = Some(window);
                 open
             }
@@ -327,7 +369,7 @@ impl App {
                 .surface
                 .replace(self.viewer.preview(size.width, size.height));
         }
-        task
+        Task::batch([task, bounds])
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {

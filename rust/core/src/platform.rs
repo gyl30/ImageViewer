@@ -8,6 +8,9 @@ use std::{
     process::Command,
 };
 
+#[cfg(all(target_os = "linux", feature = "x11"))]
+pub mod x11;
+
 fn dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("io.github", "gyl30", "imageviewer-rs")
 }
@@ -16,12 +19,35 @@ pub fn cache_dir() -> Option<PathBuf> {
     Some(dirs()?.cache_dir().join("thumbnails"))
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Geometry {
     pub size: Option<[f32; 2]>,
     pub position: Option<[f32; 2]>,
     pub maximized: bool,
+}
+
+impl Geometry {
+    fn valid_size([w, h]: [f32; 2]) -> bool {
+        (420.0..=32768.0).contains(&w) && (260.0..=32768.0).contains(&h)
+    }
+
+    pub fn record(&mut self, size: [f32; 2], position: Option<[f32; 2]>, maximized: bool) {
+        self.maximized = maximized;
+        if !maximized && Self::valid_size(size) {
+            self.size = Some(size);
+            if position.is_some() {
+                self.position = position;
+            }
+        }
+    }
+
+    fn validate(&mut self) {
+        self.size = self.size.filter(|&size| Self::valid_size(size));
+        self.position = self
+            .position
+            .filter(|p| p.iter().all(|n| n.abs() <= 65536.));
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -47,6 +73,8 @@ impl Settings {
             .and_then(|p| fs::read(p).ok())
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
+        settings.gallery_window.validate();
+        settings.preview_window.validate();
         settings.prune();
         settings
     }
@@ -171,6 +199,22 @@ pub fn reveal(path: PathBuf) {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn restoring_a_maximized_window_preserves_its_normal_bounds() {
+        let mut geometry = Geometry::default();
+        geometry.record([720., 480.], Some([-800., 70.]), false);
+        geometry.record([1920., 1080.], Some([0., 0.]), true);
+        let mut restored: Geometry =
+            serde_json::from_str(&serde_json::to_string(&geometry).unwrap()).unwrap();
+        restored.validate();
+        assert!(restored.maximized);
+        assert_eq!(restored.size, Some([720., 480.]));
+        restored.record([620., 260.], None, false);
+        assert_eq!(restored.size, Some([620., 260.]));
+        assert_eq!(restored.position, Some([-800., 70.]));
+        assert!(!restored.maximized);
+    }
 
     proptest! {
         #[test]

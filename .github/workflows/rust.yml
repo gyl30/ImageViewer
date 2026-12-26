@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       PACKAGES: ${{ matrix.os == 'ubuntu-24.04' && '--workspace' || '--workspace --exclude imageviewer-gtk4' }}
     steps:
@@ -29,7 +29,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libgl1-mesa-dev libgtk-4-dev libfontconfig1-dev mesa-vulkan-drivers \
-            fonts-noto-cjk zenity xvfb xauth x11-utils xdotool i3-wm imagemagick python3 libz3-dev
+            fonts-noto-cjk zenity xvfb xauth x11-utils xdotool i3-wm imagemagick python3 libz3-dev \
+            qt6-base-dev qt6-svg-dev qt6-image-formats-plugins rpm rpm2cpio cpio desktop-file-utils netpbm
       - name: 验证布局、选图和缩放的数学模型
         if: runner.os == 'Linux'
         run: |
@@ -47,3 +48,58 @@ jobs:
       - name: 重放窗口和图片导航序列
         if: runner.os == 'Linux'
         run: SEED=371 STEPS=24 tools/ui-fuzz.sh
+      - name: 对照 Qt 和五个 Rust 界面
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target ImageViewer --parallel 2
+          tools/ui-parity.sh
+      - name: 构建 Rust 候选包
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          cargo build --release --locked ${{ env.PACKAGES }}
+          cmake -S packaging/rust -B target/package
+          cpack --config target/package/CPackConfig.cmake -C Release -B dist
+      - name: 检查 Linux 软件包和大图解码
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        run: |
+          tools/release/verify-rust.sh dist/*.deb dist/*.rpm
+          dpkg-deb -x dist/*.deb target/deb
+          LARGE_JPEG=1 tools/ui-parity.sh build/ImageViewer target/deb/usr/bin/imageviewer*
+      - name: 检查 macOS 应用
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        run: |
+          ditto -x -k dist/*.zip target/unpacked
+          count=0
+          while IFS= read -r app; do
+            plutil -lint "$app/Contents/Info.plist"
+            "$app"/Contents/MacOS/imageviewer* --version
+            count=$((count + 1))
+          done < <(find target/unpacked -name '*.app' -type d)
+          test "$count" = 4
+      - name: 检查 Windows MSI
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path 'dist/*.msi').Path
+          $root = Join-Path $env:RUNNER_TEMP 'ImageViewerRust'
+          $process = Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$root`"" -PassThru -Wait
+          if ($process.ExitCode -ne 0) { throw "MSI extraction failed" }
+          $apps = @(Get-ChildItem $root -Recurse -Filter 'imageviewer*.exe')
+          if ($apps.Count -ne 4) { throw "Missing viewer executable" }
+          foreach ($app in $apps) {
+            & $app.FullName --version
+            if ($LASTEXITCODE -ne 0) { throw "Failed to start $app" }
+          }
+      - name: 保存候选包
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ImageViewer-Rust-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.msi
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 7

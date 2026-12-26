@@ -45,6 +45,7 @@ enum Action {
 }
 
 struct App {
+    startup_path: Option<PathBuf>,
     settings: Settings,
     catalog: Catalog,
     gallery: Gallery,
@@ -217,7 +218,7 @@ impl App {
 
     fn gallery_ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let ctx = ui.ctx().clone();
-        self.settings.gallery_window.record(&ctx);
+        self.settings.gallery_window.record_window(&ctx);
         let blocked = self.dialog.is_some();
         let mut action = ui::toolbar(ui, &mut self.settings, blocked);
         if let Some((start, _)) = self.notice {
@@ -266,7 +267,7 @@ impl App {
         let path = viewer.source.path(&self.catalog, viewer.index);
         let count = viewer.source.count(&self.catalog);
         ctx.show_viewport_immediate(preview_id(), viewer.window.clone(), |ui, _| {
-            self.settings.preview_window.record(ui.ctx());
+            self.settings.preview_window.record_window(ui.ctx());
             if ui.input(|i| i.viewport().close_requested()) {
                 return Some(Action::ClosePreview);
             }
@@ -291,6 +292,11 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.startup_path.is_some() && ui.ctx().cumulative_frame_nr() == 0 {
+            ui.ctx().request_repaint();
+        } else if let Some(path) = self.startup_path.take() {
+            self.open(ui.ctx(), path);
+        }
         self.catalog.update();
         if let Some(action) = ui::window::frame(ui, |ui| self.gallery_ui(ui)) {
             self.dispatch(ui.ctx(), ViewportId::ROOT, action);
@@ -324,7 +330,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             ui::init(&cc.egui_ctx, settings.dark);
-            let mut app = App {
+            Ok(Box::new(App {
+                startup_path: path,
                 settings,
                 catalog: Catalog::default(),
                 gallery: Gallery::new(platform::cache_dir())?,
@@ -333,11 +340,7 @@ fn main() -> eframe::Result {
                 notice: None,
                 scanner: Worker::new("scanner")?,
                 decoder: Worker::new("preview")?,
-            };
-            if let Some(path) = path {
-                app.open(&cc.egui_ctx, path);
-            }
-            Ok(Box::new(app))
+            }))
         }),
     )
 }

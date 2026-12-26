@@ -39,12 +39,31 @@ fn gallery_and_preview_keep_separate_file_targets() {
     assert_eq!(v.current(true), Some(jpg.as_path()));
     assert_eq!(v.current(false), Some(webp.as_path()));
     v.remove(&webp);
-    assert_eq!(v.current(false), None);
+    assert!(v.current(false).unwrap().ends_with("color.png"));
     assert_eq!(v.current(true), Some(jpg.as_path()));
     v.dispatch(Select(0));
     v.dispatch(Close);
     assert_eq!(v.current(true), None);
     assert!(v.current(false).unwrap().ends_with("color.bmp"));
+}
+
+#[test]
+fn gallery_deletion_selects_successor_then_previous_until_empty() {
+    let mut v = gallery();
+    v.dispatch(Select(2));
+    for (removed, next) in [
+        ("jpg", Some("png")),
+        ("png", Some("webp")),
+        ("webp", Some("gif")),
+        ("gif", Some("bmp")),
+        ("bmp", None),
+    ] {
+        v.remove(&fixtures().join(format!("color.{removed}")));
+        let cards = v.gallery(440., 240.);
+        let selected = cards.iter().find(|c| c.selected).map(|c| c.name.clone());
+        assert_eq!(selected, next.map(|ext| format!("color.{ext}")));
+        assert_eq!(v.current(false).is_some(), next.is_some());
+    }
 }
 
 #[test]
@@ -286,11 +305,19 @@ fn menu_shortcuts_and_explicit_settings_do_not_cycle() {
         Menu::Recent.numbered("1", &items),
         Some(Command::Run(Open(fixtures())))
     );
-    v.dispatch(Interval(30));
+    let intervals = v.menu(Menu::Interval, true, 600.);
+    for seconds in 1..=60 {
+        assert!(
+            intervals
+                .iter()
+                .any(|t| t.enabled && t.command == Command::Run(Interval(seconds)))
+        );
+    }
+    v.dispatch(Interval(17));
     assert!(
         v.menu(Menu::Interval, true, 600.)
             .iter()
-            .any(|t| t.label.starts_with('✓') && t.command == Command::Run(Interval(30)))
+            .any(|t| t.label.starts_with('✓') && t.command == Command::Run(Interval(17)))
     );
     v.dispatch(Sort(SortKey::Size));
     wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));

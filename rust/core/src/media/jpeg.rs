@@ -55,6 +55,12 @@ pub(super) fn decode(
     size: (u32, u32),
     target: (u32, u32),
 ) -> Result<RgbaImage, String> {
+    // 渐进式和部分多扫描 JPEG 需要缓存整图系数，缩小输出不能省掉这部分内存。
+    if u64::from(size.0) * u64::from(size.1) > 1024 * 1024 * 1024 / 4
+        && decoder.buffers_all_coefficients() != Some(false)
+    {
+        return Err(TOO_LARGE.into());
+    }
     choose_scale(decoder, size, target)?;
     let (w, h) = decoder.output_dimensions().ok_or(CORRUPT)?;
     if w * h > MAX_BYTES as usize / 4 {

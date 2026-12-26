@@ -41,14 +41,55 @@ async fn open(
     preview: bool,
     cx: &mut AsyncApp,
 ) -> Option<WindowHandle<PhotoWindow>> {
-    let bounds = cx.update(|cx| Bounds::centered(None, size(px(1200.), px(800.)), cx));
+    let saved = session.update(cx, |app, _| *app.viewer.geometry(preview));
+    let [w, h] = saved.size.unwrap_or([1200., 800.]);
+    let mut bounds = cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx));
+    if let Some([x, y]) = saved.position {
+        bounds.origin = gpui::point(px(x), px(y));
+    }
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(if saved.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }),
         window_min_size: Some(size(px(420.), px(280.))),
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
+            #[cfg(target_os = "linux")]
+            if let Some(pos) = saved.position
+                && !saved.maximized
+            {
+                window.on_next_frame(move |window, _| {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if let Ok(handle) = HasWindowHandle::window_handle(window)
+                        && let RawWindowHandle::Xcb(xcb) = handle.as_raw()
+                    {
+                        imageviewer_core::platform::x11::move_to(
+                            xcb.window.get(),
+                            window.scale_factor(),
+                            pos,
+                        );
+                    }
+                });
+            }
+            cx.observe_window_bounds(window, |this: &mut PhotoWindow, window, cx| {
+                if !window.is_fullscreen() {
+                    let bounds = window.bounds();
+                    let pos = bounds.origin;
+                    let size = bounds.size;
+                    this.session.update(cx, |app, _| {
+                        app.viewer.geometry(this.preview).record(
+                            [size.width.into(), size.height.into()],
+                            Some([pos.x.into(), pos.y.into()]),
+                            window.is_maximized(),
+                        );
+                    });
+                }
+            })
+            .detach();
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             cx.observe(&session, |_, session, cx| {

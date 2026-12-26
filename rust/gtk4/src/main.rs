@@ -1,4 +1,5 @@
 mod canvas;
+mod geometry;
 mod input;
 mod toolbar;
 
@@ -43,13 +44,12 @@ struct Screen {
 }
 
 impl Screen {
-    fn new(app: &gtk::Application, queue: &Queue, preview: bool) -> Self {
+    fn new(app: &gtk::Application, queue: &Queue, preview: bool, viewer: &mut Viewer) -> Self {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("ImageViewer")
-            .default_width(1200)
-            .default_height(800)
             .build();
+        geometry::restore(&window, *viewer.geometry(preview));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let canvas = Canvas::create(queue.clone());
         let overlay = gtk::Overlay::new();
@@ -100,6 +100,7 @@ impl Screen {
     fn update(&mut self, v: &mut Viewer, dirty: bool) {
         if self.preview && !v.has_preview() {
             if self.window.is_visible() {
+                geometry::record(&self.window, v.geometry(true));
                 self.canvas.update(Vec::new());
                 self.window.hide();
             }
@@ -152,8 +153,8 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
     toolbar::install_style();
     let (send, events) = async_channel::unbounded();
     let queue = Queue(send);
-    let mut gallery = Screen::new(app, &queue, false);
-    let mut preview = Screen::new(app, &queue, true);
+    let mut gallery = Screen::new(app, &queue, false, &mut viewer);
+    let mut preview = Screen::new(app, &queue, true, &mut viewer);
 
     let mut dark = None;
     let app = app.clone();
@@ -169,6 +170,8 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                 match event {
                     Event::Resize => continue,
                     Event::Quit => {
+                        geometry::record(&gallery.window, viewer.geometry(false));
+                        geometry::record(&preview.window, viewer.geometry(true));
                         viewer.save();
                         app.quit();
                         return;

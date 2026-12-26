@@ -36,6 +36,7 @@ class main_window : public QMainWindow
    public:
     explicit main_window(QWidget* parent = nullptr);
     ~main_window() override;
+    void open_path(const QString& path, bool add_to_recent = true);
 
    private:
     enum class scan_sort_mode
@@ -54,7 +55,6 @@ class main_window : public QMainWindow
     void save_settings() const;
     void set_dark_theme(bool enabled);
     void prune_recent_paths();
-    void open_path(const QString& path, bool add_to_recent);
     void add_recent_path(const QString& path);
     void show_recent_menu(const QPoint& global_pos);
     void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);

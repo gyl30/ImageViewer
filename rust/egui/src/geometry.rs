@@ -3,7 +3,7 @@ use eframe::egui;
 
 pub trait WindowGeometry {
     fn builder(&self, default: [f32; 2]) -> egui::ViewportBuilder;
-    fn record(&mut self, ctx: &egui::Context);
+    fn record_window(&mut self, ctx: &egui::Context);
 }
 
 impl WindowGeometry for Geometry {
@@ -19,19 +19,19 @@ impl WindowGeometry for Geometry {
         window
     }
 
-    fn record(&mut self, ctx: &egui::Context) {
+    fn record_window(&mut self, ctx: &egui::Context) {
         ctx.input(|input| {
             let v = input.viewport();
             if v.fullscreen == Some(true) || v.minimized == Some(true) {
                 return;
             }
-            self.maximized = v.maximized.unwrap_or_default();
-            if !self.maximized
-                && let Some(rect) = v.inner_rect
-                && rect.is_positive()
-            {
-                self.size = Some(rect.size().into());
-                self.position = v.outer_rect.map(|r| r.min.into());
+            if let Some(rect) = v.inner_rect {
+                Geometry::record(
+                    self,
+                    rect.size().into(),
+                    v.outer_rect.map(|r| r.min.into()),
+                    v.maximized.unwrap_or_default(),
+                );
             }
         });
     }

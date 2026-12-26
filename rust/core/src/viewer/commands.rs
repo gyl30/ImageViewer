@@ -153,12 +153,7 @@ impl Viewer {
                 ];
             }
             Menu::Interval => {
-                let mut values = vec![1, 3, 5, 10, 30, 60];
-                values.push(settings.seconds.clamp(1, 60));
-                values.sort_unstable();
-                values.dedup();
-                return values
-                    .into_iter()
+                return (1..=60)
                     .map(|s| run(format!("{s} 秒"), Interval(s)).checked(s == settings.seconds))
                     .collect();
             }
