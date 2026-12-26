@@ -1,3 +1,15 @@
+export struct Colors {
+    surface: color, raised: color, text: color, muted: color,
+    border: color, accent: color, on-accent: color,
+}
+
+export struct Shortcut { action: string, keys: string }
+export struct Response { label: string, alternate: bool }
+export struct Prompt {
+    blocked: bool, title: string, body: string, rows: [Shortcut],
+    buttons: [Response], alternate: bool,
+}
+
 export struct Tile {
     index: int,
     left: length,
@@ -22,23 +34,24 @@ component Tool inherits Rectangle {
     in property <bool> enabled: true;
     opacity: enabled || !has-icon ? 1 : 0.35;
     in property <string> label;
-    in property <bool> dark;
+    in property <Colors> colors;
     in property <bool> accent;
     in property <bool> highlighted;
     in property <bool> trailing;
-    border-width: highlighted ? 2px : 0px;
-    border-color: #5296f6;
+    border-width: highlighted || (accent && tap.has-hover) ? 2px : 0px;
+    border-color: accent ? colors.text : colors.accent;
     callback triggered;
     height: 32px;
     width: has-icon ? 34px : max(46px, caption.preferred-width + 20px);
     border-radius: 6px;
-    background: accent ? (tap.has-hover ? #305ac8 : #3769da)
-        : tap.pressed ? (dark ? #414c62 : #d8e2f6)
-        : tap.has-hover ? (dark ? #363f50 : #e5ebf6) : transparent;
+    background: accent ? colors.accent : tap.pressed ? colors.border
+        : tap.has-hover ? colors.raised : transparent;
     accessible-role: button;
     accessible-label: label;
+    accessible-enabled: enabled;
     accessible-action-default => { if root.enabled {root.triggered();} }
     if root.has-icon: Image {
+        accessible-role: none;
         width: 20px;
         height: 20px;
         source: root.icon;
@@ -48,20 +61,24 @@ component Tool inherits Rectangle {
         x: root.trailing ? root.width - self.width : max(-root.x, (root.width - self.width) / 2);
         width: tip.preferred-width + 14px;
         height: 26px;
-        background: #29364d;
+        background: root.colors.raised;
+        border-color: root.colors.border;
+        border-width: 1px;
         border-radius: 4px;
         tip := Text {
+            accessible-role: none;
             text: root.label;
             font-size: 13px;
-            color: white;
+            color: root.colors.text;
             vertical-alignment: center;
             horizontal-alignment: center;
         }
     }
     caption := Text {
+        accessible-role: none;
         visible: !root.has-icon;
         text: root.label;
-        color: root.dark || root.accent ? #f6f8fc : #29364d;
+        color: root.accent ? root.colors.on-accent : root.colors.text;
         font-size: 14px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -74,10 +91,29 @@ component Tool inherits Rectangle {
     }
 }
 
+component ToolbarButton inherits Tool {
+    in property <Entry> item;
+    label: item.label;
+    has-icon: item.has-icon;
+    icon: item.icon;
+}
+
 export component Screen inherits Window {
     in property <bool> preview;
     in property <bool> dark;
+    in property <Colors> colors;
+    in property <Prompt> prompt;
+    in property <string> detail;
+    in property <image> welcome-icon;
+    in property <string> welcome-title;
+    in property <string> welcome-button;
+    in property <string> formats;
+    callback folder();
+    callback answer(bool);
+    callback drag-window();
+    callback maximize();
     in property <bool> immersive;
+    in property <bool> reveal;
     in property <string> caption;
     in property <string> status;
     in property <[Tile]> tiles;
@@ -99,11 +135,13 @@ export component Screen inherits Window {
     callback wheel(float, bool);
     callback toggle-fit();
 
-    private property <color> surface: dark ? #212631 : #ffffff;
-    private property <color> ink: dark ? #d5ddea : #435370;
-    private property <color> line: dark ? #363d49 : #dce2ee;
-    private property <length> bar-height: immersive ? 0px : 50px;
-    private property <length> footer-height: immersive ? 0px : 30px;
+    private property <color> surface: colors.surface;
+    private property <color> ink: colors.text;
+    private property <color> line: colors.border;
+    private property <bool> bars-visible: !immersive || reveal || menu-open || cursor-index >= 0;
+    private property <length> bar-height: bars-visible ? 48px : 0px;
+    private property <length> footer-height: bars-visible ? 32px : 0px;
+    private property <int> split: max(0, tools.length - (preview ? 1 : 3));
     title: caption;
     background: surface;
     preferred-width: 1200px;
@@ -114,72 +152,99 @@ export component Screen inherits Window {
 
     keyboard := FocusScope {
         key-pressed(event) => {
+            if root.prompt.title != "" && root.scroll-prompt(event.text) {
+                return accept;
+            }
             if root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
                 return accept;
             }
             return reject;
         }
     }
-    toolbar := TouchArea {
+    if root.bars-visible: Rectangle {
         z: 2;
         y: 0;
-        height: root.immersive && !self.has-hover && root.cursor-index < 0 ? 6px : 50px;
-        if !root.immersive || toolbar.has-hover || root.cursor-index >= 0: Rectangle {
-            background: root.surface;
-            HorizontalLayout {
-                padding-top: 9px;
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 4px;
-                for item[i] in root.tools: Tool {
-                    visible: i < root.tools.length - 1;
-                    highlighted: !root.menu-open && root.cursor-index == i;
-                    label: item.label;
-                    has-icon: item.has-icon;
-                    icon: item.icon;
-                    enabled: item.enabled;
-                    dark: root.dark;
-                    accent: i == 0 && !root.preview;
-                    triggered => { root.tool(i,false); }
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Tool {
-                    label: "更多";
-                    has-icon: true;
-                    trailing: true;
-                    highlighted: !root.menu-open && root.cursor-index == root.tools.length - 1;
-                    icon: root.tools[root.tools.length - 1].icon;
-                    dark: root.dark;
-                    triggered => { root.tool(root.tools.length - 1,false); }
-                }
+        accessible-role: navigation;
+        accessible-label: root.preview ? "预览工具栏" : "图库工具栏";
+        height: root.bar-height;
+        background: root.surface;
+        HorizontalLayout {
+            padding-top: 8px;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 4px;
+            for i in root.split: ToolbarButton {
+                item: root.tools[i];
+                highlighted: !root.menu-open && root.cursor-index == i;
+                enabled: self.item.enabled && !root.prompt.blocked;
+                colors: root.colors;
+                triggered => { root.tool(i,false); }
             }
-            Rectangle { y: parent.height - self.height; height: 1px; background: root.line; }
+            TouchArea {
+                horizontal-stretch: 1;
+                enabled: !root.immersive;
+                property <bool> dragging;
+                changed pressed => { self.dragging = false; }
+                moved => {
+                    if self.pressed && !self.dragging {
+                        self.dragging = true;
+                        root.drag-window();
+                    }
+                }
+                double-clicked => { root.maximize(); }
+            }
+            for offset in root.tools.length - root.split: ToolbarButton {
+                property <int> i: root.split + offset;
+                item: root.tools[i];
+                highlighted: !root.menu-open && root.cursor-index == i;
+                trailing: true;
+                enabled: self.item.enabled && !root.prompt.blocked;
+                colors: root.colors;
+                triggered => { root.tool(i,false); }
+            }
         }
+        Rectangle { y: parent.height - self.height; height: 1px; background: root.line; }
     }
 
     canvas := Rectangle {
         y: root.bar-height;
         height: root.height - root.bar-height - root.footer-height;
-        background: root.preview ? (root.dark ? #101318 : #e9edf3)
-            : root.dark ? #171b23 : #f3f6fb;
+        background: root.surface;
         clip: true;
         if root.tiles.length == 0: VerticalLayout {
+            z: 1;
             alignment: center;
-            spacing: 12px;
+            spacing: 8px;
+            if root.welcome-title != "": Image {
+                accessible-role: none;
+                source: root.welcome-icon;
+                height: 42px;
+                image-fit: contain;
+            }
             Text {
-                text: root.preview ? root.status : "打开文件夹，开始浏览";
+                text: root.welcome-title != "" ? root.welcome-title : root.status;
                 color: root.ink;
-                font-size: 20px;
-                font-weight: 600;
+                font-size: 19px;
                 horizontal-alignment: center;
                 overflow: elide;
             }
-            if !root.preview: Text {
-                text: "拖入图片或文件夹    ·    Ctrl+O 打开文件夹    ·    Ctrl+Shift+O 打开图片";
-                color: root.ink;
-                font-size: 13px;
+            if root.welcome-title != "": Text {
+                text: root.formats;
+                color: root.colors.muted;
+                font-size: 14px;
                 horizontal-alignment: center;
-                overflow: elide;
+            }
+            if root.welcome-title != "": HorizontalLayout {
+                alignment: center;
+                Tool {
+                    label: root.welcome-button;
+                    enabled: !root.prompt.blocked;
+                    colors: root.colors;
+                    accent: true;
+                    width: 144px;
+                    height: 38px;
+                    triggered => {root.folder();}
+                }
             }
         }
         TouchArea {
@@ -192,8 +257,9 @@ export component Screen inherits Window {
                 y: tile.top;
                 width: tile.w;
                 height: tile.h;
-                background: root.dark ? #303848 : #dde4ef;
+                background: root.colors.raised;
                 Image {
+                    accessible-label: root.preview ? root.caption : tile.label;
                     source: tile.pixels;
                     image-fit: fill;
                     width: 100%;
@@ -201,7 +267,7 @@ export component Screen inherits Window {
                 }
                 if !root.preview: Rectangle {
                     border-width: tile.selected ? 3px : hit.has-hover ? 2px : 0;
-                    border-color: tile.selected ? #437dff : #94b6ff;
+                    border-color: tile.selected ? root.colors.accent : root.ink;
                     if hit.has-hover && parent.height > 30px: Rectangle {
                         y: parent.height - self.height;
                         height: 26px;
@@ -250,18 +316,123 @@ export component Screen inherits Window {
         }
     }
     footer := Rectangle {
+        accessible-role: content-info;
+        accessible-label: "状态栏";
         y: root.height - self.height;
         height: root.footer-height;
-        visible: !root.immersive;
+        visible: root.bars-visible;
         Rectangle { y: 0; height: 1px; background: root.line; }
         Text {
             x: 16px;
-            width: parent.width - 32px;
+            width: parent.width - 40px - detail.width;
             text: root.status;
             color: root.ink;
             font-size: 13px;
             vertical-alignment: center;
             overflow: elide;
+        }
+        detail := Text {
+            x: parent.width - self.width - 16px;
+            width: min(self.preferred-width, parent.width * 0.62);
+            text: root.detail;
+            color: root.ink;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            overflow: elide;
+        }
+    }
+    function scroll-prompt(key: string) -> bool {
+        if key == Key.UpArrow { prompt-scroll.content-y += 28px; }
+        else if key == Key.DownArrow { prompt-scroll.content-y -= 28px; }
+        else if key == Key.PageUp { prompt-scroll.content-y += prompt-scroll.height; }
+        else if key == Key.PageDown { prompt-scroll.content-y -= prompt-scroll.height; }
+        else if key == Key.Home { prompt-scroll.content-y = 0px; }
+        else if key == Key.End { prompt-scroll.content-y = -prompt-scroll.content-height; }
+        else { return false; }
+        prompt-scroll.content-y = clamp(prompt-scroll.content-y,
+            min(0px, prompt-scroll.height - prompt-scroll.content-height), 0px);
+        return true;
+    }
+    Rectangle {
+        x: 0;
+        y: 0;
+        visible: root.prompt.blocked;
+        z: 5;
+        background: #0006;
+        TouchArea { scroll-event(e) => { return accept; } }
+        Rectangle {
+            visible: root.prompt.title != "";
+            width: min(root.prompt.rows.length > 0 ? 600px : 440px, parent.width - 24px);
+            height: content.preferred-height;
+            border-width: 1px;
+            border-color: root.line;
+            border-radius: 7px;
+            background: root.surface;
+            content := VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                Text { text: root.prompt.title; font-size: 17px; color: root.ink; }
+                Rectangle {
+                    height: min(body.preferred-height, root.height - 125px);
+                    prompt-scroll := Flickable {
+                        property <string> page: root.prompt.title;
+                        changed page => { self.content-y = 0px; }
+                        content-height: body.preferred-height;
+                        content-width: self.width;
+                        body := VerticalLayout {
+                            width: prompt-scroll.width - 10px;
+                            height: self.preferred-height;
+                            spacing: 8px;
+                            if root.prompt.body != "": Text {
+                                text: root.prompt.body;
+                                color: root.ink;
+                                font-size: 14px;
+                                wrap: char-wrap;
+                            }
+                            for row in root.prompt.rows: Rectangle {
+                                height: max(action.preferred-height, keys.preferred-height);
+                                action := Text {
+                                    x: 0;
+                                    y: 0;
+                                    width: body.width * 0.45;
+                                    text: row.action;
+                                    color: root.ink;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                                keys := Text {
+                                    x: action.width + 10px;
+                                    y: 0;
+                                    width: body.width - self.x;
+                                    text: row.keys;
+                                    color: root.colors.muted;
+                                    font-size: 14px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                    if prompt-scroll.content-height > prompt-scroll.height: Rectangle {
+                        width: 5px;
+                        x: parent.width - self.width;
+                        height: parent.height * (parent.height / prompt-scroll.content-height);
+                        y: -prompt-scroll.content-y * (parent.height / prompt-scroll.content-height);
+                        border-radius: 2px;
+                        background: root.colors.muted;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    for button in root.prompt.buttons: Tool {
+                        label: button.label;
+                        colors: root.colors;
+                        highlighted: root.prompt.alternate == button.alternate;
+                        triggered => {root.answer(button.alternate);}
+                    }
+                }
+            }
         }
     }
     if root.menu-open: Rectangle {
@@ -292,7 +463,7 @@ export component Screen inherits Window {
                     label: item.label;
                     enabled: item.enabled;
                     opacity: item.enabled ? 1 : 0.48;
-                    dark: root.dark;
+                    colors: root.colors;
                     triggered => { root.tool(i,true); }
                 }
             }

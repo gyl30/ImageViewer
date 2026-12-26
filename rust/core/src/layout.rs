@@ -11,9 +11,25 @@ pub enum Key {
     ArrowRight,
 }
 
+pub const TOOLBAR_HEIGHT: f32 = 48.;
+pub const STATUS_HEIGHT: f32 = 32.;
+pub const FRAME: f32 = 5.;
+pub const SCROLLBAR: f32 = 10.;
 const GAP: f32 = 10.0;
 const MIN_WIDTH: f32 = 200.0;
 pub const MAX_ASPECT: f32 = 100.0;
+
+/// 全屏预览的指针位置以窗口为原点。两条边界之间保持原来的显隐状态。
+pub fn reveal_bars(y: f32) -> Option<bool> {
+    let y = y.floor();
+    if y <= 2. {
+        Some(true)
+    } else if y > TOOLBAR_HEIGHT + 24. {
+        Some(false)
+    } else {
+        None
+    }
+}
 
 #[derive(Default)]
 pub struct Layout {

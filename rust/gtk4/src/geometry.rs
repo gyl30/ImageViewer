@@ -1,23 +1,19 @@
 use gtk4::{ApplicationWindow, prelude::*};
 use imageviewer_core::platform::Geometry;
 
-pub fn restore(window: &ApplicationWindow, saved: Geometry) {
+pub fn present(window: &ApplicationWindow, saved: Geometry) {
     let [w, h] = saved.size.unwrap_or([1200., 800.]);
     window.set_default_size(w as i32, h as i32);
     if saved.maximized {
         window.maximize();
     }
+    window.present();
     #[cfg(target_os = "linux")]
-    if let Some(position) = saved.position {
-        let initial = std::cell::Cell::new(Some(position));
-        window.connect_map(move |window| {
-            if let Some(pos) = initial.take()
-                && !window.is_maximized()
-                && let Some((id, scale)) = x11_surface(window)
-            {
-                imageviewer_core::platform::x11::move_to(id, scale, pos);
-            }
-        });
+    if let Some(pos) = saved.position
+        && !saved.maximized
+        && let Some((id, scale)) = x11_surface(window)
+    {
+        imageviewer_core::platform::x11::move_to(id, scale, pos);
     }
 }
 

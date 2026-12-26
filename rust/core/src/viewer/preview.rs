@@ -16,7 +16,6 @@ use std::{
 pub(super) struct Preview {
     pub source: Source,
     pub index: usize,
-    pub fullscreen: bool,
     pub playing: bool,
     pub last_page: Option<Instant>,
     pub status: String,
@@ -44,7 +43,6 @@ impl Preview {
         Self {
             source,
             index,
-            fullscreen: false,
             playing: false,
             last_page: None,
             status: "正在加载…".into(),
@@ -57,6 +55,12 @@ impl Preview {
             area: Vec2::ZERO,
             scale: 1.,
         }
+    }
+
+    pub fn zoom_label(&self) -> Option<String> {
+        self.image
+            .as_ref()
+            .map(|_| format!("{:.0}%", self.scale * 100.))
     }
 
     pub fn busy(&self) -> bool {
@@ -139,10 +143,6 @@ impl Preview {
     pub fn input(&mut self, action: Action, settings: &mut PreviewSettings) -> Option<Action> {
         use Action::*;
         let change = match action {
-            Fullscreen => {
-                self.fullscreen = !self.fullscreen;
-                return None;
-            }
             Slideshow => {
                 self.playing = !self.playing;
                 self.slide_start = self.slide_start.map(|_| Instant::now());

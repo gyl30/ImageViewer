@@ -8,6 +8,7 @@ publish.workspace = true
 resvg = { version = "0.49", default-features = false }
 blake3 = "1.8"
 directories = "6"
+mundy = { version = "0.2.3", default-features = false, features = ["async-io", "color-scheme"] }
 emath = "0.35"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
@@ -27,9 +28,10 @@ walkdir = "2"
 zune-jpeg = "0.5.19"
 
 [features]
-x11 = ["dep:x11rb"]
+x11 = ["dep:x11rb", "dep:raw-window-handle"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
 x11rb = { version = "0.13", optional = true }
 
 [lints]

@@ -1,4 +1,7 @@
-use gpui::{Context, Div, Pixels, Point, Size, anchored, div, img, point, prelude::*, px, rgb};
+use gpui::{
+    Context, Decorations, Div, MouseButton, Pixels, Point, Role, ScrollHandle, Size, Window,
+    anchored, div, img, point, prelude::*, px, relative, rgb,
+};
 use imageviewer_core::{
     icons,
     viewer::{Action, Command, Menu, focus_index},
@@ -6,13 +9,15 @@ use imageviewer_core::{
 
 use super::PhotoWindow;
 
+use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT};
+
 #[derive(Clone, Copy)]
 pub(super) struct Popup {
     pub menu: Menu,
     pub position: Point<Pixels>,
 }
 
-struct Tip(String);
+struct Tip(String, Palette);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -20,39 +25,27 @@ impl Render for Tip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(0x263245))
-            .text_color(rgb(0xffffff))
+            .bg(rgb(self.1.raised))
+            .text_color(rgb(self.1.text))
             .text_size(px(13.))
             .child(self.0.clone())
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Palette {
-    pub panel: u32,
-    pub canvas: u32,
-    pub text: u32,
-    hover: u32,
-}
+pub(super) use imageviewer_core::theme::Palette;
 
-impl Palette {
-    pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                panel: 0x25272c,
-                canvas: 0x17181c,
-                text: 0xf1f3fa,
-                hover: 0x3d414a,
-            }
-        } else {
-            Self {
-                panel: 0xffffff,
-                canvas: 0xeff1f5,
-                text: 0x232732,
-                hover: 0xe5e9f2,
-            }
+pub(super) fn image(
+    cache: &icons::Cache<std::sync::Arc<gpui::RenderImage>>,
+    svg: &'static [u8],
+    dark: bool,
+) -> gpui::Img {
+    img(cache.get(svg, dark, |mut rgba| {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
         }
-    }
+        let pixels = image::RgbaImage::from_raw(icons::SIZE, icons::SIZE, rgba).unwrap();
+        std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]))
+    }))
 }
 
 fn control(hover: u32) -> Div {
@@ -91,6 +84,7 @@ impl PhotoWindow {
         &self,
         width: f32,
         palette: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let viewer = &self.session.read(cx).viewer;
@@ -100,42 +94,66 @@ impl PhotoWindow {
             .as_ref()
             .and_then(|cmd| focus_index(&tools, cmd));
         let dark = viewer.dark();
+        let custom =
+            !self.fullscreen && matches!(window.window_decorations(), Decorations::Client { .. });
+        let compact = self.preview && custom && width < 620.;
         let mut bar = div()
-            .h(px(48.))
+            .id("toolbar")
+            .role(Role::Toolbar)
+            .aria_label(if self.preview { "预览" } else { "图库" })
+            .h(px(TOOLBAR_HEIGHT))
             .flex_shrink_0()
             .w_full()
             .flex()
             .items_center()
             .px_3()
             .gap_1()
-            .bg(rgb(palette.panel));
+            .when(compact, |bar| bar.gap_0().px_1())
+            .bg(rgb(palette.surface));
         for (i, tool) in tools.into_iter().enumerate() {
             if tool.command == Command::Label {
-                bar = bar.child(div().text_size(px(13.)).child(tool.label));
+                bar = bar.child(
+                    div()
+                        .id("position")
+                        .role(Role::Label)
+                        .aria_value(tool.label.clone())
+                        .text_size(px(13.))
+                        .truncate()
+                        .child(tool.label),
+                );
                 continue;
             }
-            if tool.command == Command::Show(Menu::More) {
-                bar = bar.child(div().flex_1());
+            if tool.command == Command::Run(Action::Help(false))
+                || (self.preview && tool.command == Command::Show(Menu::More))
+            {
+                bar = bar.child(div().flex_1().h_full().when(!self.fullscreen, |space| {
+                    space.on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                }));
             }
-            let primary = tool.command == Command::Run(Action::Folder);
-            let mut button = control(if primary { 0x1b57bf } else { palette.hover })
+            let mut button = control(palette.raised)
                 .id(("tool", i))
+                .role(Role::Button)
+                .aria_label(tool.label.clone())
+                .when(compact, |b| b.px(px(2.)))
+                .border_2()
+                .border_color(gpui::transparent_black())
+                .active(move |s| s.bg(rgb(palette.border)))
                 .when(self.menu.is_none() && focus == Some(i), |b| {
-                    b.border_2().border_color(rgb(0x488df1))
-                })
-                .when(primary, |b| b.bg(rgb(0x2667dc)).text_color(rgb(0xffffff)));
-            if let Some(svg) = tool.icon {
-                let handle = self.icons.get(svg, dark, |mut rgba| {
-                    for pixel in rgba.as_chunks_mut::<4>().0 {
-                        pixel.swap(0, 2);
-                    }
-                    let pixels =
-                        image::RgbaImage::from_raw(icons::SIZE, icons::SIZE, rgba).unwrap();
-                    std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)]))
+                    b.aria_active_descendant().border_color(rgb(palette.accent))
                 });
+            if let Command::Show(menu) = &tool.command {
+                button = button.aria_expanded(self.menu.is_some_and(|popup| popup.menu == *menu));
+            }
+            if let Some(svg) = tool.icon {
                 button = button
-                    .child(img(handle).size(px(20.)))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(tool.label.clone())).into());
+                    .child(image(&self.icons, svg, dark).size(px(20.)))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(tool.label.clone(), palette)).into());
             } else {
                 button = button.child(tool.label);
             }
@@ -149,11 +167,74 @@ impl PhotoWindow {
                         );
                     }));
             } else {
-                button = button.opacity(0.36).cursor_default();
+                button = button
+                    .aria_description("不可用")
+                    .opacity(0.36)
+                    .cursor_default();
             }
             bar = bar.child(button);
         }
+        if custom {
+            let controls = window.window_controls();
+            let (label, icon) = if window.is_maximized() {
+                ("还原", icons::RESTORE)
+            } else {
+                ("最大化", icons::MAXIMIZE)
+            };
+            let button = |label: &'static str, svg| {
+                control(palette.raised)
+                    .id(label)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .px(px(6.))
+                    .child(image(&self.icons, svg, dark).size(px(18.)))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(label.into(), palette)).into())
+            };
+            if controls.minimize {
+                bar = bar.child(
+                    button("最小化", icons::MINIMIZE).on_click(|_, w, _| w.minimize_window()),
+                );
+            }
+            if controls.maximize {
+                bar = bar.child(button(label, icon).on_click(|_, w, _| w.zoom_window()));
+            }
+            bar = bar.child(button("关闭", icons::CLOSE).on_click(|_, w, _| w.remove_window()));
+        }
         bar
+    }
+
+    pub(super) fn footer(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let viewer = &self.session.read(cx).viewer;
+        let status = viewer.status(self.preview);
+        let detail = viewer.status_detail(self.preview);
+        div()
+            .id("status")
+            .role(Role::Status)
+            .aria_label(format!("{status} {detail}"))
+            .flex()
+            .items_center()
+            .h(px(STATUS_HEIGHT))
+            .px_3()
+            .gap_3()
+            .text_size(px(13.))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(status),
+            )
+            .when(!detail.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .max_w(relative(0.6))
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .child(detail),
+                )
+            })
     }
 
     pub(super) fn popup(
@@ -174,10 +255,11 @@ impl PhotoWindow {
             .and_then(|cmd| focus_index(&items, cmd));
         let panel = div()
             .id("menu")
+            .role(Role::Menu)
             .max_h(size.height - px(56.))
             .w(px(270.))
             .p_1()
-            .bg(rgb(palette.panel))
+            .bg(rgb(palette.surface))
             .rounded_lg()
             .shadow_lg()
             .occlude()
@@ -189,9 +271,17 @@ impl PhotoWindow {
                 cx.notify();
             }))
             .children(items.into_iter().enumerate().map(|(i, item)| {
-                let button = control(palette.hover)
+                let button = control(palette.raised)
                     .id(("option", i))
-                    .when(focus == Some(i), |b| b.bg(rgb(palette.hover)))
+                    .role(Role::MenuItem)
+                    .aria_label(item.label.clone())
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .when(focus == Some(i), |b| {
+                        b.aria_active_descendant()
+                            .bg(rgb(palette.raised))
+                            .border_color(rgb(palette.accent))
+                    })
                     .child(div().truncate().child(item.label))
                     .when(matches!(item.command, Command::Show(_)), |b| b.child("  ›"));
                 if item.enabled {
@@ -199,12 +289,154 @@ impl PhotoWindow {
                         this.activate(item.command.clone(), popup.position, cx)
                     }))
                 } else {
-                    button.opacity(0.45).cursor_default()
+                    button
+                        .aria_description("不可用")
+                        .opacity(0.45)
+                        .cursor_default()
                 }
             }));
         anchored()
             .position(popup.position)
             .snap_to_window()
             .child(panel)
+    }
+}
+
+pub(super) fn scroll_dialog(scroll: &ScrollHandle, key: &str) -> bool {
+    let mut offset = scroll.offset();
+    let page = scroll.bounds().size.height;
+    offset.y = match key {
+        "up" => offset.y + px(28.),
+        "down" => offset.y - px(28.),
+        "pageup" => offset.y + page,
+        "pagedown" => offset.y - page,
+        "home" => px(0.),
+        "end" => -scroll.max_offset().y,
+        _ => return false,
+    };
+    scroll.set_offset(offset);
+    true
+}
+
+fn scroll_indicator(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |mut bounds, _, window, _| {
+            let overflow = scroll.max_offset().y;
+            if overflow > px(0.) {
+                let height = bounds.size.height;
+                let scale = height / (height + overflow);
+                bounds.origin.y -= scroll.offset().y * scale;
+                bounds.size.height = height * scale;
+                window.paint_quad(gpui::fill(bounds, rgb(p.scrollbar)));
+            }
+        },
+    )
+    .absolute()
+    .right_0()
+    .top_0()
+    .h_full()
+    .w(px(4.))
+}
+
+fn shortcut_row(action: &'static str, keys: &'static str) -> Div {
+    div()
+        .flex()
+        .gap_3()
+        .py(px(3.))
+        .child(div().w(relative(0.42)).flex_shrink_0().child(action))
+        .child(div().flex_1().min_w_0().child(keys))
+}
+
+impl PhotoWindow {
+    pub(super) fn modal(
+        &self,
+        dialog: &imageviewer_core::viewer::Dialog,
+        p: Palette,
+        size: Size<Pixels>,
+        scroll: Option<&ScrollHandle>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let layer = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000066));
+        let Some(scroll) = scroll else {
+            return layer;
+        };
+        let mut row = div().flex().justify_end().gap_2();
+        for (alt, label) in dialog.buttons() {
+            row = row.child(
+                control(p.border)
+                    .id(label)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .bg(rgb(p.raised))
+                    .border_2()
+                    .border_color(rgb(p.border))
+                    .when(alt == dialog.alternate, |button| {
+                        button.aria_active_descendant().border_color(rgb(p.accent))
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.dispatch(Action::Respond(alt), cx)),
+                    )
+                    .child(label),
+            );
+        }
+        let mut panel = div()
+            .id("dialog")
+            .role(Role::Dialog)
+            .aria_label(dialog.title())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(p.surface))
+            .child(div().text_size(px(17.)).child(dialog.title()));
+        let mut body = div()
+            .id("dialog-body")
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .pr_2();
+        if let Some(rows) = dialog.rows() {
+            panel = panel.w(px(600.).min(size.width - px(24.))).child(
+                shortcut_row("操作", "快捷键")
+                    .text_color(rgb(p.muted))
+                    .pr_2()
+                    .border_b_1()
+                    .border_color(rgb(p.border)),
+            );
+            body = body
+                .max_h(size.height - px(160.))
+                .children(rows.enumerate().map(|(i, (action, keys))| {
+                    shortcut_row(action, keys)
+                        .id(("shortcut", i))
+                        .role(Role::Label)
+                        .aria_value(format!("{action} {keys}"))
+                }));
+        } else {
+            panel = panel.w(px(440.).min(size.width - px(24.)));
+            let prompt = dialog.body();
+            body = body
+                .role(Role::Label)
+                .aria_value(prompt.clone())
+                .max_h(size.height - px(120.))
+                .child(prompt);
+        }
+        layer.child(
+            panel
+                .child(
+                    div()
+                        .relative()
+                        .child(body)
+                        .child(scroll_indicator(scroll.clone(), p)),
+                )
+                .child(row),
+        )
     }
 }

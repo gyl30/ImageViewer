@@ -170,8 +170,12 @@ impl canvas::Program<Message> for Surface {
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let palette = theme.extended_palette();
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), palette.background.weak.color);
+        let palette = crate::style::palette(theme);
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            bounds.size(),
+            crate::style::color(palette.surface),
+        );
         for card in &self.cards {
             let area = rect(card);
             if !self.preview && card.selected {
@@ -179,7 +183,7 @@ impl canvas::Program<Message> for Surface {
                 frame.fill_rectangle(
                     outline.position(),
                     outline.size(),
-                    palette.primary.strong.color,
+                    crate::style::color(palette.accent),
                 );
             }
             if let Some(image) = &card.image {
@@ -188,7 +192,7 @@ impl canvas::Program<Message> for Surface {
                 frame.fill_rectangle(
                     area.position(),
                     area.size(),
-                    palette.background.strong.color,
+                    crate::style::color(palette.raised),
                 );
             }
         }

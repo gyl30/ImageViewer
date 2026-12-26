@@ -5,9 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-imageviewer-core.workspace = true
+imageviewer-core = { workspace = true, features = ["x11"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
-slint = { version = "1.18", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
+slint = { version = "1.18", default-features = false, features = ["std", "accessibility", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
 
 [lints.rust]
 unsafe_code = "deny"

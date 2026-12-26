@@ -25,6 +25,7 @@ pub struct Geometry {
     pub size: Option<[f32; 2]>,
     pub position: Option<[f32; 2]>,
     pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 impl Geometry {
@@ -73,6 +74,7 @@ impl Settings {
             .and_then(|p| fs::read(p).ok())
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
+        settings.dark.get_or_insert_with(crate::theme::system_dark);
         settings.gallery_window.validate();
         settings.preview_window.validate();
         settings.prune();

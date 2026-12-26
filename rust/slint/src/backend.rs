@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::{Entry, Screen, Tile};
+use crate::{Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
 use imageviewer_core::{
     icons,
     viewer::{
@@ -22,24 +22,42 @@ use std::{
     time::Duration,
 };
 
+fn icon(cache: &icons::Cache<Image>, svg: &'static [u8], dark: bool) -> Image {
+    cache.get(svg, dark, |rgba| {
+        Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+            &rgba,
+            icons::SIZE,
+            icons::SIZE,
+        ))
+    })
+}
+
+fn colors(dark: bool) -> Colors {
+    let p = imageviewer_core::theme::Palette::new(dark);
+    let color = |v: u32| slint::Color::from_argb_encoded(0xff000000 | v);
+    Colors {
+        surface: color(p.surface),
+        raised: color(p.raised),
+        text: color(p.text),
+        muted: color(p.muted),
+        border: color(p.border),
+        accent: color(p.accent),
+        on_accent: color(p.on_accent),
+    }
+}
+
 fn entries(items: &[Tool], icons: &icons::Cache<Image>, dark: bool) -> ModelRc<Entry> {
     ModelRc::new(VecModel::from_iter(items.iter().map(|item| {
         let icon = item
             .icon
-            .map(|svg| {
-                icons.get(svg, dark, |rgba| {
-                    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                        &rgba,
-                        icons::SIZE,
-                        icons::SIZE,
-                    ))
-                })
-            })
+            .map(|svg| icon(icons, svg, dark))
             .unwrap_or_default();
         Entry {
             label: if item.icon.is_none()
-                && matches!(item.command, Command::Show(Menu::Interval | Menu::Display))
-            {
+                && matches!(
+                    item.command,
+                    Command::Show(Menu::Interval | Menu::Display | Menu::Sort)
+                ) {
                 format!("{}  ›", item.label).into()
             } else {
                 item.label.as_str().into()
@@ -65,7 +83,10 @@ impl Controls {
         ui.set_options(entries(&options, &self.icons, v.dark()));
         self.options.replace(options);
         self.menu.set(Some(menu));
-        ui.set_menu_right(matches!(menu, Menu::More | Menu::Interval | Menu::Context));
+        ui.set_menu_right(matches!(
+            menu,
+            Menu::More | Menu::Interval | Menu::Context | Menu::Sort
+        ));
         ui.set_cursor_index(-1);
         ui.set_menu_open(true);
     }
@@ -157,6 +178,24 @@ impl Controller {
         let app = self.clone();
         screen.on_resize(move || app.wake());
         let app = self.clone();
+        screen.on_folder(move || app.act(Action::Folder));
+        let app = self.clone();
+        screen.on_answer(move |alt| app.act(Action::Respond(alt)));
+        let weak = screen.as_weak();
+        screen.on_drag_window(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().with_winit_window(|native| {
+                    let _ = native.drag_window();
+                });
+            }
+        });
+        let weak = screen.as_weak();
+        screen.on_maximize(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().set_maximized(!ui.window().is_maximized());
+            }
+        });
+        let app = self.clone();
         let buttons = controls.clone();
         let weak = screen.as_weak();
         screen.on_tool(move |i, menu| {
@@ -215,6 +254,11 @@ impl Controller {
                 return false;
             };
             let key = key_name(&text);
+            if app.viewer.borrow_mut().dialog_key(preview, &key) {
+                app.dirty.set(true);
+                app.wake();
+                return true;
+            }
             if let Some(menu) = Menu::shortcut(&key, ctrl, alt, preview) {
                 controls.show(&ui, &app.viewer.borrow(), menu);
                 return true;
@@ -257,16 +301,43 @@ impl Controller {
             handled
         });
         let app = self.clone();
+        let weak = screen.as_weak();
+        #[cfg(target_os = "linux")]
+        let restore_position = Cell::new(None);
         screen.window().on_winit_window_event(move |window, event| {
+            if preview
+                && let WindowEvent::CursorMoved { position, .. } = event
+                && let Some(ui) = weak.upgrade()
+                && ui.get_immersive()
+            {
+                let y = position.y / f64::from(window.scale_factor());
+                if let Some(show) = imageviewer_core::layout::reveal_bars(y as f32) {
+                    ui.set_reveal(show);
+                }
+            }
             if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
                 && let Ok(mut viewer) = app.viewer.try_borrow_mut()
-                && !(preview && viewer.fullscreen())
             {
                 window.with_winit_window(|native| {
+                    if preview && viewer.fullscreen() {
+                        #[cfg(target_os = "linux")]
+                        restore_position.set(viewer.geometry(true).position);
+                        return;
+                    }
                     if native.fullscreen().is_some() || native.is_minimized() == Some(true) {
                         return;
                     }
                     let scale = native.scale_factor();
+                    #[cfg(target_os = "linux")]
+                    if matches!(event, WindowEvent::Resized(_))
+                        && let Some(pos) = restore_position.take()
+                    {
+                        imageviewer_core::platform::x11::restore_outer_position(
+                            native,
+                            scale as f32,
+                            pos,
+                        );
+                    }
                     let size = native.inner_size().to_logical::<f32>(scale);
                     let pos = native
                         .outer_position()
@@ -381,18 +452,6 @@ impl Window {
     }
 
     fn refresh(&mut self, viewer: &mut Viewer, dirty: bool) -> Result<(), slint::PlatformError> {
-        if self.preview && !viewer.has_preview() {
-            self.screen.set_cursor_index(-1);
-            self.screen.set_menu_open(false);
-            if self.screen.window().is_visible() {
-                self.screen.hide()?;
-            }
-            if !self.images.is_empty() {
-                self.images.clear();
-                self.tiles.clear();
-            }
-            return Ok(());
-        }
         // 窗口首次显示前 Slint 可能只提供最小尺寸。先显示再读取实际画布。
         if !self.screen.window().is_visible() {
             let saved = *viewer.geometry(self.preview);
@@ -425,10 +484,55 @@ impl Window {
                 .set_tools(entries(&tools, &self.controls.icons, viewer.dark()));
             self.controls.tools.replace(tools);
         }
-        self.screen.set_dark(viewer.dark());
+        let dark = viewer.dark();
+        self.screen.set_dark(dark);
+        self.screen.set_colors(colors(dark));
+        self.screen.set_prompt(match viewer.dialog() {
+            Some(d) if d.preview == self.preview => {
+                let rows = d.rows().map(|rows| {
+                    ModelRc::new(VecModel::from_iter(rows.map(|(action, keys)| Shortcut {
+                        action: action.into(),
+                        keys: keys.into(),
+                    })))
+                });
+                Prompt {
+                    blocked: true,
+                    title: d.title().into(),
+                    body: d.body().into(),
+                    rows: rows.unwrap_or_default(),
+                    buttons: ModelRc::new(VecModel::from_iter(d.buttons().map(
+                        |(alternate, label)| Response {
+                            alternate,
+                            label: label.into(),
+                        },
+                    ))),
+                    alternate: d.alternate,
+                }
+            }
+            Some(_) => Prompt {
+                blocked: true,
+                ..Default::default()
+            },
+            None => Prompt::default(),
+        });
+        if !self.preview {
+            if let Some((title, button)) = viewer.welcome() {
+                self.screen.set_welcome_title(title.into());
+                self.screen.set_welcome_button(button.into());
+                self.screen
+                    .set_formats(imageviewer_core::theme::FORMATS_HINT.into());
+                self.screen
+                    .set_welcome_icon(icon(&self.controls.icons, icons::IMAGE, dark));
+            } else {
+                self.screen.set_welcome_title(Default::default());
+            }
+        }
         self.screen.set_caption(viewer.title(self.preview).into());
         if self.preview {
             let full = viewer.fullscreen();
+            if self.screen.get_immersive() != full {
+                self.screen.set_reveal(false);
+            }
             self.screen.set_immersive(full);
             if full != self.screen.window().is_fullscreen() {
                 self.screen.window().set_fullscreen(full);
@@ -444,6 +548,8 @@ impl Window {
             };
             self.set_tiles(cards);
         }
+        self.screen
+            .set_detail(viewer.status_detail(self.preview).into());
         self.screen.set_status(viewer.status(self.preview).into());
         Ok(())
     }
@@ -459,7 +565,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         zoom_delta: Cell::default(),
     });
     let mut gallery = Window::new(&app, false)?;
-    let mut preview = Window::new(&app, true)?;
+    let mut preview: Option<Window> = None;
     gallery.refresh(&mut app.viewer.borrow_mut(), true)?;
 
     let state = app.clone();
@@ -476,7 +582,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let dirty = app.dirty.replace(false) || zoom != 0.;
             if let Err(error) = gallery
                 .refresh(&mut viewer, dirty || updates.gallery)
-                .and_then(|_| preview.refresh(&mut viewer, dirty || updates.preview))
+                .and_then(|_| {
+                    if !viewer.has_preview() {
+                        if let Some(window) = preview.take() {
+                            window.screen.hide()?;
+                        }
+                        return Ok(());
+                    }
+                    let window = match &mut preview {
+                        Some(window) => window,
+                        None => preview.insert(Window::new(&app, true)?),
+                    };
+                    window.refresh(&mut viewer, dirty || updates.preview)
+                })
             {
                 eprintln!("窗口更新失败，{error}");
                 let _ = slint::quit_event_loop();

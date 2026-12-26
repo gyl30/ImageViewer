@@ -1,12 +1,15 @@
+#[cfg(target_os = "linux")]
+mod accessibility;
 mod input;
+mod style;
 mod surface;
 mod toolbar;
 
 use std::{cell::Cell, time::Duration};
 
 use iced::{
-    Alignment, Element, Fill, Point, Size, Subscription, Task, Theme, event, keyboard, time,
-    widget::{canvas, column, container, text},
+    Alignment, Element, Fill, Point, Size, Subscription, Task, event, keyboard, time,
+    widget::{canvas, column, container},
     window,
 };
 use imageviewer_core::{
@@ -16,8 +19,7 @@ use imageviewer_core::{
 use surface::Surface;
 use toolbar::Popup;
 
-const STATUS_HEIGHT: f32 = 30.;
-const TOOLBAR_HEIGHT: f32 = 48.;
+use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let viewer = Cell::new(Some(Viewer::new()?));
@@ -27,13 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         App::view,
     )
     .title(|app: &App, id| app.viewer.title(id != app.gallery.id))
-    .theme(|app: &App, _| {
-        if app.viewer.dark() {
-            Theme::Dark
-        } else {
-            Theme::Light
-        }
-    })
+    .theme(|app: &App, _| style::theme(app.viewer.dark()))
     .subscription(App::subscription)
     .run()?;
     Ok(())
@@ -41,6 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[derive(Debug, Clone)]
 enum Message {
+    #[cfg(target_os = "linux")]
+    Accessibility(window::Id, accessibility::Event),
     Tick,
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -48,6 +46,8 @@ enum Message {
     Moved(window::Id, Point),
     Bounds(window::Id, Size, Option<Point>, bool),
     Close(window::Id),
+    Drag(window::Id),
+    ToggleMaximize(window::Id),
     ShowControls(bool),
     Context {
         preview: bool,
@@ -60,9 +60,13 @@ enum Message {
 }
 
 struct Window {
+    #[cfg(target_os = "linux")]
+    accessibility: accessibility::Accessibility,
     id: window::Id,
     size: Size,
     surface: Surface,
+    #[cfg(target_os = "linux")]
+    restore_position: Option<[f32; 2]>,
 }
 
 impl Window {
@@ -80,13 +84,27 @@ impl Window {
             exit_on_close_request: false,
             ..Default::default()
         });
+        let task = if preview && saved.fullscreen {
+            task.then(|id| window::set_mode(id, window::Mode::Fullscreen))
+        } else {
+            task.discard()
+        };
+        #[cfg(target_os = "linux")]
+        let (accessibility, task) = {
+            let (adapter, events) = accessibility::Accessibility::open(id);
+            (adapter, Task::batch([task, events]))
+        };
         (
             Self {
+                #[cfg(target_os = "linux")]
+                accessibility,
                 id,
                 size,
                 surface: Surface::new(preview),
+                #[cfg(target_os = "linux")]
+                restore_position: None,
             },
-            task.discard(),
+            task,
         )
     }
 
@@ -142,6 +160,17 @@ impl App {
         key: &str,
         mods: keyboard::Modifiers,
     ) -> Option<Task<Message>> {
+        if let Some(dialog) = self.viewer.dialog() {
+            if dialog.preview != preview {
+                return None;
+            }
+            let window = if preview {
+                self.preview.as_ref()?
+            } else {
+                &self.gallery
+            };
+            return toolbar::scroll_dialog(key, window.size);
+        }
         let ctrl = mods.control() || mods.command();
         if let Some(menu) = Menu::shortcut(key, ctrl, mods.alt(), preview) {
             self.cursor = None;
@@ -153,7 +182,7 @@ impl App {
             return Some(Task::none());
         }
         if ctrl && key == "c" {
-            return Some(self.update(Message::CopyPath(preview)));
+            return Some(self.handle(Message::CopyPath(preview)));
         }
         let popup = self.context.filter(|p| p.preview == preview);
         let focus = self
@@ -190,45 +219,92 @@ impl App {
                     return Some(Task::none());
                 }
                 Navigation::Activate(c) => {
-                    let source = popup.unwrap_or(Popup {
-                        preview,
-                        menu: Menu::More,
-                        position: Point::new(112., 44.),
-                    });
-                    if let Some(msg) = source.message(c) {
-                        return Some(self.update(msg));
+                    if let Some(msg) = self.command_message(preview, c) {
+                        return Some(self.handle(msg));
                     }
                 }
-                Navigation::Dismiss => return Some(self.update(Message::Dismiss)),
+                Navigation::Dismiss => return Some(self.handle(Message::Dismiss)),
                 Navigation::Pass => {}
             }
         }
         None
     }
 
+    fn command_message(&self, preview: bool, command: Command) -> Option<Message> {
+        self.context
+            .filter(|p| p.preview == preview)
+            .unwrap_or(Popup {
+                preview,
+                menu: Menu::More,
+                position: Point::new(112., 44.),
+            })
+            .message(command)
+    }
+
+    fn preview_controls(&self) -> bool {
+        !self.viewer.fullscreen()
+            || self.reveal
+            || matches!(self.cursor, Some((true, _)))
+            || self.context.is_some_and(|p| p.preview)
+    }
+
+    fn refresh_preview(&mut self) {
+        let controls = self.preview_controls();
+        if let Some(window) = &mut self.preview {
+            let size = window.viewport(controls);
+            window
+                .surface
+                .replace(self.viewer.preview(size.width, size.height));
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
+        if matches!(message, Message::ShowControls(show) if self.reveal == show) {
+            return Task::none();
+        }
+        let task = self.handle(message);
+        #[cfg(target_os = "linux")]
+        self.update_accessibility();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         let was_fullscreen = self.viewer.fullscreen();
-        let mut bounds = Task::none();
+        let mut effect = Task::none();
         let mut focus_preview = false;
         let mut refresh_gallery = true;
         let mut refresh_preview = true;
-        if let Message::Key(id, key, mods) = &message
-            && let Some(task) = self.control_key(*id != self.gallery.id, key, *mods)
-        {
-            return task;
+        if let Message::Key(id, key, mods) = &message {
+            let controls = self.preview_controls();
+            if let Some(task) = self.control_key(*id != self.gallery.id, key, *mods) {
+                if controls != self.preview_controls() {
+                    self.refresh_preview();
+                }
+                return task;
+            }
         }
-        if !matches!(
+        let dialog_title = self.viewer.dialog().map(|d| d.title());
+        if matches!(
             message,
-            Message::Tick
-                | Message::ShowControls(_)
-                | Message::Resized(_, _)
-                | Message::Bounds(..)
-                | Message::Moved(..)
+            Message::Action(_)
+                | Message::Close(_)
+                | Message::Context { .. }
+                | Message::ShowMenu(_)
+                | Message::Dismiss
+                | Message::CopyPath(_)
         ) {
             self.context = None;
             self.cursor = None;
         }
         match message {
+            #[cfg(target_os = "linux")]
+            Message::Accessibility(id, event) => {
+                return self
+                    .accessibility_event(id, event)
+                    .map_or_else(Task::none, |msg| self.handle(msg));
+            }
+            Message::Drag(id) => return window::drag(id),
+            Message::ToggleMaximize(id) => return window::toggle_maximize(id),
             Message::Bounds(id, size, pos, maximized) => {
                 let preview = id != self.gallery.id;
                 if !preview
@@ -253,13 +329,10 @@ impl App {
                 }
                 return Task::none();
             }
-            Message::ShowMenu(popup) => {
-                self.context = Some(popup);
-                return Task::none();
-            }
-            Message::Dismiss => return Task::none(),
+            Message::ShowMenu(popup) => self.context = Some(popup),
+            Message::Dismiss => {}
             Message::CopyPath(preview) => {
-                return self
+                effect = self
                     .viewer
                     .current(preview)
                     .map_or_else(Task::none, |path| {
@@ -274,7 +347,6 @@ impl App {
                 if !preview && let Some(i) = index {
                     self.viewer.dispatch(Action::Select(i));
                 }
-                self.cursor = None;
                 self.context = Some(Popup {
                     preview,
                     position,
@@ -300,6 +372,7 @@ impl App {
             }
             Message::Key(id, key, modifiers) => {
                 let preview = id != self.gallery.id;
+                let modal = self.viewer.dialog().is_some();
                 if !self.viewer.key(
                     &key,
                     modifiers.command() || modifiers.control(),
@@ -309,7 +382,9 @@ impl App {
                 ) {
                     return Task::none();
                 }
-                focus_preview = !preview && matches!(key.as_str(), "enter" | "space");
+                self.cursor = None;
+                self.context = None;
+                focus_preview = !preview && !modal && matches!(key.as_str(), "enter" | "space");
             }
             Message::Action(action) => {
                 focus_preview = matches!(action, Action::Preview(_));
@@ -321,13 +396,24 @@ impl App {
                 } else if let Some(window) = self.preview.as_mut().filter(|window| window.id == id)
                 {
                     window.size = size;
+                    #[cfg(target_os = "linux")]
+                    if let Some(pos) = window.restore_position.take() {
+                        effect = window::scale_factor(id).then(move |scale| {
+                            window::run(id, move |handle| {
+                                imageviewer_core::platform::x11::restore_outer_position(
+                                    handle, scale, pos,
+                                );
+                            })
+                            .discard()
+                        });
+                    }
                 }
                 if id == self.gallery.id || !was_fullscreen {
-                    bounds =
-                        window::is_maximized(id).map(move |m| Message::Bounds(id, size, None, m));
+                    effect = effect.chain(
+                        window::is_maximized(id).map(move |m| Message::Bounds(id, size, None, m)),
+                    );
                 }
             }
-            Message::ShowControls(show) if show == self.reveal => return Task::none(),
             Message::ShowControls(show) => self.reveal = show,
         }
 
@@ -335,7 +421,7 @@ impl App {
         if fullscreen != was_fullscreen {
             self.reveal = false;
         }
-        let task = match (&self.preview, self.viewer.has_preview()) {
+        let task = match (&mut self.preview, self.viewer.has_preview()) {
             (None, true) => {
                 let (window, open) = Window::open(&mut self.viewer, true);
                 self.preview = Some(window);
@@ -346,14 +432,21 @@ impl App {
                 self.preview = None;
                 Task::batch([window::close(id), window::gain_focus(self.gallery.id)])
             }
-            (Some(window), true) if fullscreen != was_fullscreen => window::set_mode(
-                window.id,
-                if fullscreen {
-                    window::Mode::Fullscreen
-                } else {
-                    window::Mode::Windowed
-                },
-            ),
+            (Some(window), true) if fullscreen != was_fullscreen => {
+                #[cfg(target_os = "linux")]
+                {
+                    window.restore_position =
+                        self.viewer.geometry(true).position.filter(|_| !fullscreen);
+                }
+                window::set_mode(
+                    window.id,
+                    if fullscreen {
+                        window::Mode::Fullscreen
+                    } else {
+                        window::Mode::Windowed
+                    },
+                )
+            }
             (Some(window), true) if focus_preview => window::gain_focus(window.id),
             _ => Task::none(),
         };
@@ -363,13 +456,17 @@ impl App {
                 .surface
                 .replace(self.viewer.gallery(size.width, size.height));
         }
-        if refresh_preview && let Some(window) = &mut self.preview {
-            let size = window.viewport(!fullscreen || self.reveal);
-            window
-                .surface
-                .replace(self.viewer.preview(size.width, size.height));
+        if refresh_preview {
+            self.refresh_preview();
         }
-        Task::batch([task, bounds])
+        let reset = if let (Some(title), Some(dialog)) = (dialog_title, self.viewer.dialog())
+            && title != dialog.title()
+        {
+            toolbar::reset_dialog()
+        } else {
+            Task::none()
+        };
+        Task::batch([task, effect, reset])
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
@@ -388,32 +485,21 @@ impl App {
             .filter(|(owner, _)| *owner == preview)
             .map(|(_, command)| command);
         let picture: Element<'_, Message> = if window.surface.empty() {
-            let prompt = if preview {
-                self.viewer.status(true)
-            } else {
-                "将文件夹或图片拖到这里，或按 Ctrl+O 打开文件夹".to_owned()
-            };
-            iced::widget::center(text(prompt).size(17)).into()
+            toolbar::welcome(&self.viewer, &self.icons, preview)
         } else {
             canvas(&window.surface).width(Fill).height(Fill).into()
         };
         let fullscreen = preview && self.viewer.fullscreen();
         let mut content = column![];
-        if !fullscreen
-            || self.reveal
-            || focus.is_some()
-            || self.context.is_some_and(|p| p.preview == preview)
-        {
-            let toolbar = toolbar::view(
+        if !preview || self.preview_controls() {
+            let (toolbar, status) = toolbar::bars(
                 &self.viewer,
+                id,
                 preview,
                 window.size.width,
                 &self.icons,
                 focus.filter(|_| self.context.is_none()),
             );
-            let status = text(self.viewer.status(preview))
-                .wrapping(text::Wrapping::None)
-                .size(13);
             content = content
                 .push(
                     container(toolbar)
@@ -422,16 +508,12 @@ impl App {
                         .align_y(Alignment::Center),
                 )
                 .push(picture)
-                .push(
-                    container(status)
-                        .width(Fill)
-                        .clip(true)
-                        .padding([0, 12])
-                        .height(STATUS_HEIGHT)
-                        .align_y(Alignment::Center),
-                );
+                .push(status);
         } else {
             content = content.push(picture);
+        }
+        if let Some(d) = self.viewer.dialog() {
+            return toolbar::modal(content.into(), d, preview, window.size);
         }
         if let Some(popup) = self.context
             && popup.preview == preview
@@ -442,11 +524,9 @@ impl App {
             let reveal = self.reveal;
             iced::widget::mouse_area(content)
                 .on_move(move |point| {
-                    Message::ShowControls(if reveal {
-                        point.y < TOOLBAR_HEIGHT + 12.
-                    } else {
-                        point.y <= 8.
-                    })
+                    Message::ShowControls(
+                        imageviewer_core::layout::reveal_bars(point.y).unwrap_or(reveal),
+                    )
                 })
                 .into()
         } else {

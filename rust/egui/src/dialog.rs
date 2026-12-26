@@ -18,8 +18,8 @@ impl Wake for Repaint {
 
 pub enum Dialog {
     Picker(Pin<Box<dyn Future<Output = Option<rfd::FileHandle>>>>),
-    Help,
-    Confirm(PathBuf),
+    Help { offset: f32 },
+    Confirm { path: PathBuf, initial: bool },
     Moving(mpsc::Receiver<(PathBuf, std::io::Result<()>)>),
     Error(String),
 }
@@ -93,9 +93,9 @@ impl Dialog {
                         }
                     };
                 }
-                Self::Help => shortcuts(ui, preview),
-                Self::Confirm(path) => {
-                    ui.set_max_width(460.);
+                Self::Help { offset } => shortcuts(ui, preview, offset),
+                Self::Confirm { path, .. } => {
+                    ui.set_max_width((ctx.content_rect().width() - 54.).clamp(240., 460.));
                     ui.heading("移到回收站");
                     ui.label(format!("确认将 “{}” 移到回收站吗？", name(path)));
                 }
@@ -105,19 +105,28 @@ impl Dialog {
                 }
             }
             let result = ui
-                .horizontal(|ui| {
-                    if let Self::Confirm(path) = self {
-                        if ui.button("取消").clicked() {
+                .allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if let Self::Confirm { path, initial } = self {
+                            let cancel = ui.button("取消");
+                            let trash = ui.button("移到回收站");
+                            if std::mem::take(initial) {
+                                cancel.request_focus();
+                            }
+                            if cancel.clicked() {
+                                return Some(Action::Dismiss);
+                            }
+                            if trash.clicked() {
+                                return Some(Action::ConfirmTrash(path.clone()));
+                            }
+                        } else if ui.button("关闭").clicked() {
                             return Some(Action::Dismiss);
                         }
-                        if ui.button("移到回收站").clicked() {
-                            return Some(Action::ConfirmTrash(path.clone()));
-                        }
-                    } else if ui.button("关闭").clicked() {
-                        return Some(Action::Dismiss);
-                    }
-                    None
-                })
+                        None
+                    },
+                )
                 .inner;
             ui.add_space(6.);
             result
@@ -130,53 +139,53 @@ impl Dialog {
     }
 }
 
-fn shortcuts(ui: &mut Ui, preview: bool) {
-    const GALLERY: &[(&str, &str)] = &[
-        ("打开文件夹 / 图片", "Ctrl+O / Ctrl+Shift+O"),
-        ("最近打开", "Ctrl+Alt+O、Alt+1…9"),
-        ("选择图片", "方向键、Home / End"),
-        ("打开选择", "Enter / Space"),
-        ("滚动", "J / K、G / Shift+G"),
-    ];
-    const PREVIEW: &[(&str, &str)] = &[
-        (
-            "上一张 / 下一张",
-            "H / L、← / →、Backspace / Space、鼠标侧键",
-        ),
-        ("首张 / 末张", "Home / End"),
-        ("返回图库", "Q / Esc"),
-        ("放大 / 缩小", "+ / -、Ctrl+滚轮"),
-        ("翻图 / 滚动画面", "滚轮，图片完整显示时翻图"),
-        ("原始大小 / 适应窗口", "双击"),
-        ("适应窗口 / 1:1 / 适应宽度", "Ctrl+0 / Ctrl+1 / Ctrl+2"),
-        ("左转 / 右转", "Ctrl+L / Ctrl+R"),
-        ("水平 / 垂直翻转", "Ctrl+H / Ctrl+Shift+H"),
-        ("幻灯片", "F5"),
-        ("全屏", "F11 / F，鼠标移到顶部显示工具栏"),
-    ];
+fn shortcuts(ui: &mut Ui, preview: bool, offset: &mut f32) {
+    use egui::Key;
+    use imageviewer_core::viewer::shortcuts::{COMMON, GALLERY, PREVIEW};
+    let rect = ui.ctx().content_rect();
+    let width = (rect.width() - 54.).clamp(250., 580.);
+    ui.set_width(width);
     ui.heading("快捷键");
-    egui::ScrollArea::both()
-        .max_height(ui.ctx().content_rect().height() * 0.72)
+    let height = (rect.height() - 130.).clamp(100., 560.);
+    let step = ui.text_style_height(&egui::TextStyle::Body) + 8.;
+    let result = egui::ScrollArea::vertical()
+        .max_height(height)
+        .animated(false)
+        .vertical_scroll_offset(*offset)
         .show(ui, |ui| {
-            egui::Grid::new("keys").spacing([18., 8.]).show(ui, |ui| {
-                for (scope, rows) in [
-                    ("图库", GALLERY),
-                    ("预览", PREVIEW),
-                    (
-                        "通用",
-                        &[("移到回收站", "Delete"), ("显示快捷键", "F1")][..],
-                    ),
-                ] {
-                    if preview && scope == "图库" {
-                        continue;
+            egui::Grid::new("keys")
+                .max_col_width((width - 76.) / 2.)
+                .spacing([12., 8.])
+                .show(ui, |ui| {
+                    for (scope, rows) in [("图库", GALLERY), ("预览", PREVIEW), ("通用", COMMON)]
+                    {
+                        if preview && scope == "图库" {
+                            continue;
+                        }
+                        for (i, (action, keys)) in rows.iter().enumerate() {
+                            ui.strong(if i == 0 { scope } else { "" });
+                            ui.label(*action);
+                            ui.label(*keys);
+                            ui.end_row();
+                        }
                     }
-                    for (i, (action, keys)) in rows.iter().enumerate() {
-                        ui.strong(if i == 0 { scope } else { "" });
-                        ui.label(*action);
-                        ui.label(*keys);
-                        ui.end_row();
-                    }
-                }
+                });
+            let extent = ui.min_rect().height();
+            let delta = ui.input(|i| {
+                [
+                    (Key::ArrowUp, step),
+                    (Key::ArrowDown, -step),
+                    (Key::PageUp, height),
+                    (Key::PageDown, -height),
+                    (Key::Home, extent),
+                    (Key::End, -extent),
+                ]
+                .into_iter()
+                .find_map(|(key, dy)| i.key_pressed(key).then_some(dy))
             });
+            if let Some(dy) = delta {
+                ui.scroll_with_delta(egui::vec2(0., dy));
+            }
         });
+    *offset = result.state.offset.y;
 }

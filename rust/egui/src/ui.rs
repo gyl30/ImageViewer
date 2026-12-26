@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 use icons::raster;
 pub use imageviewer_core::icons;
+use imageviewer_core::theme;
 
 fn load_font(ctx: &Context) {
     let mut db = fontdb::Database::new();
@@ -62,26 +63,26 @@ pub fn init(ctx: &Context, dark: Option<bool>) {
             style.text_styles.insert(role, FontId::proportional(15.));
         }
         let v = &mut style.visuals;
-        let (surface, raised, text, border, accent) = if v.dark_mode {
-            (0x191d24, 0x282f3a, 0xe6ecf5, 0x3c4758, 0x65adff)
-        } else {
-            (0xf4f6f8, 0xe7ecf2, 0x28374a, 0xccd5e0, 0x246fc4)
+        let p = theme::Palette::new(v.dark_mode);
+        let color = |n: u32| {
+            let [_, r, g, b] = n.to_be_bytes();
+            Color32::from_rgb(r, g, b)
         };
-        let color = |n: u32| Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
-        v.panel_fill = color(surface);
-        v.window_fill = color(surface);
-        v.widgets.noninteractive.bg_stroke.color = color(border);
-        v.widgets.noninteractive.fg_stroke.color = color(text);
-        v.widgets.inactive.fg_stroke.color = color(text);
-        v.widgets.inactive.weak_bg_fill = color(raised);
-        v.widgets.hovered.weak_bg_fill = color(border);
-        v.selection.bg_fill = color(accent);
-        v.selection.stroke.color = if v.dark_mode {
-            color(0x10151e)
-        } else {
-            Color32::WHITE
-        };
-        v.hyperlink_color = color(accent);
+        v.panel_fill = color(p.surface);
+        v.window_fill = color(p.surface);
+        v.weak_text_color = Some(color(p.muted));
+        v.widgets.noninteractive.bg_stroke.color = color(p.border);
+        v.widgets.noninteractive.fg_stroke.color = color(p.text);
+        v.widgets.inactive.fg_stroke.color = color(p.text);
+        v.widgets.inactive.weak_bg_fill = color(p.raised);
+        v.widgets.hovered.weak_bg_fill = color(p.raised);
+        v.widgets.hovered.fg_stroke.color = color(p.text);
+        v.widgets.hovered.bg_stroke.color = color(p.accent);
+        v.widgets.active.weak_bg_fill = color(p.border);
+        v.widgets.active.fg_stroke.color = color(p.text);
+        v.selection.bg_fill = color(p.accent);
+        v.selection.stroke.color = color(p.on_accent);
+        v.hyperlink_color = color(p.accent);
     });
 }
 
@@ -140,6 +141,8 @@ pub fn icon_button(ui: &mut Ui, svg: &'static [u8], tip: &str) -> Response {
                 .min_size(Vec2::splat(30.)),
         )
         .on_hover_text(tip);
+    button
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), tip));
     // 键盘激活按钮后，图库和预览不能再次用同一按键打开或切换图片。
     if button.has_focus() && button.clicked() {
         ui.input_mut(|input| {
@@ -257,7 +260,11 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
             if !i.focused {
                 return;
             }
-            if i.key_pressed(Key::F1) {
+            if i.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+                    key: Key::F1, pressed: true, modifiers, ..
+                } if modifiers.is_none())
+            }) {
                 action = Some(Action::Help);
             }
             if (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::O) {
@@ -294,7 +301,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
     egui::Panel::top("toolbar").exact_size(44.).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             if ui
-                .add(Button::new("打开文件夹").frame_when_inactive(false))
+                .add(Button::new("打开").frame_when_inactive(false))
                 .on_hover_text("打开文件夹  Ctrl+O")
                 .clicked()
             {
@@ -312,16 +319,14 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                     action = Some(open);
                 }
             });
-            sort_menu(ui, settings, &mut action);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 window::controls(ui);
                 let more = icon_button(ui, icons::MORE, "更多");
                 Popup::menu(&more).show(|ui| {
+                    sort_menu(ui, settings, &mut action);
                     for (label, cmd) in [
                         ("打开图片  Ctrl+Shift+O", Action::File),
                         ("清理缩略图缓存", Action::ClearCache),
-                        ("切换主题", Action::Theme),
-                        ("快捷键  F1", Action::Help),
                     ] {
                         if ui.button(label).clicked() {
                             action = Some(cmd);
@@ -329,6 +334,13 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                         }
                     }
                 });
+                let (svg, tip) = theme::toggle(ui.visuals().dark_mode);
+                if icon_button(ui, svg, tip).clicked() {
+                    action = Some(Action::Theme);
+                }
+                if icon_button(ui, icons::HELP, "快捷键  F1").clicked() {
+                    action = Some(Action::Help);
+                }
                 window::drag_area(ui);
             });
         });
@@ -341,7 +353,7 @@ const FAILURE: &str = "无法读取此文件夹，请检查路径和访问权限
 
 pub fn empty(ui: &mut Ui, state: &State) -> Option<Action> {
     let (title, button) = match state {
-        State::Welcome => ("把文件夹拖到这里", "打开文件夹"),
+        State::Welcome => (theme::WELCOME, "打开文件夹"),
         State::Scanning { .. } => ("正在查找图片…", ""),
         State::Failed => (FAILURE, "打开其他文件夹"),
         State::Ready(_) => (EMPTY, "打开其他文件夹"),
@@ -356,14 +368,10 @@ pub fn empty(ui: &mut Ui, state: &State) -> Option<Action> {
             return None;
         }
         if !matches!(state, State::Failed) {
-            ui.weak("支持 JPEG、PNG、WebP、GIF、BMP");
+            ui.weak(theme::FORMATS_HINT);
         }
         ui.add_space(10.);
-        let text = if ui.visuals().dark_mode {
-            Color32::from_rgb(16, 21, 30)
-        } else {
-            Color32::WHITE
-        };
+        let text = ui.visuals().selection.stroke.color;
         let open = Button::new(RichText::new(button).color(text))
             .fill(ui.visuals().selection.bg_fill)
             .min_size(vec2(128., 38.));

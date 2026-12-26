@@ -22,7 +22,11 @@ impl WindowGeometry for Geometry {
     fn record_window(&mut self, ctx: &egui::Context) {
         ctx.input(|input| {
             let v = input.viewport();
-            if v.fullscreen == Some(true) || v.minimized == Some(true) {
+            if v.minimized == Some(true) {
+                return;
+            }
+            self.fullscreen = v.fullscreen.unwrap_or(self.fullscreen);
+            if self.fullscreen {
                 return;
             }
             if let Some(rect) = v.inner_rect {

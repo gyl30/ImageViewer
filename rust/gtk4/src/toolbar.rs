@@ -17,7 +17,7 @@ pub struct Bar {
     textures: icons::Cache<gdk::MemoryTexture>,
 }
 
-fn image(
+pub fn image(
     textures: &icons::Cache<gdk::MemoryTexture>,
     svg: &'static [u8],
     dark: bool,
@@ -45,6 +45,18 @@ fn popover(
     parent: Option<glib::WeakRef<gtk::Popover>>,
 ) -> gtk::Popover {
     let popup = gtk::Popover::new();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|controller, key, _, _| {
+        if key == gdk::Key::Escape
+            && let Some(menu) = controller.widget()
+        {
+            menu.set_visible(false);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    popup.add_controller(keys);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
     for tool in items {
         let command = tool.command.clone();
@@ -118,18 +130,6 @@ pub fn context(
     menu.popup();
 }
 
-pub fn install_style() {
-    if let Some(display) = gdk::Display::default() {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_data(".imageviewer-tools > button, .imageviewer-tools > menubutton > button { min-width: 20px; padding: 5px 7px; }");
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    }
-}
-
 impl Bar {
     pub fn new() -> Self {
         let bar = Self {
@@ -137,8 +137,7 @@ impl Bar {
             ..Default::default()
         };
         bar.root.add_css_class("toolbar");
-        bar.root.add_css_class("imageviewer-tools");
-        bar.more.set_hexpand(true);
+
         bar.more.set_halign(gtk::Align::End);
         bar
     }
@@ -172,6 +171,7 @@ impl Bar {
             }
         }
         if rebuild {
+            self.more.set_hexpand(preview);
             let focus = self.root.focus_child();
             let mut restore = None;
             for (tool, widget) in self.tools.drain(..) {
@@ -192,12 +192,15 @@ impl Bar {
                                 .update_property(&[gtk::accessible::Property::Label(&tool.label)]);
                         } else {
                             button.set_label(&tool.label);
+                            if *action == Action::Folder {
+                                button.set_tooltip_text(Some("打开文件夹  Ctrl+O"));
+                            }
                         }
-                        button.add_css_class(if *action == Action::Folder {
-                            "suggested-action"
-                        } else {
-                            "flat"
-                        });
+                        button.add_css_class("flat");
+                        if *action == Action::Help(false) {
+                            button.set_hexpand(true);
+                            button.set_halign(gtk::Align::End);
+                        }
                         button.set_sensitive(tool.enabled);
                         let send = queue.clone();
                         let action = action.clone();

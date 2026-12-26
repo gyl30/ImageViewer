@@ -48,10 +48,10 @@ pub(super) fn shortcut(input: &InputState, fullscreen: bool) -> Option<Command> 
             (Key::Num2, true, false) => View(Change::Mode(Mode::Width)),
             (Key::Plus | Key::Equals, _, _) => View(Change::Zoom(1.2)),
             (Key::Minus, _, false) => View(Change::Zoom(1. / 1.2)),
-            (Key::H | Key::ArrowLeft | Key::Backspace, false, false) => Previous,
-            (Key::L | Key::ArrowRight | Key::Space, false, false) => Next,
-            (Key::Home, false, false) => First,
-            (Key::End, false, false) => Last,
+            (Key::H, false, false) | (Key::ArrowLeft | Key::Backspace, _, _) => Previous,
+            (Key::L, false, false) | (Key::ArrowRight | Key::Space, _, _) => Next,
+            (Key::Home, _, _) => First,
+            (Key::End, _, _) => Last,
             (Key::Escape, false, false) if fullscreen => Fullscreen,
             (Key::Escape | Key::Q, false, false) => Back,
             (Key::F11 | Key::F, false, false) => Fullscreen,
@@ -152,7 +152,12 @@ fn window_menu(ui: &mut Ui, fullscreen: bool, cmd: &mut Option<Command>) {
         },
         Fullscreen,
     );
-    menu_item(ui, cmd, "切换主题", Theme);
+    menu_item(
+        ui,
+        cmd,
+        imageviewer_core::theme::toggle(ui.visuals().dark_mode).1,
+        Theme,
+    );
     menu_item(ui, cmd, "快捷键  F1", Help);
     ui.separator();
     menu_item(ui, cmd, "移到回收站  Delete", Trash);

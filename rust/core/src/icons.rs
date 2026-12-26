@@ -6,6 +6,7 @@ pub const MAXIMIZE: &[u8] = include_bytes!("../../../icons/maximize.svg");
 pub const MINIMIZE: &[u8] = include_bytes!("../../../icons/minimize.svg");
 pub const CLOSE: &[u8] = include_bytes!("../../../icons/close.svg");
 
+pub const HELP: &[u8] = include_bytes!("../../../icons/help.svg");
 pub const GRID: &[u8] = include_bytes!("../../../icons/grid.svg");
 pub const THEME: &[u8] = include_bytes!("../../../icons/theme.svg");
 pub const SUN: &[u8] = include_bytes!("../../../icons/sun.svg");
@@ -38,7 +39,8 @@ pub fn raster(bytes: &[u8], size: u32) -> tiny_skia::Pixmap {
 pub const SIZE: u32 = 60;
 
 fn rgba(svg: &'static [u8], dark: bool) -> Vec<u8> {
-    let [r, g, b] = if dark { [230, 236, 245] } else { [40, 55, 74] };
+    let p = crate::theme::Palette::new(dark);
+    let [_, r, g, b] = if svg == IMAGE { p.muted } else { p.text }.to_be_bytes();
     raster(svg, SIZE)
         .pixels()
         .iter()

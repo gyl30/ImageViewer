@@ -10,6 +10,11 @@ use crate::Message;
 pub fn translate(event: Event, status: event::Status, id: window::Id) -> Option<Message> {
     use window::Event as Window;
     match event {
+        #[cfg(target_os = "linux")]
+        Event::Window(e @ (Window::Focused | Window::Unfocused)) => Some(Message::Accessibility(
+            id,
+            crate::accessibility::Event::Focus(matches!(e, Window::Focused)),
+        )),
         Event::Window(Window::Moved(p)) => Some(Message::Moved(id, p)),
         Event::Window(Window::CloseRequested) => Some(Message::Close(id)),
         Event::Window(Window::Opened { size, .. } | Window::Resized(size)) => {

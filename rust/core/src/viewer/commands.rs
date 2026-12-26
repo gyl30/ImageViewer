@@ -71,10 +71,12 @@ impl Viewer {
         use Action::*;
         let more = show("更多", Menu::More).icon(icons::MORE);
         if !preview {
+            let (icon, label) = crate::theme::toggle(self.dark());
             return vec![
-                run("打开文件夹", Folder),
+                run("打开", Folder),
                 show("最近", Menu::Recent),
-                show("排序", Menu::Sort),
+                run("快捷键  F1", Help(false)).icon(icons::HELP),
+                run(label, Theme).icon(icon),
                 more,
             ];
         }
@@ -197,10 +199,11 @@ impl Viewer {
             ]);
         } else {
             if context {
-                items.extend([run("打开文件夹  Ctrl+O", Folder), show("排序", Menu::Sort)]);
+                items.push(run("打开文件夹  Ctrl+O", Folder));
             }
             items.extend([
                 run("打开图片  Ctrl+Shift+O", File),
+                show("排序", Menu::Sort),
                 run("清理缩略图缓存", ClearCache),
             ]);
         }
@@ -212,21 +215,18 @@ impl Viewer {
                 if preview { Reveal } else { RevealSelection },
             )
             .enabled(has_file),
-            run(
-                if self.dark() {
-                    "浅色主题"
-                } else {
-                    "深色主题"
-                },
-                Theme,
-            ),
-            run("快捷键  F1", Help),
+        ]);
+        if preview || context {
+            items.push(run(crate::theme::toggle(self.dark()).1, Theme));
+            items.push(run("快捷键  F1", Help(preview)));
+        }
+        items.push(
             run(
                 "移到回收站  Delete",
                 if preview { Trash } else { TrashSelection },
             )
             .enabled(has_file),
-        ]);
+        );
         items
     }
 }

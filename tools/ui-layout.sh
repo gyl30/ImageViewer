@@ -1,0 +1,138 @@
+#!/bin/sh
+set -eu
+
+if [ "${1:-}" != --inside-xvfb ]; then
+    if [ "$#" -eq 0 ]; then
+        set -- build/ImageViewer target/debug/imageviewer target/debug/imageviewer-gpui \
+            target/debug/imageviewer-gtk4 target/debug/imageviewer-iced target/debug/imageviewer-slint
+    fi
+    for binary do
+        xvfb-run -a -s '-screen 0 1440x960x24' sh "$0" --inside-xvfb "$binary"
+    done
+    exit 0
+fi
+
+binary=$2
+. tools/viewer-x11.sh
+echo "检查布局 $binary"
+start_viewer
+gallery=$(xdotool getwindowfocus)
+resize() {
+    xdotool windowsize "$1" "$2" 320 windowmove "$1" 40 60
+    xdotool mousemove 1310 850
+    sleep 0.5
+}
+for width in 440 459 460; do
+    resize "$gallery" "$width"
+    xdotool key --delay 150 Home Right Return
+    if [ "$width" = 460 ]; then
+        wait_for focused 'Viewer - color.gif (128x96) [2/5]'
+    else
+        wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+    fi
+    xdotool key Escape
+    wait_for focused ImageViewer
+done
+
+xdotool key --delay 150 Home Return
+wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+preview=$(xdotool getwindowfocus)
+resize "$preview" 440
+capture_zoom() {
+    import -window "$1" -crop 46x24+394+292 -depth 8 rgb:- >"$work/$2.rgb"
+}
+capture_zoom "$preview" short
+xdotool key F1
+sleep 0.5
+case "${binary##*/}" in
+    ImageViewer|imageviewer-gtk4) wait_for focused '快捷键' ;;
+    *)
+        capture_help() {
+            import -window "$preview" -crop 360x126+40+99 -depth 8 rgb:- >"$work/$1.rgb"
+        }
+        capture_help start
+        xdotool key End
+        sleep 0.5
+        capture_help end
+        if cmp -s "$work/start.rgb" "$work/end.rgb"; then echo 'End 未滚动到帮助末尾'; exit 1; fi
+        xdotool key Home
+        sleep 0.5
+        capture_help home
+        cmp "$work/start.rgb" "$work/home.rgb" ;;
+esac
+xdotool key Escape
+wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+sleep 0.3
+xdotool key F11
+wait_for fullscreen
+xdotool mousemove 720 650
+sleep 0.6
+
+check_bars() {
+    import -window "$preview" -depth 8 rgb:- | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+assert len(data)==1440*960*3
+shown = int(sys.argv[1])
+def pixel(x,y):
+    i = 3*(y*1440+x)
+    return data[i:i+3]
+bg = pixel(640, 240)
+for y in [range(6,42), range(934,958)]:
+    ink = sum(pixel(x,row) != bg for row in y for x in range(12,310))
+    assert (ink > 40)==bool(shown), (y,ink,shown)
+ys = [y for y in range(390,570) if pixel(720,y) != bg]
+assert ys and len(ys)==96 and ys[0] == 432+8*shown, (ys[:1],len(ys),shown)
+' "$1"
+}
+check_bars 0
+xdotool mousemove 718 2
+sleep 0.6
+check_bars 1
+xdotool mousemove 718 64
+sleep 0.35
+check_bars 1
+xdotool mousemove 718 640
+sleep 0.6
+check_bars 0
+xdotool key Escape
+wait_for windowed
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+
+mkdir "$work/long"
+for rev in 1 2; do
+    name=$(python3 -c 'import sys; print("a_"*50+"Rev_"+sys.argv[1]+"_b"*50+"最终版.png")' "$rev")
+    cp tools/release/fixtures/color.png "$work/long/$name"
+done
+"$binary" "$work/long" &
+app=$!
+wait_for focused ImageViewer
+sleep 0.6
+resize "$(xdotool getwindowfocus)" 440
+for key in Home End; do
+    xdotool key --delay 200 "$key" Delete
+    sleep 0.6
+    dialog=$(xdotool getwindowfocus)
+    case "${binary##*/}" in
+        ImageViewer|imageviewer-gtk4)
+            wait_for focused '移到回收站'
+            import -window "$dialog" -depth 8 rgb:- >"$work/$key" ;;
+        *)
+            import -window "$dialog" -crop 396x116+22+102 -depth 8 rgb:- >"$work/$key" ;;
+    esac
+    xdotool key Escape
+    wait_for focused ImageViewer
+    sleep 0.3
+done
+if cmp -s "$work/Home" "$work/End"; then echo '无法区分待删除的两个文件名'; exit 1; fi
+xdotool key Return
+wait_for focused "Viewer - $name (128x96) [2/2]"
+preview=$(xdotool getwindowfocus)
+resize "$preview" 440
+capture_zoom "$preview" long
+cmp "$work/short.rgb" "$work/long.rgb"
+echo "布局通过 $binary"

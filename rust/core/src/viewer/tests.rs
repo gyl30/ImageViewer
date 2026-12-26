@@ -125,20 +125,20 @@ fn gallery_navigation_survives_resize_before_redraw() {
 #[test]
 fn gallery_inputs_before_redraw_follow_event_order() {
     let mut v = gallery();
-    v.gallery(440., 220.);
+    v.gallery(460., 220.);
     v.dispatch(Scroll(1000.));
     v.key("home", false, false, false, false);
-    let cards = v.gallery(440., 220.);
+    let cards = v.gallery(460., 220.);
     assert!(cards.iter().any(|c| c.index == 0 && c.selected));
 
     v.key("end", false, false, false, false);
     v.dispatch(Select(1));
-    let cards = v.gallery(440., 220.);
+    let cards = v.gallery(460., 220.);
     assert!(cards.iter().any(|c| c.index == 1 && c.selected));
 
     v.key("end", false, false, false, false);
     v.dispatch(Scroll(-1000.));
-    let cards = v.gallery(440., 220.);
+    let cards = v.gallery(460., 220.);
     assert!(cards.iter().any(|c| c.index == 0));
     assert!(v.current(false).is_none());
 }
@@ -192,6 +192,34 @@ fn preview_survives_resort_and_escape_exits_fullscreen_first() {
     assert!(!v.fullscreen() && v.has_preview());
     v.key("escape", false, false, false, true);
     assert!(!v.has_preview());
+}
+
+#[test]
+fn fullscreen_survives_reopening_and_restart_until_escape() {
+    let mut v = gallery();
+    v.dispatch(Fullscreen);
+    v.dispatch(Preview(0));
+    assert!(!v.fullscreen());
+    v.dispatch(Fullscreen);
+    v.dispatch(Slideshow);
+    assert!(v.status(true).starts_with("播放中"));
+    v.key("q", false, false, false, true);
+    assert!(!v.has_preview() && !v.fullscreen());
+    v.dispatch(Preview(1));
+    assert!(v.fullscreen());
+    assert!(!v.status(true).starts_with("播放中"));
+    v.dispatch(Close);
+
+    let saved = serde_json::to_vec(&v.settings).unwrap();
+    let mut v = Viewer::with_settings(serde_json::from_slice(&saved).unwrap(), None).unwrap();
+    let file = fixtures().join("color.png");
+    v.dispatch(Open(file.clone()));
+    assert!(v.fullscreen());
+    v.key("escape", false, false, false, true);
+    assert!(v.has_preview() && !v.fullscreen());
+    v.dispatch(Close);
+    v.dispatch(Open(file));
+    assert!(!v.fullscreen());
 }
 
 #[test]
@@ -430,18 +458,46 @@ fn invalid_focus_does_not_activate_the_first_item() {
 }
 
 #[test]
+fn keyboard_shift_does_not_trigger_plain_shortcuts() {
+    use proptest::prelude::*;
+    let session = std::cell::RefCell::new(gallery());
+    proptest!(|(start in 0usize..5, preview in any::<bool>())| {
+        let mut viewer = session.borrow_mut();
+        viewer.dispatch(Close);
+        viewer.dispatch(Select(start));
+        let keys = if preview {
+            viewer.dispatch(Preview(start));
+            ["H", "L", "Q", "F", "F11", "F5", "Delete", "F1"]
+        } else {
+            ["Left", "Right", "Home", "End", "Return", "Space", "Delete", "F1"]
+        };
+        let initial = viewer.current(preview).unwrap().to_owned();
+        for key in keys {
+            prop_assert!(!viewer.key(key, false, true, false, preview), "Shift+{}", key);
+            prop_assert_eq!(viewer.current(preview), Some(initial.as_path()));
+            prop_assert_eq!(viewer.has_preview(), preview);
+            prop_assert!(!viewer.fullscreen());
+            prop_assert!(viewer.dialog().is_none());
+        }
+    });
+}
+
+#[test]
 fn keyboard_navigation_respects_boundaries_and_fullscreen() {
     use proptest::prelude::*;
     let session = std::cell::RefCell::new(gallery());
-    proptest!(|(start in 0usize..5, keys in prop::collection::vec(0usize..10, 1..25))| {
+    let inputs = (0usize..10, any::<bool>(), any::<bool>());
+    proptest!(|(start in 0usize..5, initial in any::<bool>(), keys in prop::collection::vec(inputs, 1..25))| {
         let mut viewer = session.borrow_mut();
         viewer.dispatch(Close);
+        viewer.geometry(true).fullscreen = initial;
         viewer.dispatch(Preview(start));
         let mut index = start;
-        let mut full = false;
-        for k in keys {
+        let mut full = initial;
+        for (k, ctrl, shift) in keys {
             let key = ["home", "end", "left", "backspace", "h", "right", "space", "l", "f11", "escape"][k];
-            prop_assert!(viewer.key(key, false, false, false, true));
+            let modified = matches!(key, "home" | "end" | "left" | "backspace" | "right" | "space");
+            prop_assert!(viewer.key(key, modified && ctrl, modified && shift, false, true));
             match k {
                 0 => index = 0,
                 1 => index = 4,
@@ -458,4 +514,176 @@ fn keyboard_navigation_respects_boundaries_and_fullscreen() {
             prop_assert_eq!(viewer.fullscreen(), full);
         }
     });
+}
+
+#[test]
+fn trash_confirmation_is_modal_and_rechecks_the_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sample.png");
+    std::fs::copy(fixtures().join("color.png"), &path).unwrap();
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(path.clone()));
+    v.dispatch(Trash);
+    assert_eq!(
+        v.dialog().unwrap().buttons(),
+        [(true, "移到回收站"), (false, "取消")]
+    );
+    v.dispatch(Close);
+    assert!(v.dialog().is_none());
+    v.dispatch(Respond(true));
+    assert!(path.exists());
+
+    v.dispatch(Open(path.clone()));
+    v.dispatch(Trash);
+    assert!(v.dialog_key(false, "tab"));
+    assert!(!v.dialog().unwrap().alternate);
+    assert!(v.key("Return", false, false, false, true));
+    assert!(v.dialog().is_none());
+    assert!(path.exists());
+
+    v.dispatch(Trash);
+    v.dispatch(Theme);
+    assert!(!v.dark());
+    v.dialog_key(true, "tab");
+    assert!(v.dialog().unwrap().alternate);
+    v.dialog_key(true, "escape");
+    assert!(v.dialog().is_none());
+    assert!(path.exists());
+
+    v.dispatch(Trash);
+    // 模拟对话框开启后原目标已失效。
+    v.preview = None;
+    v.dispatch(Respond(true));
+    assert!(path.exists());
+    assert!(v.status(false).contains("已取消"));
+}
+
+#[test]
+fn switching_themes_preserves_gallery_and_preview_state() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(900., 480.).is_some());
+    assert_eq!(v.zoom_label(), "100%");
+    v.dispatch(Zoom(1.2));
+    let image = v.preview(900., 480.).unwrap().image.unwrap().id;
+    let selected = v.current(false).unwrap().to_owned();
+    for dark in [true, false] {
+        v.dispatch(Theme);
+        assert_eq!(v.dark(), dark);
+        assert_eq!(v.current(false), Some(selected.as_path()));
+        assert_eq!(v.current(true), Some(selected.as_path()));
+        assert_eq!(v.preview(900., 480.).unwrap().image.unwrap().id, image);
+        assert_eq!(v.zoom_label(), "120%");
+        let (svg, label) = crate::theme::toggle(dark);
+        for width in [420., 900.] {
+            let items = v.toolbar(false, width);
+            let item = items
+                .iter()
+                .find(|t| t.command == Command::Run(Theme))
+                .unwrap();
+            assert_eq!(item.icon, Some(svg));
+            assert_eq!(item.label, label);
+            assert!(
+                v.menu(Menu::More, true, width)
+                    .iter()
+                    .any(|t| t.label == label)
+            );
+        }
+    }
+}
+
+#[test]
+fn help_handles_keys_only_in_its_own_window() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    v.key("F1", false, false, false, true);
+    assert_eq!(v.dialog().unwrap().title(), "预览快捷键");
+    v.key("Escape", false, false, false, false);
+    assert!(v.dialog().is_some());
+    v.key("Tab", false, false, false, true);
+    v.key("Return", false, false, false, true);
+    assert_eq!(v.dialog().unwrap().title(), "图库快捷键");
+    v.key("Escape", false, false, false, true);
+    assert!(v.dialog().is_none());
+    assert!(v.current(true).unwrap().ends_with("color.bmp"));
+}
+
+#[test]
+fn theme_focus_and_icon_survive_arbitrary_toggles() {
+    use proptest::prelude::*;
+    let viewer = std::cell::RefCell::new(gallery());
+    let command = Command::Run(Theme);
+    proptest!(|(
+        width in 420u16..=2560,
+        clicks in 0u8..32,
+        initial in any::<bool>(),
+    )| {
+        let mut viewer = viewer.borrow_mut();
+        viewer.settings.dark = Some(initial);
+        for _ in 0..clicks {
+            viewer.dispatch(Theme);
+        }
+        let dark = initial ^ (clicks % 2 == 1);
+        prop_assert_eq!(viewer.dark(), dark);
+        let tools = viewer.toolbar(false, width.into());
+        let i = focus_index(&tools, &command)
+            .ok_or_else(|| TestCaseError::fail("主题入口不可用"))?;
+        let icon = if dark { crate::icons::SUN } else { crate::icons::THEME };
+        prop_assert_eq!(tools[i].icon, Some(icon));
+        prop_assert_eq!(
+            navigate_focused(&tools, None, Some(&command), "enter", false),
+            Navigation::Activate(command.clone())
+        );
+    });
+}
+
+#[test]
+fn gallery_navigation_accounts_for_the_frame_and_scrollbar() {
+    let mut v = gallery();
+    for (width, expected) in [
+        (440., "color.bmp"),
+        (459., "color.bmp"),
+        (460., "color.gif"),
+    ] {
+        v.gallery(width, 240.);
+        v.key("Home", false, false, false, false);
+        v.key("Right", false, false, false, false);
+        assert!(v.current(false).unwrap().ends_with(expected));
+        assert_eq!(v.status(false), "fixtures · 5 张图片");
+        assert!(v.status_detail(false).starts_with(expected));
+    }
+}
+
+#[test]
+fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
+    let mut v = gallery();
+    let toolbar = v.toolbar(false, 440.);
+    assert!(
+        toolbar
+            .iter()
+            .any(|t| t.command == Command::Run(Help(false)))
+    );
+    assert!(
+        v.menu(Menu::More, false, 440.)
+            .iter()
+            .any(|t| t.command == Command::Show(Menu::Sort))
+    );
+    v.dispatch(Help(false));
+    assert!(
+        v.dialog()
+            .unwrap()
+            .rows()
+            .unwrap()
+            .any(|(_, keys)| keys == "F1")
+    );
+    v.dialog_key(false, "escape");
+    v.dispatch(Select(0));
+    v.dispatch(TrashSelection);
+    assert!(!v.dialog().unwrap().alternate);
+    v.dialog_key(false, "left");
+    assert!(v.dialog().unwrap().alternate);
+    v.dialog_key(false, "right");
+    assert!(!v.dialog().unwrap().alternate);
+    v.dialog_key(false, "escape");
+    assert!(v.current(false).unwrap().ends_with("color.bmp"));
 }

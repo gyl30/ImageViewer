@@ -4,6 +4,7 @@ pub mod layout;
 pub mod media;
 pub mod platform;
 pub mod source;
+pub mod theme;
 pub mod thumbnails;
 pub mod view;
 pub mod viewer;

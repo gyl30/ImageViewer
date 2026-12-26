@@ -45,7 +45,7 @@ check_window() {
         diff -u "$work/$role" "$work/current"
     fi
 }
-for pass in save restore; do
+for pass in save fullscreen restore; do
     "$binary" "$work/photos" &
     app=$!
     wait_for focused ImageViewer
@@ -54,11 +54,28 @@ for pass in save restore; do
     check_window gallery 832 574 156 119
     xdotool key --delay 120 Home Return
     wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+    if [ "$pass" = fullscreen ]; then
+        wait_for fullscreen
+        xdotool key Escape
+        wait_for windowed
+        wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+    fi
     sleep 0.4
     check_window preview 684 456 312 236
-    xdotool key Escape
-    wait_for focused ImageViewer
     if [ "$pass" = save ]; then
+        xdotool key F11
+        wait_for fullscreen
+        xdotool key q
+        wait_for focused ImageViewer
+        xdotool key --delay 120 End Return
+        wait_for focused 'Viewer - color.webp (128x96) [5/5]'
+        wait_for fullscreen
+        xdotool key alt+F4
+    else
+        xdotool key Escape
+    fi
+    wait_for focused ImageViewer
+    if [ "$pass" != restore ]; then
         xdotool key alt+F4
         wait "$app"
         app=
@@ -67,14 +84,25 @@ done
 
 # 仅操作本次 Xvfb 会话复制的样例和临时回收站。
 removed() { test ! -e "$work/photos/$1"; }
-xdotool key --delay 120 Home
-for file in color.bmp color.gif; do
-    test -f "$work/photos/$file"
+open_confirmation() {
     xdotool key --delay 120 Delete
     case "${binary##*/}" in
-        ImageViewer) wait_for focused '移到回收站'; xdotool key --delay 120 Left Return ;;
-        imageviewer) sleep 0.4; xdotool key --delay 120 Tab Tab Return ;;
-        *) wait_for focused '移到回收站'; xdotool key --delay 120 Return ;;
+        ImageViewer|imageviewer-gtk4) wait_for focused '移到回收站' ;;
+        *) sleep 0.4 ;; # 在当前窗口绘制
+    esac
+}
+xdotool key --delay 120 Home
+open_confirmation
+xdotool key --delay 120 Return
+wait_for focused ImageViewer
+sleep 0.3
+test -f "$work/photos/color.bmp"
+for file in color.bmp color.gif; do
+    test -f "$work/photos/$file"
+    open_confirmation
+    case "${binary##*/}" in
+        ImageViewer) xdotool key --delay 120 Left Return ;;
+        *) xdotool key --delay 120 Tab Return ;;
     esac
     wait_for removed "$file"
     wait_for focused ImageViewer

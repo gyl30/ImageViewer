@@ -1,4 +1,6 @@
 use imageviewer_core::source::Removal;
+#[cfg(target_os = "linux")]
+mod accessibility;
 mod dialog;
 mod gallery;
 mod geometry;
@@ -105,6 +107,7 @@ impl App {
                 .settings
                 .preview_window
                 .builder([1200., 800.])
+                .with_fullscreen(self.settings.preview_window.fullscreen)
                 .with_min_inner_size([440., 260.])
                 .with_active(true);
             self.viewer = Some(Session::new(
@@ -190,9 +193,17 @@ impl App {
                 self.settings.dark = Some(dark);
                 ui::set_theme(ctx, dark);
             }
-            Action::Help => self.dialog = Some((owner, Dialog::Help)),
+            Action::Help => self.dialog = Some((owner, Dialog::Help { offset: 0. })),
             Action::Reveal(path) => platform::reveal(path),
-            Action::Trash(path) => self.dialog = Some((owner, Dialog::Confirm(path))),
+            Action::Trash(path) => {
+                self.dialog = Some((
+                    owner,
+                    Dialog::Confirm {
+                        path,
+                        initial: true,
+                    },
+                ))
+            }
             Action::Dismiss => self.dialog = None,
             Action::ConfirmTrash(path) => {
                 self.dialog = Some((owner, Dialog::move_to_trash(ctx, path)))

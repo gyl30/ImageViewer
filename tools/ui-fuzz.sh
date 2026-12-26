@@ -18,7 +18,7 @@ fi
 
 binary=$2
 . tools/viewer-x11.sh
-python3 - "$3" "$4" "$work/photos" "$work/resize" >"$work/actions" <<'PY'
+python3 - "$3" "$4" "$work/photos" "$work/resize" "$work/modifiers" >"$work/actions" <<'PY'
 from pathlib import Path
 import random
 import sys
@@ -62,6 +62,16 @@ for step in range(1, steps + 1):
 with Path(sys.argv[4]).open("w") as sizes:
     for width in (rng.randint(440, 526), rng.randint(560, 1180)):
         print(width, rng.randint(320, 700), names[0], names[-1], file=sizes)
+
+with Path(sys.argv[5]).open("w") as modifiers:
+    ignored = ["shift+q", "shift+f", "shift+F11", "shift+Delete", "shift+F1"]
+    rng.shuffle(ignored)
+    moves = [
+        ("ctrl+Home", 0), ("shift+End", 4), ("ctrl+BackSpace", 3), ("shift+Right", 4),
+        ("shift+Left", 3), ("ctrl+Left", 2), ("ctrl+Right", 3),
+    ]
+    for skip, (key, index) in zip(ignored + ["shift+h", "shift+l"], moves, strict=True):
+        print(skip, key, f"Viewer - {names[index]} (128x96) [{index + 1}/{len(names)}]", file=modifiers)
 PY
 start_viewer
 
@@ -72,6 +82,19 @@ expected() {
         windowed) windowed ;;
     esac
 }
+
+read -r _ _ _ last < "$work/resize"
+xdotool key --delay 120 End shift+F1 shift+Home shift+Left Return
+wait_for focused "Viewer - $last (128x96) [5/5]"
+mode=windowed
+while read -r skip key title; do
+    echo "修饰键  $skip $key  $title"
+    xdotool key --delay 120 "$skip" "$key"
+    wait_for expected
+done < "$work/modifiers"
+xdotool key Escape
+wait_for focused ImageViewer
+
 while read -r step key mode title; do
     printf '%s %s  %s  %s\n' "$step" "$key" "$mode" "$title"
     case "$key" in
@@ -90,6 +113,10 @@ if ! focused ImageViewer; then
 fi
 resized() {
     xdotool getwindowgeometry "$win" | grep -Fq "Geometry: ${width}x$height"
+}
+
+window_count() {
+    [ "$(xdotool search --onlyvisible --pid "$app" | wc -l)" -eq "$1" ]
 }
 
 # Qt 和 egui 的标题栏还有窗口按钮，倒序聚焦“更多”所需的按键数不同。
@@ -120,7 +147,14 @@ while read -r width height first last; do
     # 激活按钮不能同时翻图。Escape 只应关闭菜单，End 应能翻到末张。
     xdotool key --delay 150 "$activate"
     wait_for focused "Viewer - $first (128x96) [1/5]"
-    xdotool key --delay 150 Escape End
+    case "${binary##*/}" in
+        imageviewer-gtk4|ImageViewer)
+            wait_for window_count 3
+            xdotool key Escape
+            wait_for window_count 2
+            xdotool key End ;;
+        *) xdotool key --delay 150 Escape End ;;
+    esac
     wait_for focused "Viewer - $last (128x96) [5/5]"
     if [ "$activate" = Return ]; then xdotool key Home; fi
     activate=space

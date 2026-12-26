@@ -87,7 +87,8 @@ impl Gallery {
         blocked: bool,
         mut menu: impl FnMut(&mut Ui, Option<usize>) -> Option<Action>,
     ) -> Option<Action> {
-        let size = ui.available_size() - vec2(ui.spacing().scroll.allocated_width(), 0.0);
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        let size = ui.available_size() - vec2(layout::SCROLLBAR, 0.0);
         if photos.is_empty() || size.x < 1.0 || size.y < 1.0 {
             return None;
         }

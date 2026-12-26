@@ -8,7 +8,11 @@ pub fn frame<T>(ui: &mut Ui, draw: impl FnOnce(&mut Ui) -> T) -> T {
         let v = i.viewport();
         v.maximized != Some(true) && v.fullscreen != Some(true)
     });
-    let margin = if resizable { 5 } else { 0 };
+    let margin = if resizable {
+        imageviewer_core::layout::FRAME as i8
+    } else {
+        0
+    };
     let frame = Frame::NONE
         .fill(ui.visuals().panel_fill)
         .inner_margin(margin);

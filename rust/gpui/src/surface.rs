@@ -68,7 +68,7 @@ impl PhotoWindow {
             .overflow_hidden()
             .when(!self.preview, |tile| {
                 tile.cursor_pointer()
-                    .bg(rgb(palette.panel))
+                    .bg(rgb(palette.raised))
                     .rounded_md()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -101,7 +101,7 @@ impl PhotoWindow {
                         .inset_0()
                         .rounded_md()
                         .border_2()
-                        .border_color(rgb(0x438cf5)),
+                        .border_color(rgb(palette.accent)),
                 )
             })
     }
@@ -133,7 +133,7 @@ impl PhotoWindow {
             .overflow_hidden()
             .w_full()
             .h(px(height))
-            .bg(rgb(palette.canvas))
+            .bg(rgb(palette.surface))
             .on_scroll(cx.listener(Self::scroll))
             .when(self.preview, |canvas| {
                 canvas
@@ -172,19 +172,54 @@ impl PhotoWindow {
             })
             .children(cards.into_iter().map(|card| self.tile(card, palette, cx)))
             .when(empty, |canvas| {
-                let message = self.session.read(cx).viewer.status(self.preview);
+                let v = &self.session.read(cx).viewer;
+                let area = div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2();
                 canvas.child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .when(!self.preview, |area| {
-                            area.child(div().text_size(px(20.)).child("拖放图片或文件夹到这里"))
-                        })
-                        .child(message),
+                    if !self.preview
+                        && let Some((title, button)) = v.welcome()
+                    {
+                        area.child(
+                            super::controls::image(
+                                &self.icons,
+                                imageviewer_core::icons::IMAGE,
+                                v.dark(),
+                            )
+                            .size(px(42.)),
+                        )
+                        .child(div().text_size(px(19.)).child(title))
+                        .child(
+                            div()
+                                .text_color(rgb(palette.muted))
+                                .child(imageviewer_core::theme::FORMATS_HINT),
+                        )
+                        .child(
+                            div()
+                                .id("open-folder")
+                                .role(gpui::Role::Button)
+                                .aria_label(button)
+                                .px_4()
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(rgb(palette.accent))
+                                .text_color(rgb(palette.on_accent))
+                                .border_2()
+                                .border_color(rgb(palette.accent))
+                                .hover(move |s| s.border_color(rgb(palette.text)))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.dispatch(Action::Folder, cx)),
+                                )
+                                .child(button),
+                        )
+                    } else {
+                        area.child(v.status(self.preview))
+                    },
                 )
             })
     }

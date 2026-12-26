@@ -1,7 +1,10 @@
 mod canvas;
+mod dialog;
 mod geometry;
 mod input;
+mod style;
 mod toolbar;
+mod welcome;
 
 use canvas::Canvas;
 use gtk4::{self as gtk, gdk::ModifierType, gio, glib, prelude::*};
@@ -37,27 +40,26 @@ struct Screen {
     toolbar: toolbar::Bar,
     queue: Queue,
     status: gtk::Label,
-    welcome: gtk::Label,
+    welcome: welcome::Welcome,
+    footer: gtk::Box,
+    detail: gtk::Label,
     size: (i32, i32),
     full: bool,
     reveal: bool,
 }
 
 impl Screen {
-    fn new(app: &gtk::Application, queue: &Queue, preview: bool, viewer: &mut Viewer) -> Self {
+    fn new(app: &gtk::Application, queue: &Queue, preview: bool) -> Self {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title("ImageViewer")
             .build();
-        geometry::restore(&window, *viewer.geometry(preview));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let canvas = Canvas::create(queue.clone());
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&canvas));
-        let welcome = gtk::Label::new(None);
-        welcome.add_css_class("title-2");
-        welcome.set_can_target(false);
-        overlay.add_overlay(&welcome);
+        let welcome = welcome::Welcome::new(queue);
+        overlay.add_overlay(&welcome.root);
         let toolbar = toolbar::Bar::new();
         let status = gtk::Label::builder()
             .xalign(0.)
@@ -67,10 +69,22 @@ impl Screen {
             .margin_bottom(6)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        status.add_css_class("dim-label");
-        content.append(&toolbar.root);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        footer.add_css_class("status");
+        status.set_hexpand(true);
+        let detail = gtk::Label::builder().margin_end(12).xalign(1.).build();
+        if !preview {
+            detail.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            detail.set_hexpand(true);
+        }
+        footer.set_height_request(imageviewer_core::layout::STATUS_HEIGHT as i32);
+        footer.append(&status);
+        footer.append(&detail);
+        let handle = gtk::WindowHandle::new();
+        handle.set_child(Some(&toolbar.root));
+        content.append(&handle);
         content.append(&overlay);
-        content.append(&status);
+        content.append(&footer);
         window.set_child(Some(&content));
         let send = queue.clone();
         window.connect_close_request(move |_| {
@@ -88,6 +102,8 @@ impl Screen {
             toolbar,
             status,
             welcome,
+            footer,
+            detail,
             queue: queue.clone(),
             size: (0, 0),
             full: false,
@@ -101,28 +117,29 @@ impl Screen {
         if self.preview && !v.has_preview() {
             if self.window.is_visible() {
                 geometry::record(&self.window, v.geometry(true));
-                self.canvas.update(Vec::new());
+                self.canvas.update(Vec::new(), v.dark());
                 self.window.hide();
             }
             return;
         }
         let size = (self.canvas.width(), self.canvas.height());
-        if !dirty && size == self.size && self.window.is_visible() {
+        let opening = !self.window.is_visible();
+        if !dirty && size == self.size && !opening {
             return;
         }
         self.size = size;
         let full = self.preview && v.fullscreen();
-        if full != self.full {
+        let apply_mode = self.preview && (opening || full != self.full);
+        if apply_mode {
+            if full {
+                geometry::record(&self.window, v.geometry(true));
+            }
             self.full = full;
             self.reveal = false;
-            if full {
-                self.window.fullscreen();
-            } else {
-                self.window.unfullscreen();
-            }
         }
-        self.toolbar.root.set_visible(!full || self.reveal);
-        self.status.set_visible(!full);
+        let bars = !full || self.reveal;
+        self.toolbar.root.set_visible(bars);
+        self.footer.set_visible(bars);
         self.window.set_title(Some(&v.title(self.preview)));
         let status = v.status(self.preview);
         self.status.set_text(&status);
@@ -132,29 +149,31 @@ impl Screen {
         } else {
             v.gallery(w, h)
         };
-        self.welcome.set_visible(cards.is_empty());
-        if cards.is_empty() {
-            self.welcome.set_text(if self.preview {
-                &status
-            } else {
-                "打开文件夹或将图片拖到这里"
-            });
-        }
+        let detail = v.status_detail(self.preview);
+        self.detail.set_text(&detail);
+        self.detail
+            .set_tooltip_text((!detail.is_empty()).then_some(&detail));
+        self.status.set_tooltip_text(Some(&status));
+        self.welcome
+            .update(v, self.preview, cards.is_empty(), &status);
         self.toolbar.update(v, self.preview, w, &self.queue);
-        self.canvas.update(cards);
-        if !self.window.is_visible() {
-            self.window.present();
+        self.canvas.update(cards, v.dark());
+        if opening {
+            geometry::present(&self.window, *v.geometry(self.preview));
             self.canvas.grab_focus();
+        }
+        if apply_mode {
+            self.window.set_fullscreened(full);
         }
     }
 }
 
 fn run(app: &gtk::Application, mut viewer: Viewer) {
-    toolbar::install_style();
+    let style = style::install();
     let (send, events) = async_channel::unbounded();
     let queue = Queue(send);
-    let mut gallery = Screen::new(app, &queue, false, &mut viewer);
-    let mut preview = Screen::new(app, &queue, true, &mut viewer);
+    let mut gallery = Screen::new(app, &queue, false);
+    let mut preview = Screen::new(app, &queue, true);
 
     let mut dark = None;
     let app = app.clone();
@@ -219,13 +238,20 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                         }
                     }
                 }
+                while let Some(prompt) = viewer.dialog() {
+                    let parent = if prompt.preview {
+                        &preview.window
+                    } else {
+                        &gallery.window
+                    };
+                    let alternate = dialog::show(parent, prompt).await;
+                    viewer.dispatch(Action::Respond(alternate));
+                }
                 dirty = true;
             }
             let updates = viewer.tick();
             if dark != Some(viewer.dark()) {
-                if let Some(settings) = gtk::Settings::default() {
-                    settings.set_gtk_application_prefer_dark_theme(viewer.dark());
-                }
+                style::apply(&style, viewer.dark());
                 dark = Some(viewer.dark());
             }
             gallery.update(&mut viewer, dirty || updates.gallery);

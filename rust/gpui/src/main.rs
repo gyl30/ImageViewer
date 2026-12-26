@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use gpui::{
     App, AsyncApp, Bounds, Entity, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, Pixels,
-    Point, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, rgb, size,
+    Point, Role, ScrollHandle, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*,
+    px, rgb, size,
 };
 use imageviewer_core::{
     icons,
@@ -13,6 +14,7 @@ use imageviewer_core::{
 };
 
 use controls::{Palette, Popup};
+use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
 use surface::Textures;
 
 struct Session {
@@ -58,25 +60,21 @@ async fn open(
     };
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
-            #[cfg(target_os = "linux")]
-            if let Some(pos) = saved.position
-                && !saved.maximized
-            {
-                window.on_next_frame(move |window, _| {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    if let Ok(handle) = HasWindowHandle::window_handle(window)
-                        && let RawWindowHandle::Xcb(xcb) = handle.as_raw()
-                    {
-                        imageviewer_core::platform::x11::move_to(
-                            xcb.window.get(),
-                            window.scale_factor(),
-                            pos,
-                        );
-                    }
-                });
-            }
+            let fullscreen = preview && saved.fullscreen;
+            window.on_next_frame(move |window, _| {
+                #[cfg(target_os = "linux")]
+                if let Some(pos) = saved.position
+                    && !saved.maximized
+                    && let Some(id) = imageviewer_core::platform::x11::window_id(window)
+                {
+                    imageviewer_core::platform::x11::move_to(id, window.scale_factor(), pos);
+                }
+                if fullscreen && !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            });
             cx.observe_window_bounds(window, |this: &mut PhotoWindow, window, cx| {
-                if !window.is_fullscreen() {
+                if !this.fullscreen && !window.is_fullscreen() {
                     let bounds = window.bounds();
                     let pos = bounds.origin;
                     let size = bounds.size;
@@ -107,7 +105,7 @@ async fn open(
                 menu_scroll: gpui::ScrollHandle::new(),
                 icons: Default::default(),
                 drag: None,
-                fullscreen: false,
+                fullscreen,
                 title: String::new(),
                 reveal: false,
             }
@@ -217,9 +215,30 @@ impl PhotoWindow {
         });
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        dialog_scroll: Option<&ScrollHandle>,
+    ) {
         let stroke = &event.keystroke;
         let key = stroke.key.to_ascii_lowercase();
+        if self.session.read(cx).viewer.dialog().is_some() {
+            if let Some(handle) = dialog_scroll
+                && controls::scroll_dialog(handle, &key)
+            {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            self.session.update(cx, |app, cx| {
+                app.viewer.dialog_key(self.preview, &key);
+                cx.notify();
+            });
+            cx.stop_propagation();
+            return;
+        }
         let modifiers = stroke.modifiers;
         let ctrl = modifiers.control || modifiers.platform;
         if let Some(menu) = Menu::shortcut(&key, ctrl, modifiers.alt, self.preview) {
@@ -292,7 +311,7 @@ impl Render for PhotoWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewer = &self.session.read(cx).viewer;
         if self.preview && !viewer.has_preview() {
-            return div().size_full();
+            return div().id("window").size_full();
         }
         let palette = Palette::new(viewer.dark());
         let title = viewer.title(self.preview);
@@ -309,30 +328,58 @@ impl Render for PhotoWindow {
             }
         }
         let bar = !fullscreen || self.reveal || self.menu.is_some() || self.cursor.is_some();
-        let status = viewer.status(self.preview);
         let size = window.viewport_size();
         let width = f32::from(size.width);
         let height = f32::from(size.height);
-        let chrome = if fullscreen { 0. } else { 78. };
+        let chrome = if bar {
+            TOOLBAR_HEIGHT + STATUS_HEIGHT
+        } else {
+            0.
+        };
         let surface = self.surface(width, (height - chrome).max(1.), palette, window, cx);
+        let dialog_scroll = self
+            .session
+            .read(cx)
+            .viewer
+            .dialog()
+            .filter(|d| d.preview == self.preview)
+            .map(|d| d.title())
+            .map(|title| {
+                window
+                    .use_keyed_state(title, cx, |_, _| ScrollHandle::new())
+                    .read(cx)
+                    .clone()
+            });
+        let viewer = &self.session.read(cx).viewer;
+        let dialog = viewer
+            .dialog()
+            .map(|d| self.modal(d, palette, size, dialog_scroll.as_ref(), cx));
         let root = div()
+            .id("window")
+            .role(Role::Application)
+            .aria_label(self.title.clone())
             .size_full()
             .flex()
             .flex_col()
             .relative()
             .track_focus(&self.focus)
-            .bg(rgb(palette.panel))
+            .bg(rgb(palette.surface))
             .text_color(rgb(palette.text))
             .text_size(px(14.))
-            .on_key_down(cx.listener(Self::on_key))
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.on_key(event, window, cx, dialog_scroll.as_ref());
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if let Some(path) = paths.paths().first() {
                     this.dispatch(Action::Open(path.clone()), cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                let reveal = event.position.y < px(if this.reveal { 48. } else { 6. });
-                if this.fullscreen && reveal != this.reveal {
+                if this.fullscreen
+                    && !event.dragging()
+                    && let Some(reveal) = reveal_bars(event.position.y.into())
+                    && reveal != this.reveal
+                {
                     this.reveal = reveal;
                     cx.notify();
                 }
@@ -340,6 +387,9 @@ impl Render for PhotoWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    if this.session.read(cx).viewer.dialog().is_some() {
+                        return;
+                    }
                     this.cursor = None;
                     this.menu = Some(Popup {
                         menu: Menu::Context,
@@ -348,34 +398,15 @@ impl Render for PhotoWindow {
                     cx.notify();
                 }),
             );
-        root.when(!fullscreen, |root| {
-            root.child(self.toolbar(width, palette, cx))
+        root.when(bar, |root| {
+            root.child(self.toolbar(width, palette, window, cx))
         })
         .child(surface)
-        .when(!fullscreen, |root| {
-            root.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(30.))
-                    .px_3()
-                    .text_size(px(13.))
-                    .child(div().truncate().child(status)),
-            )
-        })
-        .when(fullscreen && bar, |root| {
-            root.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .w_full()
-                    .occlude()
-                    .child(self.toolbar(width, palette, cx)),
-            )
-        })
+        .when(bar, |root| root.child(self.footer(palette, cx)))
         .when_some(self.menu, |root, menu| {
             root.child(self.popup(menu, size, palette, cx))
         })
+        .children(dialog)
     }
 }
 

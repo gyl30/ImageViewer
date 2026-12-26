@@ -2,8 +2,11 @@ mod commands;
 pub use commands::{
     Command, Menu, Navigation, Tool, focus_index, navigate_controls, navigate_focused,
 };
+mod dialog;
+pub use dialog::Dialog;
 mod keys;
 mod preview;
+pub mod shortcuts;
 #[cfg(test)]
 mod tests;
 
@@ -87,7 +90,8 @@ pub enum Action {
     Reverse,
     Theme,
     ClearCache,
-    Help,
+    Help(bool),
+    Respond(bool),
     Select(usize),
     Preview(usize),
     Scroll(f32),
@@ -125,6 +129,7 @@ pub struct Updates {
 
 pub struct Viewer {
     settings: Settings,
+    dialog: Option<Dialog>,
     catalog: Catalog,
     layout: Layout,
     viewport: Rect,
@@ -151,6 +156,7 @@ impl Viewer {
     fn with_settings(settings: Settings, cache: Option<PathBuf>) -> io::Result<Self> {
         Ok(Self {
             settings,
+            dialog: None,
             catalog: Catalog::default(),
             layout: Layout::default(),
             viewport: Rect::ZERO,
@@ -183,12 +189,31 @@ impl Viewer {
         self.settings.dark.unwrap_or(false)
     }
 
+    pub fn zoom_label(&self) -> String {
+        self.preview
+            .as_ref()
+            .and_then(Preview::zoom_label)
+            .unwrap_or_default()
+    }
+
+    pub fn welcome(&self) -> Option<(&'static str, &'static str)> {
+        match self.catalog.state {
+            State::Scanning { .. } => None,
+            State::Welcome => Some((crate::theme::WELCOME, "打开文件夹")),
+            State::Ready(_) if self.catalog.photos().is_empty() => {
+                Some(("此文件夹没有可读取的图片", "打开其他文件夹"))
+            }
+            State::Failed => Some(("无法读取此文件夹", "打开其他文件夹")),
+            _ => None,
+        }
+    }
+
     pub fn has_preview(&self) -> bool {
         self.preview.is_some()
     }
 
     pub fn fullscreen(&self) -> bool {
-        self.preview.as_ref().is_some_and(|p| p.fullscreen)
+        self.has_preview() && self.settings.preview_window.fullscreen
     }
 
     pub fn title(&self, preview: bool) -> String {
@@ -211,37 +236,34 @@ impl Viewer {
             };
         }
         let count = self.catalog.photos().len();
+        let folder = name(&self.catalog.root);
         match &self.catalog.state {
             State::Welcome => "打开文件夹，或按 Ctrl+O 开始浏览".into(),
-            State::Scanning { expected, .. } => format!("正在扫描 · 已加载 {count} / {expected}"),
-            State::Failed => "无法读取文件夹".into(),
-            State::Ready(_) => {
-                let sort = match self.settings.sort.key {
-                    SortKey::Name => "文件名",
-                    SortKey::Modified => "修改时间",
-                    SortKey::Size => "大小",
-                };
-                let order = if self.settings.sort.descending {
-                    "降序"
-                } else {
-                    "升序"
-                };
-                let detail = self
-                    .selection
-                    .and_then(|i| self.catalog.photos().get(i))
-                    .map(|p| {
-                        format!(
-                            "{}  {}×{}  {}",
-                            name(&p.path),
-                            p.width,
-                            p.height,
-                            crate::file_size(p.bytes)
-                        )
-                    })
-                    .unwrap_or_else(|| self.catalog.root.display().to_string());
-                format!("{count} 张图片   {sort}{order}   {detail}")
+            State::Scanning { expected, .. } => {
+                format!("{folder} · 正在扫描 · 已加载 {count} / {expected}")
             }
+            State::Failed => "无法读取文件夹".into(),
+            State::Ready(_) if count == 0 => format!("{folder} · 此文件夹没有可读取的图片"),
+            State::Ready(_) => format!("{folder} · {count} 张图片"),
         }
+    }
+
+    pub fn status_detail(&self, preview: bool) -> String {
+        if preview {
+            return self.zoom_label();
+        }
+        self.selection
+            .and_then(|i| self.catalog.photos().get(i))
+            .map(|p| {
+                format!(
+                    "{} | {}x{} | {}",
+                    name(&p.path),
+                    p.width,
+                    p.height,
+                    crate::file_size(p.bytes)
+                )
+            })
+            .unwrap_or_default()
     }
 
     pub fn busy(&self) -> bool {
@@ -271,7 +293,7 @@ impl Viewer {
         }
         if let Some(p) = &mut self.preview {
             changed.preview |= p.tick(now);
-            if p.due(&self.settings.preview) {
+            if self.dialog.is_none() && p.due(&self.settings.preview) {
                 let n = p.source.count(&self.catalog);
                 if p.index + 1 < n {
                     let next = p.index + 1;
@@ -292,7 +314,10 @@ impl Viewer {
 
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
         let photos = self.catalog.photos();
-        let size = vec2(width.max(1.), height.max(1.));
+        let size = vec2(
+            (width - 2. * crate::layout::FRAME - crate::layout::SCROLLBAR).max(1.),
+            height.max(1.),
+        );
         let viewport = Rect::from_min_size(self.viewport.min, size);
         let anchor =
             (!self.reveal_selection && self.viewport.is_positive() && self.viewport != viewport)
@@ -324,7 +349,7 @@ impl Viewer {
             .map(|i| {
                 let photo = &photos[i];
                 let image = self.thumbs.tile(photo).and_then(|t| t.texture.clone());
-                let bounds = self.layout.cards[i].translate(vec2(0., -scroll));
+                let bounds = self.layout.cards[i].translate(vec2(crate::layout::FRAME, -scroll));
                 Card::new(
                     i,
                     bounds,
@@ -396,7 +421,6 @@ impl Viewer {
         }
         let mut next = Preview::new(source, i, &self.catalog, &self.decoder);
         if let Some(p) = &self.preview {
-            next.fullscreen = p.fullscreen;
             next.playing = p.playing;
             next.last_page = p.last_page;
         }
@@ -450,6 +474,9 @@ impl Viewer {
 
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
+        if self.dialog.is_some() && !matches!(action, Respond(_) | Close) {
+            return;
+        }
         match action {
             Open(p) => self.open(p),
             Folder | File => {
@@ -496,12 +523,8 @@ impl Viewer {
                 self.thumbs.clear();
                 self.notify("已清理缩略图缓存");
             }
-            Help => {
-                rfd::MessageDialog::new()
-                    .set_title("快捷键")
-                    .set_description(keys::HELP)
-                    .show();
-            }
+            Help(preview) => self.dialog = Some(Dialog::help(preview)),
+            Respond(alternate) => self.respond(alternate),
             Select(i) => {
                 if i < self.catalog.photos().len() {
                     self.selection = Some(i);
@@ -510,7 +533,16 @@ impl Viewer {
             }
             Preview(i) => self.show(Source::Gallery, i),
             Scroll(dy) => self.scroll_delta += dy,
-            Close => self.preview = None,
+            Fullscreen if self.has_preview() => {
+                let window = &mut self.settings.preview_window;
+                window.fullscreen = !window.fullscreen;
+            }
+            Close => {
+                if self.dialog.as_ref().is_some_and(|d| d.preview) {
+                    self.dialog = None;
+                }
+                self.preview = None;
+            }
             Next | Previous | First | Last => {
                 if let Some(p) = &self.preview {
                     let i = match action {
@@ -542,18 +574,9 @@ impl Viewer {
                 }
             }
             Trash | TrashSelection => {
-                if let Some(path) = self.current(matches!(action, Trash)).map(Path::to_owned)
-                    && rfd::MessageDialog::new()
-                        .set_title("移到回收站")
-                        .set_description(format!("确认将 “{}” 移到回收站吗？", path.display()))
-                        .set_buttons(rfd::MessageButtons::YesNo)
-                        .show()
-                        == rfd::MessageDialogResult::Yes
-                {
-                    match platform::trash(&path) {
-                        Ok(()) => self.remove(&path),
-                        Err(e) => self.notify(format!("无法移到回收站，{e}")),
-                    }
+                let preview = matches!(action, Trash);
+                if let Some(path) = self.current(preview) {
+                    self.dialog = Some(Dialog::trash(preview, path.to_owned()));
                 }
             }
             other => {

@@ -9,6 +9,7 @@ mod imp {
     pub struct Canvas {
         pub(super) queue: std::cell::OnceCell<super::super::Queue>,
         pub cards: RefCell<Vec<Card>>,
+        pub dark: std::cell::Cell<bool>,
         pub textures: RefCell<HashMap<u64, gdk::MemoryTexture>>,
     }
 
@@ -30,19 +31,22 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let textures = self.textures.borrow();
+            let p = imageviewer_core::theme::Palette::new(self.dark.get());
+            let color = |rgb: u32| {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.)
+            };
             for card in self.cards.borrow().iter() {
                 let (x, y, w, h) = (card.x, card.y, card.w, card.h);
                 if card.selected {
-                    snapshot.append_color(
-                        &gdk::RGBA::new(0.18, 0.51, 0.96, 1.),
-                        &Rect::new(x - 3., y - 3., w + 6., h + 6.),
-                    );
+                    snapshot
+                        .append_color(&color(p.accent), &Rect::new(x - 3., y - 3., w + 6., h + 6.));
                 }
                 let bounds = Rect::new(x, y, w, h);
                 if let Some(pic) = &card.image {
                     snapshot.append_texture(&textures[&pic.id], &bounds);
                 } else {
-                    snapshot.append_color(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.18), &bounds);
+                    snapshot.append_color(&color(p.raised), &bounds);
                 }
             }
         }
@@ -75,7 +79,8 @@ impl Canvas {
             .map(|c| c.index)
     }
 
-    pub fn update(&self, cards: Vec<Card>) {
+    pub fn update(&self, cards: Vec<Card>, dark: bool) {
+        self.imp().dark.set(dark);
         let mut textures = self.imp().textures.borrow_mut();
         *textures = cards
             .iter()

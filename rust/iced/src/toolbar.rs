@@ -1,10 +1,11 @@
-use crate::Message;
+use crate::{Message, STATUS_HEIGHT, TOOLBAR_HEIGHT, style};
 use iced::{
-    Alignment, Element, Fill, Point, Size,
+    Alignment, Element, Fill, FillPortion, Point, Size, Task,
     widget::{
-        button, column, container, image, mouse_area, opaque, pin, row, scrollable, space, stack,
-        text, tooltip,
+        button, column, container, image, mouse_area, opaque, pin, row, rule, scrollable, space,
+        stack, text, tooltip,
     },
+    window,
 };
 use imageviewer_core::{
     icons::{Cache, SIZE},
@@ -48,14 +49,10 @@ impl Popup {
                 Command::Show(_) => format!("{}   ›", item.label),
                 _ => item.label,
             };
-            button(text(label).size(14).wrapping(text::Wrapping::None))
+            button(container(text(label).size(14).wrapping(text::Wrapping::None)).clip(true))
                 .width(Fill)
                 .height(32)
-                .style(if focus == Some(i) {
-                    button::primary
-                } else {
-                    button::background
-                })
+                .style(style::control(focus == Some(i)))
                 .on_press_maybe(self.message(item.command).filter(|_| item.enabled))
                 .into()
         }));
@@ -63,7 +60,7 @@ impl Popup {
             .height(height)
             .width(width)
             .padding(4)
-            .style(container::bordered_box);
+            .style(style::panel);
         let layer = pin(opaque(popup))
             .x(self.position.x.min(size.width - width - 4.).max(4.))
             .y(self.position.y.min(size.height - height - 4.).max(4.));
@@ -78,26 +75,39 @@ impl Popup {
     }
 }
 
-pub fn view(
+pub fn bars(
     viewer: &Viewer,
+    id: window::Id,
     preview: bool,
     width: f32,
     icons: &Cache<image::Handle>,
     focus: Option<&Command>,
-) -> Element<'static, Message> {
+) -> (Element<'static, Message>, Element<'static, Message>) {
     let mut bar = row![].align_y(Alignment::Center).spacing(3);
     let items = viewer.toolbar(preview, width);
     let focus = focus.and_then(|cmd| focus_index(&items, cmd));
+    let label = focus
+        .map(|i| items[i].label.clone())
+        .unwrap_or_else(|| viewer.status(preview));
     for (i, item) in items.into_iter().enumerate() {
         if item.command == Command::Label {
             bar = bar.push(text(item.label).size(14));
             continue;
         }
+        if item.command == Command::Run(Action::Help(false))
+            || (preview && item.command == Command::Show(Menu::More))
+        {
+            let spacer = mouse_area(space().width(Fill).height(TOOLBAR_HEIGHT));
+            bar = bar.push(if preview && viewer.fullscreen() {
+                spacer
+            } else {
+                spacer
+                    .on_press(Message::Drag(id))
+                    .on_double_click(Message::ToggleMaximize(id))
+            });
+        }
         let x = match item.command {
-            Command::Show(Menu::More) => {
-                bar = bar.push(space().width(Fill));
-                width
-            }
+            Command::Show(Menu::More) => width,
             Command::Show(Menu::Recent) => 112.,
             Command::Show(Menu::Sort) => 175.,
             _ => 135.,
@@ -107,7 +117,6 @@ pub fn view(
             menu: Menu::More,
             position: Point::new(x, 44.),
         };
-        let primary = item.command == Command::Run(Action::Folder);
         let message = popup.message(item.command).filter(|_| item.enabled);
         if let Some(svg) = item.icon {
             let handle = icons.get(svg, viewer.dark(), |pixels| {
@@ -122,32 +131,167 @@ pub fn view(
                 tooltip(
                     button(icon)
                         .padding(7)
-                        .style(if focus == Some(i) {
-                            button::secondary
-                        } else {
-                            button::text
-                        })
+                        .style(style::control(focus == Some(i)))
                         .on_press_maybe(message),
                     text(item.label).size(13),
                     tooltip::Position::Bottom,
                 )
-                .style(container::bordered_box)
+                .style(style::panel)
                 .gap(5),
             );
         } else {
             bar = bar.push(
                 button(text(item.label).size(14))
                     .padding([7, 10])
-                    .style(if focus == Some(i) {
-                        button::secondary
-                    } else if primary {
-                        button::primary
-                    } else {
-                        button::text
-                    })
+                    .style(style::control(focus == Some(i)))
                     .on_press_maybe(message),
             );
         }
     }
-    bar.into()
+    let status = row![
+        status_text(label, Fill, width),
+        status_text(viewer.status_detail(preview), iced::Shrink, width * 0.62)
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let footer = column![
+        rule::horizontal(1).style(|theme| rule::Style {
+            color: style::color(style::palette(theme).border),
+            ..rule::default(theme)
+        }),
+        container(status)
+            .width(Fill)
+            .padding([0, 12])
+            .height(STATUS_HEIGHT - 1.)
+            .align_y(Alignment::Center)
+    ];
+    (bar.into(), footer.into())
+}
+
+fn status_text(value: String, width: iced::Length, max: f32) -> Element<'static, Message> {
+    let label = container(text(value.clone()).size(13).wrapping(text::Wrapping::None))
+        .width(width)
+        .max_width(max)
+        .clip(true);
+    tooltip(
+        label,
+        text(value).size(13).wrapping(text::Wrapping::WordOrGlyph),
+        tooltip::Position::Top,
+    )
+    .style(style::panel)
+    .gap(5)
+    .into()
+}
+
+pub fn welcome(
+    viewer: &Viewer,
+    icons: &Cache<image::Handle>,
+    preview: bool,
+) -> Element<'static, Message> {
+    use imageviewer_core::{icons, theme};
+    let area: Element<'static, Message> = if !preview && let Some((title, label)) = viewer.welcome()
+    {
+        let icon = icons.get(icons::IMAGE, viewer.dark(), |data| {
+            image::Handle::from_rgba(SIZE, SIZE, data)
+        });
+        column![
+            image(icon).width(42).height(42),
+            text(title).size(19),
+            text(theme::FORMATS_HINT)
+                .size(14)
+                .color(style::color(theme::Palette::new(viewer.dark()).muted)),
+            button(text(label).size(15))
+                .style(style::primary)
+                .padding([8, 22])
+                .on_press(Message::Action(Action::Folder))
+        ]
+        .align_x(Alignment::Center)
+        .spacing(8)
+        .into()
+    } else {
+        text(viewer.status(preview)).size(16).into()
+    };
+    iced::widget::center(area).into()
+}
+
+const DIALOG_SCROLL: &str = "viewer-dialog";
+
+fn body_height(size: Size) -> f32 {
+    (size.height - 130.).max(80.)
+}
+
+pub fn reset_dialog() -> Task<Message> {
+    use iced::widget::operation::{RelativeOffset, snap_to};
+    snap_to(DIALOG_SCROLL, RelativeOffset::START)
+}
+
+pub fn scroll_dialog(key: &str, size: Size) -> Option<Task<Message>> {
+    use iced::widget::operation::{AbsoluteOffset, scroll_by, snap_to_end};
+    let y = match key {
+        "home" => return Some(reset_dialog()),
+        "end" => return Some(snap_to_end(DIALOG_SCROLL)),
+        "up" => -24.,
+        "down" => 24.,
+        "pageup" => -body_height(size),
+        "pagedown" => body_height(size),
+        _ => return None,
+    };
+    Some(scroll_by(DIALOG_SCROLL, AbsoluteOffset { x: 0., y }))
+}
+
+pub fn modal<'a>(
+    content: Element<'a, Message>,
+    d: &imageviewer_core::viewer::Dialog,
+    preview: bool,
+    size: Size,
+) -> Element<'a, Message> {
+    let inner: Element<'a, Message> = if d.preview == preview {
+        let buttons = row(d.buttons().into_iter().map(|(alt, label)| {
+            button(text(label).size(14))
+                .padding([7, 12])
+                .style(style::control(d.alternate == alt))
+                .on_press(Message::Action(Action::Respond(alt)))
+                .into()
+        }))
+        .spacing(8);
+        let body: Element<'_, Message> = if let Some(rows) = d.rows() {
+            column(rows.map(|(action, keys)| {
+                row![
+                    text(action).size(14).width(FillPortion(2)),
+                    text(keys)
+                        .size(14)
+                        .width(FillPortion(3))
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                ]
+                .spacing(12)
+                .into()
+            }))
+            .spacing(8)
+            .into()
+        } else {
+            text(d.body())
+                .size(14)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .into()
+        };
+        container(
+            column![
+                text(d.title()).size(17),
+                container(scrollable(body).id(DIALOG_SCROLL).spacing(6))
+                    .max_height(body_height(size)),
+                container(buttons).align_right(Fill)
+            ]
+            .spacing(10),
+        )
+        .width(600f32.min(size.width - 24.))
+        .padding(16)
+        .style(style::panel)
+        .into()
+    } else {
+        space().into()
+    };
+    let scrim = iced::widget::center(inner)
+        .style(|_| container::Style::default().background(iced::Color::BLACK.scale_alpha(0.4)));
+    stack![content, opaque(scrim)].into()
 }

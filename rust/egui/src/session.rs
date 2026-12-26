@@ -13,6 +13,8 @@ pub struct Session {
     pub index: usize,
     pub view: Preview,
     pub window: egui::ViewportBuilder,
+    #[cfg(target_os = "linux")]
+    _accessibility: crate::accessibility::PreviewAccess,
     frames: Results<Result<media::Frame, String>>,
     deadline: Instant,
 }
@@ -44,6 +46,8 @@ impl Session {
             source,
             index,
             window,
+            #[cfg(target_os = "linux")]
+            _accessibility: crate::accessibility::PreviewAccess::open(ctx),
             view: Preview::default(),
             frames,
             deadline: Instant::now(),

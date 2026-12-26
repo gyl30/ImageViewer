@@ -72,8 +72,8 @@ for entry in 'bmp 1' 'gif 2' 'jpg 3' 'png 4' 'webp 5'; do
 done
 xdotool key Delete
 case "${binary##*/}" in
-    imageviewer) sleep 0.3 ;; # egui 在预览里绘制确认框
-    *) wait_for focused '移到回收站' ;;
+    imageviewer-gtk4) wait_for focused '移到回收站' ;;
+    *) sleep 0.4 ;;
 esac
 xdotool key Escape
 test -f "$work/photos/color.webp"
