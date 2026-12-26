@@ -129,7 +129,8 @@ pub struct Viewer {
     layout: Layout,
     viewport: Rect,
     selection: Option<usize>,
-    scroll: f32,
+    reveal_selection: bool,
+    scroll_delta: f32,
     notice: Option<(Instant, String)>,
     thumbs: Thumbnails<Picture>,
     preview: Option<Preview>,
@@ -154,7 +155,8 @@ impl Viewer {
             layout: Layout::default(),
             viewport: Rect::ZERO,
             selection: None,
-            scroll: 0.,
+            reveal_selection: false,
+            scroll_delta: 0.,
             notice: None,
             thumbs: Thumbnails::new(cache)?,
             preview: None,
@@ -283,17 +285,23 @@ impl Viewer {
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
         let photos = self.catalog.photos();
         let size = vec2(width.max(1.), height.max(1.));
-        // 与 Rect::from_min_size 保持相同的运算顺序，避免反算高度的舍入误差。
-        let resized = self.viewport.max != self.viewport.min + size;
-        let anchor = (self.viewport.is_positive() && resized)
-            .then(|| self.layout.anchor(self.viewport, self.selection))
-            .flatten();
+        let viewport = Rect::from_min_size(self.viewport.min, size);
+        let anchor =
+            (!self.reveal_selection && self.viewport.is_positive() && self.viewport != viewport)
+                .then(|| self.layout.anchor(self.viewport, self.selection))
+                .flatten();
         self.layout.update(photos, size.x);
-        if let Some(a) = anchor {
-            self.scroll = a.offset(&self.layout, size.y);
+        let mut scroll = self.viewport.top();
+        if std::mem::take(&mut self.reveal_selection)
+            && let Some(i) = self.selection
+        {
+            scroll = self.layout.reveal(i, viewport);
+        } else if let Some(a) = anchor {
+            scroll = a.offset(&self.layout, size.y);
         }
-        self.scroll = self.scroll.clamp(0., (self.layout.height - size.y).max(0.));
-        self.viewport = Rect::from_min_size(pos2(0., self.scroll), size);
+        scroll += std::mem::take(&mut self.scroll_delta);
+        scroll = scroll.clamp(0., (self.layout.height - size.y).max(0.));
+        self.viewport = Rect::from_min_size(pos2(0., scroll), size);
         if self
             .selection
             .is_some_and(|i| !self.layout.cards[i].intersect(self.viewport).is_positive())
@@ -308,7 +316,7 @@ impl Viewer {
             .map(|i| {
                 let photo = &photos[i];
                 let image = self.thumbs.tile(photo).and_then(|t| t.texture.clone());
-                let bounds = self.layout.cards[i].translate(vec2(0., -self.scroll));
+                let bounds = self.layout.cards[i].translate(vec2(0., -scroll));
                 Card::new(
                     i,
                     bounds,
@@ -332,7 +340,9 @@ impl Viewer {
             p.source.detach(std::mem::take(&mut self.catalog));
         }
         self.selection = None;
-        self.scroll = 0.;
+        self.viewport = Rect::ZERO;
+        self.reveal_selection = false;
+        self.scroll_delta = 0.;
         self.layout = Layout::default();
         self.thumbs.reset();
         let root = path.clone();
@@ -365,9 +375,8 @@ impl Viewer {
             return;
         }
         self.selection = Some(i);
-        if i < self.layout.cards.len() {
-            self.scroll = self.layout.reveal(i, self.viewport);
-        }
+        self.reveal_selection = true;
+        self.scroll_delta = 0.;
     }
 
     fn show(&mut self, source: Source, i: usize) {
@@ -485,10 +494,11 @@ impl Viewer {
             Select(i) => {
                 if i < self.catalog.photos().len() {
                     self.selection = Some(i);
+                    self.reveal_selection = false;
                 }
             }
             Preview(i) => self.show(Source::Gallery, i),
-            Scroll(dy) => self.scroll += dy,
+            Scroll(dy) => self.scroll_delta += dy,
             Close => self.preview = None,
             Next | Previous | First | Last => {
                 if let Some(p) = &self.preview {

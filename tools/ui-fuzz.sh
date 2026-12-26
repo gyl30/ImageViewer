@@ -122,9 +122,19 @@ while read -r width height first last; do
     wait_for focused "Viewer - $first (128x96) [1/5]"
     xdotool key --delay 150 Escape End
     wait_for focused "Viewer - $last (128x96) [5/5]"
-    xdotool key Home
+    if [ "$activate" = Return ]; then xdotool key Home; fi
     activate=space
 done < "$work/resize"
+xdotool key Escape
+wait_for focused ImageViewer
+read -r width height first last < "$work/resize"
+echo "图库重排  ${width}x$height  重新打开末图"
+win=$(xdotool getwindowfocus)
+xdotool windowsize "$win" "$width" "$height"
+wait_for resized
+sleep 0.25
+xdotool key Return
+wait_for focused "Viewer - $last (128x96) [5/5]"
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4

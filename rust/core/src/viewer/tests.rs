@@ -85,6 +85,60 @@ fn home_after_resize_reveals_first_photo() {
 }
 
 #[test]
+fn gallery_navigation_survives_resize_before_redraw() {
+    use proptest::prelude::*;
+
+    let viewer = std::cell::RefCell::new(gallery());
+    proptest!(|(before in 440u16..1280, after in 440u16..1280,
+                height in 220u16..680, to_end in any::<bool>())| {
+        let mut v = viewer.borrow_mut();
+        let (from, to, target) = if to_end { ("home", "end", 4) } else { ("end", "home", 0) };
+        v.gallery(1200., 800.);
+        v.gallery(before.into(), 320.);
+        v.key(from, false, false, false, false);
+        v.gallery(before.into(), 320.);
+        v.key(to, false, false, false, false);
+        let cards = v.gallery(after.into(), height.into());
+        prop_assert!(cards.iter().any(|c| c.selected && c.index == target));
+    });
+}
+
+#[test]
+fn gallery_inputs_before_redraw_follow_event_order() {
+    let mut v = gallery();
+    v.gallery(440., 220.);
+    v.dispatch(Scroll(1000.));
+    v.key("home", false, false, false, false);
+    let cards = v.gallery(440., 220.);
+    assert!(cards.iter().any(|c| c.index == 0 && c.selected));
+
+    v.key("end", false, false, false, false);
+    v.dispatch(Select(1));
+    let cards = v.gallery(440., 220.);
+    assert!(cards.iter().any(|c| c.index == 1 && c.selected));
+
+    v.key("end", false, false, false, false);
+    v.dispatch(Scroll(-1000.));
+    let cards = v.gallery(440., 220.);
+    assert!(cards.iter().any(|c| c.index == 0));
+    assert!(v.current(false).is_none());
+}
+
+#[test]
+fn preview_navigation_before_first_layout_reveals_matching_photo() {
+    let mut v = gallery();
+    v.dispatch(Preview(1));
+    v.dispatch(Reverse);
+    wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+    v.dispatch(First);
+    v.dispatch(Close);
+    let cards = v.gallery(440., 220.);
+    assert!(cards.iter().any(|c| c.selected && c.name == "color.bmp"));
+    assert!(v.key("enter", false, false, false, false));
+    assert!(v.current(true).unwrap().ends_with("color.bmp"));
+}
+
+#[test]
 fn gallery_selection_requires_a_visible_part_of_the_photo() {
     use proptest::prelude::*;
 
