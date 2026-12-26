@@ -171,7 +171,11 @@ void waterfall_scene::set_recent_paths(const QStringList& recent_folder_paths, c
 
 bool waterfall_scene::focus_path(const QString& path, qsizetype index)
 {
-    // 预览可能保留着切换目录或排序前的列表。
+    // 倒序后同一张图片通常在镜像位置。换目录或扫描未结束时仍须按路径核实。
+    if (index >= 0 && index < image_paths_.size() && image_paths_.at(index) != path)
+    {
+        index = image_paths_.size() - 1 - index;
+    }
     if (index < 0 || index >= image_paths_.size() || image_paths_.at(index) != path)
     {
         index = image_paths_.indexOf(path);
@@ -746,21 +750,15 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 
         // 菜单打开期间卡片可能被回收并绑定到其他图片。
         const QString path = wf_item->get_path();
-        QAction* open_action = menu.addAction("打开");
-        open_action->setShortcut(QKeySequence(Qt::Key_Return));
-        connect(open_action, &QAction::triggered, this, [this, path]() { emit image_double_clicked(path); });
-        QAction* copyPathAction = menu.addAction("复制图片路径");
-        connect(copyPathAction, &QAction::triggered, this, [this, path]()
+        menu.addAction("打开", QKeySequence(Qt::Key_Return), this, [this, path]() { emit image_double_clicked(path); });
+        menu.addAction("复制图片路径", this, [this, path]()
         {
             QGuiApplication::clipboard()->setText(path);
             emit path_copied();
         });
-        QAction* revealPathAction = menu.addAction("在文件管理器中显示");
-        connect(revealPathAction, &QAction::triggered, this, [this, path]() { emit request_reveal_path(path); });
+        menu.addAction("在文件管理器中显示", this, [this, path]() { emit request_reveal_path(path); });
         menu.addSeparator();
-        QAction* trashPathAction = menu.addAction("移到回收站");
-        trashPathAction->setShortcut(QKeySequence(Qt::Key_Delete));
-        connect(trashPathAction, &QAction::triggered, this, [this, path]() { emit request_move_to_trash(path); });
+        menu.addAction("移到回收站", QKeySequence(Qt::Key_Delete), this, [this, path]() { emit request_move_to_trash(path); });
         menu.addSeparator();
     }
 
@@ -789,95 +787,29 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     });
     menu.addSeparator();
 
-    if (!recent_folder_paths_.isEmpty() || !recent_image_paths_.isEmpty())
+    QMenu* recent = nullptr;
+    const auto add_recent = [&](const QString& title, const QStringList& paths, auto matches)
     {
-        QMenu* recent_menu = menu.addMenu("最近打开");
-        bool has_recent_entries = false;
-        if (!recent_folder_paths_.isEmpty())
+        QMenu* group = nullptr;
+        for (qsizetype i = 0; i < paths.size(); ++i)
         {
-            QMenu* folder_menu = recent_menu->addMenu("最近文件夹");
-            bool has_folder_entries = false;
-            for (qsizetype i = 0; i < recent_folder_paths_.size(); ++i)
-            {
-                const QString& path = recent_folder_paths_[i];
-                if (!QFileInfo(path).isDir())
-                {
-                    continue;
-                }
-                const QString display_path =
-                    folder_menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
-                QString label = display_path;
-                if (i < 9)
-                {
-                    label = QString("&%1 %2").arg(i + 1).arg(display_path);
-                }
+            const auto& path = paths.at(i);
+            if (!matches(QFileInfo(path))) { continue; }
+            if (!recent) { recent = menu.addMenu("最近打开"); }
+            if (!group) { group = recent->addMenu(title); }
+            QString label = group->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
+            if (i < 9) { label = QString("&%1 %2").arg(i + 1).arg(label); }
+            auto* action = group->addAction(label, this, [this, path]() { emit request_open_recent(path); });
+            if (i < 9) { action->setShortcut(QKeySequence(QString("Alt+%1").arg(i + 1))); }
+        }
+    };
+    add_recent("最近文件夹", recent_folder_paths_, [](const QFileInfo& info) { return info.isDir(); });
+    add_recent("最近图片", recent_image_paths_, [](const QFileInfo& info) { return info.isFile(); });
+    if (recent) { menu.addSeparator(); }
 
-                QAction* recent_action = folder_menu->addAction(label);
-                if (i < 9)
-                {
-                    recent_action->setShortcut(QKeySequence(QString("Alt+%1").arg(i + 1)));
-                }
-                connect(recent_action, &QAction::triggered, this, [this, path]() { emit request_open_recent(path); });
-                has_folder_entries = true;
-                has_recent_entries = true;
-            }
-            if (!has_folder_entries)
-            {
-                recent_menu->removeAction(folder_menu->menuAction());
-                delete folder_menu;
-            }
-        }
-        if (!recent_image_paths_.isEmpty())
-        {
-            QMenu* image_menu = recent_menu->addMenu("最近图片");
-            bool has_image_entries = false;
-            for (qsizetype i = 0; i < recent_image_paths_.size(); ++i)
-            {
-                const QString& path = recent_image_paths_.at(i);
-                if (!QFileInfo(path).isFile())
-                {
-                    continue;
-                }
-                const QString display_path =
-                    image_menu->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
-                QString label = display_path;
-                if (i < 9)
-                {
-                    label = QString("&%1 %2").arg(i + 1).arg(display_path);
-                }
-
-                QAction* recent_action = image_menu->addAction(label);
-                if (i < 9)
-                {
-                    recent_action->setShortcut(QKeySequence(QString("Alt+%1").arg(i + 1)));
-                }
-                connect(recent_action, &QAction::triggered, this, [this, path]() { emit request_open_recent(path); });
-                has_image_entries = true;
-                has_recent_entries = true;
-            }
-            if (!has_image_entries)
-            {
-                recent_menu->removeAction(image_menu->menuAction());
-                delete image_menu;
-            }
-        }
-        if (!has_recent_entries)
-        {
-            menu.removeAction(recent_menu->menuAction());
-            delete recent_menu;
-        }
-        else
-        {
-            menu.addSeparator();
-        }
-    }
-
-    QAction* clearCacheAction = menu.addAction("清理缩略图缓存");
-    connect(clearCacheAction, &QAction::triggered, this, &waterfall_scene::request_clear_thumbnail_cache);
+    menu.addAction("清理缩略图缓存", this, &waterfall_scene::request_clear_thumbnail_cache);
     menu.addSeparator();
-
-    QAction* openAction = menu.addAction("打开新文件夹");
-    connect(openAction, &QAction::triggered, this, &waterfall_scene::request_open_folder);
+    menu.addAction("打开新文件夹", this, &waterfall_scene::request_open_folder);
 
     menu.exec(event->screenPos());
     event->accept();

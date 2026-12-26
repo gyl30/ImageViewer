@@ -503,6 +503,17 @@ void window_test::file_manager_uri_escapes_separators()
     const QString uri = file_manager_uri(path);
     QVERIFY2(uri.endsWith("/%E5%90%AB%20%E7%A9%BA%E6%A0%BC%2C%E9%80%97%E5%8F%B7%252C%23.png"), qPrintable(uri));
     QCOMPARE(QUrl(uri).toLocalFile(), path);
+    const QStringList parts{"a", "含 空格", "#", ",", "%2C", "&", "+", "%3"};
+    for (const QString& a : parts)
+    {
+        for (const QString& b : parts)
+        {
+            const auto file = directory_->filePath(a + b + ".png");
+            const auto encoded = file_manager_uri(file);
+            QVERIFY(!encoded.contains(','));
+            QCOMPARE(QUrl(encoded).toLocalFile(), file);
+        }
+    }
 }
 
 void window_test::reveal_path_with_comma()

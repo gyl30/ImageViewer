@@ -4,15 +4,13 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QRandomGenerator>
-#include <QSemaphore>
+#include "pool_blocker.h"
 #include <QSignalSpy>
 #include <QTextDocument>
-#include <QThreadPool>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <functional>
-#include <memory>
 #include "test_main.h"
 #include "waterfall_item.h"
 #include "waterfall_scene.h"
@@ -22,36 +20,6 @@ namespace
 {
 using card_map = QMap<QString, waterfall_item*>;
 using geometry_map = QMap<QString, QRectF>;
-
-// 占满全局线程池，使后台布局停在“进行中”。
-class pool_blocker
-{
-   public:
-    pool_blocker() : count_(QThreadPool::globalInstance()->maxThreadCount())
-    {
-        for (int i = 0; i < count_; ++i)
-        {
-            QThreadPool::globalInstance()->start([gate = gate_, started = started_]()
-            {
-                started->release();
-                gate->acquire();
-            });
-        }
-        started_->acquire(count_);
-    }
-    ~pool_blocker() { unblock(); }
-
-    void unblock()
-    {
-        gate_->release(count_);
-        count_ = 0;
-    }
-
-   private:
-    int count_;
-    std::shared_ptr<QSemaphore> gate_ = std::make_shared<QSemaphore>();
-    std::shared_ptr<QSemaphore> started_ = std::make_shared<QSemaphore>();
-};
 
 QString image_path(int index) { return QString("/nope/%1.png").arg(index); }
 
@@ -146,6 +114,7 @@ class gallery_test : public QObject
     void recent_menu_shows_ampersand();
     void arrows_select_adjacent_cards();
     void generated_navigation();
+    void snapshot_focus();
     void arrows_scroll_only_as_needed();
     void context_menu_marks_card();
     void widened_while_loading_refreshes_afterwards();
@@ -356,32 +325,94 @@ void gallery_test::tooltip_shows_literal_path()
 void gallery_test::recent_menu_shows_ampersand()
 {
     QTemporaryDir directory;
-    QVERIFY(QDir(directory.path()).mkdir("a&b"));
+    const QString folder = directory.filePath("a&b");
+    const QString image = directory.filePath("x&y.png");
+    const QString missing = directory.filePath("missing");
+    QVERIFY(QDir().mkdir(folder));
+    QImage pixel(1, 1, QImage::Format_RGB32);
+    pixel.fill(Qt::red);
+    QVERIFY(pixel.save(image));
     waterfall_scene scene;
     QGraphicsView view(&scene);
     view.show();
-    scene.set_recent_paths({directory.filePath("a&b")}, {});
-    QStringList labels;
-    QTimer::singleShot(0, &scene, [&]()
+    for (int mask = 0; mask < 4; ++mask)
     {
-        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-        if (menu == nullptr)
+        QStringList folders{missing, image}, images{missing, folder};
+        if (mask & 1) { folders.append(folder); }
+        if (mask & 2) { images.append(image); }
+        scene.set_recent_paths(folders, images);
+        QStringList labels;
+        QSignalSpy opened(&scene, &waterfall_scene::request_open_recent);
+        QTimer::singleShot(0, &scene, [&]()
         {
-            return;
-        }
-        for (const auto* child : menu->findChildren<QMenu*>())
-        {
-            for (const auto* action : child->actions())
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) { return; }
+            for (const auto* child : menu->findChildren<QMenu*>())
             {
-                labels.append(action->text());
+                labels.append(child->title());
+                if (child->title() != "最近文件夹" && child->title() != "最近图片") { continue; }
+                for (auto* action : child->actions())
+                {
+                    labels.append(action->text());
+                    action->trigger();
+                }
+            }
+            menu->close();
+        });
+        QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+        event.setScreenPos(QPoint(100, 100));
+        QApplication::sendEvent(&scene, &event);
+        QCOMPARE(labels.contains("最近打开"), mask != 0);
+        QCOMPARE(labels.contains("最近文件夹"), bool(mask & 1));
+        QCOMPARE(labels.contains("最近图片"), bool(mask & 2));
+        QCOMPARE(labels.filter("a&&b").size(), mask & 1);
+        QCOMPARE(labels.filter("x&&y").size(), (mask >> 1) & 1);
+        QStringList paths;
+        for (const auto& args : opened) { paths.append(args.first().toString()); }
+        QStringList expected;
+        if (mask & 1) { expected.append(folder); }
+        if (mask & 2) { expected.append(image); }
+        QCOMPARE(paths, expected);
+    }
+}
+
+void gallery_test::snapshot_focus()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.resize(1280, 800);
+    view.show();
+    const int count = qEnvironmentVariableIntValue("IV_SNAPSHOT_BENCH");
+    const int n = count > 0 ? count : 128;
+    auto photos = make_images(0, n);
+    std::reverse(photos.begin(), photos.end());
+    scene.add_images(photos);
+    scene.layout_models(1260);
+    QTRY_COMPARE(scene.last_layout_index_, size_t(n));
+    if (count > 0)
+    {
+        const int steps = std::min(n, 512);
+        const int start = (n - steps) / 2;
+        QBENCHMARK
+        {
+            for (int i = start; i < start + steps; ++i)
+            {
+                QVERIFY(scene.focus_path(image_path(i), i));
+                QCOMPARE(scene.selected_index(), n - 1 - i);
             }
         }
-        menu->close();
-    });
-    QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
-    event.setScreenPos(QPoint(100, 100));
-    QApplication::sendEvent(&scene, &event);
-    QCOMPARE(labels.filter("a&&b").size(), 1);
+        return;
+    }
+    QRandomGenerator random(371);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int hint : {i, n - 1 - i, random.bounded(n), -1, n})
+        {
+            QVERIFY(scene.focus_path(image_path(i), hint));
+            QCOMPARE(scene.selected_path(), image_path(i));
+        }
+    }
+    QVERIFY(!scene.focus_path("missing", 0));
 }
 
 void gallery_test::generated_navigation()

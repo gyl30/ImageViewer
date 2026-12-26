@@ -10,6 +10,7 @@ blake3 = "1.8"
 directories = "6"
 emath = "0.35"
 gif = { version = "0.14", default-features = false, features = ["std"] }
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
 icu_collator = "2"
 icu_locale_core = "2"
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }

@@ -200,7 +200,7 @@ impl Viewer {
                 p.status.clone()
             };
         }
-        let count = self.catalog.photos.len();
+        let count = self.catalog.photos().len();
         match &self.catalog.state {
             State::Welcome => "打开文件夹，或按 Ctrl+O 开始浏览".into(),
             State::Scanning { expected, .. } => format!("正在扫描 · 已加载 {count} / {expected}"),
@@ -218,7 +218,7 @@ impl Viewer {
                 };
                 let detail = self
                     .selection
-                    .and_then(|i| self.catalog.photos.get(i))
+                    .and_then(|i| self.catalog.photos().get(i))
                     .map(|p| {
                         format!(
                             "{}  {}×{}  {}",
@@ -281,7 +281,7 @@ impl Viewer {
     }
 
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
-        let photos = &self.catalog.photos;
+        let photos = self.catalog.photos();
         let size = vec2(width.max(1.), height.max(1.));
         // 与 Rect::from_min_size 保持相同的运算顺序，避免反算高度的舍入误差。
         let resized = self.viewport.max != self.viewport.min + size;
@@ -361,7 +361,7 @@ impl Viewer {
     }
 
     fn select(&mut self, i: usize) {
-        if i >= self.catalog.photos.len() {
+        if i >= self.catalog.photos().len() {
             return;
         }
         self.selection = Some(i);
@@ -374,12 +374,7 @@ impl Viewer {
         if i >= source.count(&self.catalog) {
             return;
         }
-        let gallery_index = match &source {
-            Source::Gallery => Some(i),
-            Source::Snapshot(photos) => self.catalog.index(&photos[i].path),
-            Source::Single(_) => None,
-        };
-        if let Some(index) = gallery_index {
+        if let Some(index) = source.gallery_index(&self.catalog, i) {
             self.select(index);
         }
         let mut next = Preview::new(source, i, &self.catalog, &self.decoder);
@@ -430,7 +425,7 @@ impl Viewer {
             let p = self.preview.as_ref()?;
             return Some(p.source.path(&self.catalog, p.index));
         }
-        Some(&self.catalog.photos.get(self.selection?)?.path)
+        Some(&self.catalog.photos().get(self.selection?)?.path)
     }
 
     pub fn dispatch(&mut self, action: Action) {
@@ -488,7 +483,7 @@ impl Viewer {
                     .show();
             }
             Select(i) => {
-                if i < self.catalog.photos.len() {
+                if i < self.catalog.photos().len() {
                     self.selection = Some(i);
                 }
             }

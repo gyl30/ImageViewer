@@ -114,6 +114,8 @@ while read -r width height first last; do
     win=$(xdotool getwindowfocus)
     xdotool windowsize "$win" "$width" "$height"
     wait_for resized
+    # 原生弹窗消失时，i3 会把焦点交给指针下的窗口。让指针留在预览画布内。
+    xdotool mousemove --window "$win" "$((width / 2))" "$((height / 2))"
     sleep 0.15
     # 激活按钮不能同时翻图。Escape 只应关闭菜单，End 应能翻到末张。
     xdotool key --delay 150 "$activate"

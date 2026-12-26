@@ -14,15 +14,13 @@
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QScrollBar>
-#include <QSemaphore>
+#include "pool_blocker.h"
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTableWidget>
-#include <QThreadPool>
 #include <QTimer>
 #include <QToolBar>
-#include <QtConcurrent>
 #include <algorithm>
 #include <limits>
 #include "file_size_text.h"
@@ -71,28 +69,6 @@ bool is_showing_failure(const image_viewer_window& viewer)
            viewer.findChild<QLabel*>("status_image_info")->text().isEmpty();
 }
 
-// 占住全局线程池，使图片解码停在排队状态。
-class decode_blocker
-{
-   public:
-    decode_blocker() : max_threads_(QThreadPool::globalInstance()->maxThreadCount())
-    {
-        QThreadPool::globalInstance()->setMaxThreadCount(1);
-        future_ = QtConcurrent::run([this]() { gate_.acquire(); });
-    }
-
-    ~decode_blocker()
-    {
-        gate_.release();
-        future_.waitForFinished();
-        QThreadPool::globalInstance()->setMaxThreadCount(max_threads_);
-    }
-
-   private:
-    int max_threads_;
-    QSemaphore gate_;
-    QFuture<void> future_;
-};
 }    // namespace
 
 class viewer_test : public QObject
@@ -176,7 +152,7 @@ void viewer_test::slideshow_waits_for_decode()
     image_viewer_window viewer;
     viewer.set_image_list(paths);
     {
-        const decode_blocker blocker;
+        const pool_blocker blocker;
         viewer.set_image_path(paths[0]);
         find_action(viewer, "幻灯片")->trigger();
         QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 500));
@@ -214,7 +190,7 @@ void viewer_test::slideshow_pause_and_resume()
     viewer.set_image_list(paths);
     auto* play = find_action(viewer, "幻灯片");
     {
-        const decode_blocker blocker;
+        const pool_blocker blocker;
         viewer.set_image_path(paths[0]);
         play->trigger();
         play->trigger();
@@ -321,6 +297,22 @@ void viewer_test::orientation_follows_screen_data()
     QTest::newRow("right-horizontal") << QStringList{"右转", "水平翻转"} << "RBGY";
     QTest::newRow("mixed") << QStringList{"水平翻转", "右转", "右转", "垂直翻转"} << "RGBY";
     QTest::newRow("full-turn") << QStringList{"右转", "右转", "右转", "右转"} << "RGBY";
+    const QStringList commands{"右转", "左转", "水平翻转", "垂直翻转"};
+    const int corners[][4] = {{2, 0, 3, 1}, {1, 3, 0, 2}, {1, 0, 3, 2}, {2, 3, 0, 1}};
+    QRandomGenerator random(371);
+    for (int length = 1; length <= 24; ++length)
+    {
+        QStringList steps;
+        QString expected = "RGBY";
+        for (int i = 0; i < length; ++i)
+        {
+            const int command = random.bounded(4);
+            steps.append(commands[command]);
+            const QString previous = expected;
+            for (int j = 0; j < 4; ++j) { expected[j] = previous[corners[command][j]]; }
+        }
+        QTest::newRow(qPrintable(QString("generated-%1").arg(length))) << steps << expected;
+    }
 }
 
 void viewer_test::orientation_follows_screen()
@@ -374,7 +366,7 @@ void viewer_test::title_keeps_percent_in_name()
 void viewer_test::generated_list_changes()
 {
     image_viewer_window viewer;
-    const decode_blocker blocker;
+    const pool_blocker blocker;
     QRandomGenerator random(371);
     QStringList list;
     for (int i = 0; i < 80; ++i) { list.append(QString("/missing/%1.png").arg(i)); }
@@ -433,7 +425,7 @@ void viewer_test::slow_decode_shows_loading_hint()
     viewer.show();
     const auto* label = viewer.findChild<QLabel*>("status_image_info");
     {
-        const decode_blocker blocker;
+        const pool_blocker blocker;
         viewer.set_image_path(path);
         QCOMPARE(label->text(), QString());
         QTRY_COMPARE(label->text(), QString("正在打开 slow.png…"));

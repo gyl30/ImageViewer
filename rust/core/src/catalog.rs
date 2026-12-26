@@ -1,4 +1,5 @@
 use crate::{media, worker::Results};
+use hashbrown::{DefaultHashBuilder, HashTable};
 use icu_collator::{
     Collator, CollatorPreferences,
     options::{CollatorOptions, Strength},
@@ -6,7 +7,9 @@ use icu_collator::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::OnceCell,
     collections::HashSet,
+    hash::BuildHasher,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -137,7 +140,9 @@ pub fn name(path: &Path) -> std::borrow::Cow<'_, str> {
         .to_string_lossy()
 }
 
+#[derive(Default)]
 pub enum State {
+    #[default]
     Welcome,
     Scanning {
         stream: Results<Batch>,
@@ -148,33 +153,33 @@ pub enum State {
     Failed,
 }
 
+#[derive(Default)]
 pub struct Catalog {
     pub root: PathBuf,
-    pub photos: Vec<Photo>,
+    photos: Vec<Photo>,
     pub state: State,
-}
-
-impl Default for Catalog {
-    fn default() -> Self {
-        Self {
-            root: PathBuf::new(),
-            photos: vec![],
-            state: State::Welcome,
-        }
-    }
+    positions: OnceCell<(DefaultHashBuilder, HashTable<usize>)>,
 }
 
 impl Catalog {
     pub fn new(root: PathBuf, stream: Results<Batch>) -> Self {
         Self {
             root,
-            photos: vec![],
             state: State::Scanning {
                 stream,
                 expected: 0,
                 removed: HashSet::new(),
             },
+            ..Self::default()
         }
+    }
+
+    pub fn photos(&self) -> &[Photo] {
+        &self.photos
+    }
+
+    pub(crate) fn into_photos(self) -> Vec<Photo> {
+        self.photos
     }
 
     pub fn update(&mut self) -> bool {
@@ -187,9 +192,11 @@ impl Catalog {
         {
             match stream.messages.try_recv() {
                 Ok(Batch::Prepared(count)) => *expected = count,
-                Ok(Batch::Images(images)) => self
-                    .photos
-                    .extend(images.into_iter().filter(|p| !removed.contains(&p.path))),
+                Ok(Batch::Images(images)) => {
+                    self.positions.take();
+                    self.photos
+                        .extend(images.into_iter().filter(|p| !removed.contains(&p.path)));
+                }
                 Ok(Batch::Finished(time)) => self.state = State::Ready(time),
                 Ok(Batch::Failed) | Err(TryRecvError::Disconnected) => self.state = State::Failed,
                 Err(TryRecvError::Empty) => break,
@@ -200,16 +207,46 @@ impl Catalog {
     }
 
     pub fn index(&self, path: &Path) -> Option<usize> {
-        self.photos.iter().position(|p| p.path == path)
+        // 扫描期间批次频繁追加，避免反复建表。索引只保存位置，不复制路径。
+        if matches!(self.state, State::Scanning { .. }) {
+            return self.photos.iter().position(|p| p.path == path);
+        }
+        let (hasher, table) = self.positions.get_or_init(|| {
+            let hasher = DefaultHashBuilder::default();
+            let mut table = HashTable::with_capacity(self.photos.len());
+            let hash = |&i: &usize| hasher.hash_one(&self.photos[i].path);
+            for i in 0..self.photos.len() {
+                table
+                    .entry(
+                        hash(&i),
+                        |&j| self.photos[i].path == self.photos[j].path,
+                        hash,
+                    )
+                    .or_insert(i);
+            }
+            (hasher, table)
+        });
+        table
+            .find(hasher.hash_one(path), |&i| self.photos[i].path == path)
+            .copied()
     }
 
     pub fn remove(&mut self, path: &Path) -> Option<usize> {
         if let State::Scanning { removed, .. } = &mut self.state {
             removed.insert(path.into());
         }
-        let index = self.index(path)?;
+        let index = self.photos.iter().position(|p| p.path == path)?;
+        self.positions.take();
         self.photos.remove(index);
         Some(index)
+    }
+}
+
+#[cfg(test)]
+impl Extend<Photo> for Catalog {
+    fn extend<T: IntoIterator<Item = Photo>>(&mut self, iter: T) {
+        self.positions.take();
+        self.photos.extend(iter);
     }
 }
 

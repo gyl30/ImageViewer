@@ -61,7 +61,6 @@ class image_viewer_window : public QMainWindow
     void flip_horizontal();
     void flip_vertical();
     void update_slideshow_timer();
-    void toggle_slideshow_loop();
     void configure_slideshow_interval();
     void advance_slideshow();
     void zoom_in();
@@ -118,11 +117,8 @@ class image_viewer_window : public QMainWindow
     QAction* full_screen_action_ = nullptr;
     QAction* rotate_left_action_ = nullptr;
     QAction* rotate_right_action_ = nullptr;
-    QAction* flip_horizontal_action_ = nullptr;
-    QAction* flip_vertical_action_ = nullptr;
     QAction* slideshow_action_ = nullptr;
     QAction* slideshow_loop_action_ = nullptr;
-    QAction* slideshow_interval_action_ = nullptr;
     QLabel* image_info_label_ = nullptr;
     QLabel* zoom_label_ = nullptr;
     QTimer* loading_timer_ = nullptr;
@@ -135,8 +131,6 @@ class image_viewer_window : public QMainWindow
     QElapsedTimer wheel_navigation_;
     QPoint pointer_position_;
     QMovie* movie_ = nullptr;
-    bool slideshow_loop_enabled_ = false;
-    int slideshow_interval_ms_ = 3000;
 
     QFutureWatcher<std::pair<QImage, QString>>* image_watcher_ = nullptr;
 };

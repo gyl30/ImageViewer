@@ -16,15 +16,23 @@ pub enum Removal {
 impl Source {
     pub fn path<'a>(&'a self, catalog: &'a Catalog, index: usize) -> &'a Path {
         match self {
-            Self::Gallery => &catalog.photos[index].path,
+            Self::Gallery => &catalog.photos()[index].path,
             Self::Snapshot(photos) => &photos[index].path,
             Self::Single(path) => path,
         }
     }
 
+    pub fn gallery_index(&self, catalog: &Catalog, index: usize) -> Option<usize> {
+        match self {
+            Self::Gallery => (index < catalog.photos().len()).then_some(index),
+            Self::Snapshot(photos) => catalog.index(&photos.get(index)?.path),
+            Self::Single(_) => None,
+        }
+    }
+
     pub fn count(&self, catalog: &Catalog) -> usize {
         match self {
-            Self::Gallery => catalog.photos.len(),
+            Self::Gallery => catalog.photos().len(),
             Self::Snapshot(photos) => photos.len(),
             Self::Single(_) => 1,
         }
@@ -33,7 +41,7 @@ impl Source {
     /// 切换目录时接管已扫描的列表。旧扫描随 catalog 释放，不再追加图片。
     pub fn detach(&mut self, catalog: Catalog) {
         if matches!(self, Self::Gallery) {
-            *self = Self::Snapshot(catalog.photos);
+            *self = Self::Snapshot(catalog.into_photos());
         }
     }
 
@@ -87,6 +95,29 @@ mod tests {
 
     proptest! {
         #[test]
+        fn snapshot_selection_matches_first_surviving_path(
+            ids in prop::collection::vec(0usize..24, 0..64),
+            actions in prop::collection::vec((0usize..24, any::<bool>()), 1..48),
+        ) {
+            let source = Source::Snapshot((0..24).map(photo).collect());
+            let mut catalog = Catalog::default();
+            catalog.extend(ids.iter().copied().map(photo));
+            let mut expected = ids;
+            for (id, delete) in actions {
+                let index = expected.iter().position(|&v| v == id);
+                prop_assert_eq!(source.gallery_index(&catalog, id), index);
+                if delete {
+                    prop_assert_eq!(catalog.remove(&photo(id).path), index);
+                    if let Some(i) = index {
+                        expected.remove(i);
+                    }
+                    prop_assert_eq!(source.gallery_index(&catalog, id),
+                        expected.iter().position(|&v| v == id));
+                }
+            }
+        }
+
+        #[test]
         fn preview_tracks_append_detach_and_delete(
             count in 1usize..48,
             start in any::<prop::sample::Index>(),
@@ -97,13 +128,13 @@ mod tests {
             let mut source = Source::Gallery;
             let mut expected = Vec::new();
             for i in 0..count {
-                catalog.photos.push(photo(i));
+                catalog.extend([photo(i)]);
                 expected.push(photo(i).path);
                 prop_assert_eq!(source.count(&catalog), i + 1);
             }
             if detach {
                 source.detach(std::mem::take(&mut catalog));
-                catalog.photos.extend((0..count).rev().map(photo));
+                catalog.extend((0..count).rev().map(photo));
             }
             let mut current = start.index(count);
             for n in actions {
@@ -157,10 +188,8 @@ mod tests {
         use std::{hint::black_box, time::Instant};
         let mut samples = vec![];
         for _ in 0..21 {
-            let catalog = Catalog {
-                photos: (0..100_000).map(photo).collect(),
-                ..Default::default()
-            };
+            let mut catalog = Catalog::default();
+            catalog.extend((0..100_000).map(photo));
             let mut source = Source::Gallery;
             let start = Instant::now();
             source.detach(black_box(catalog));
@@ -179,5 +208,23 @@ mod tests {
             "100000 张，切换图库并读取 1000 个路径的中位耗时 {:?}",
             samples[10]
         );
+    }
+
+    #[test]
+    #[ignore = "仅手动运行图库重新排序后的预览定位基准"]
+    fn snapshot_lookup() {
+        use std::{hint::black_box, time::Instant};
+        let n = 100_000;
+        let source = Source::Snapshot((0..n).map(photo).collect());
+        let mut gallery = Catalog::default();
+        gallery.extend((0..n).rev().map(photo));
+        let start = Instant::now();
+        for i in 0..512 {
+            let pos = n / 2 + i;
+            let path = source.path(&gallery, pos);
+            let actual = gallery.index(black_box(path));
+            assert_eq!(actual, Some(n - 1 - pos));
+        }
+        println!("512 次重排后定位，含首次查询 {:?}", start.elapsed());
     }
 }

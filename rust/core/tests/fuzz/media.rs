@@ -10,6 +10,7 @@ proptest! {
             ImageFormat::Gif, ImageFormat::WebP,
         ]),
         (width, height) in (1u32..=64, 1u32..=64),
+        side in 1u32..=64,
         (max_width, max_height) in (1u32..=96, 1u32..=96),
         colors in any::<[[u8; 3]; 2]>(),
         stem in "[a-zA-Z0-9%&,中_ ]{1,20}",
@@ -46,5 +47,18 @@ proptest! {
         if width <= max_width && height <= max_height {
             prop_assert_eq!(&thumb, &frame.pixels);
         }
+
+        // 限制预览长边后检查真实输出，不能只验证原尺寸解码。
+        let mut scaled = None;
+        media::preview(&path, side, |f| {
+            scaled = Some(f);
+            false
+        }).map_err(TestCaseError::fail)?;
+        let scaled = scaled.ok_or_else(|| TestCaseError::fail("没有预览帧"))?;
+        let (w, h) = scaled.pixels.dimensions();
+        prop_assert_eq!(w.max(h), side.min(width.max(height)));
+        prop_assert!((1..=width).contains(&w) && (1..=height).contains(&h));
+        prop_assert_eq!(scaled.status.contains(" | 原图 "), side < width.max(height));
+        prop_assert_eq!(media::thumbnail(&path, side, side), Some(scaled.pixels));
     }
 }

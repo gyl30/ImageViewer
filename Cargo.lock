@@ -4328,6 +4328,7 @@ dependencies = [
  "directories",
  "emath",
  "gif",
+ "hashbrown 0.17.2",
  "icu_collator",
  "icu_locale_core",
  "image",

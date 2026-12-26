@@ -121,7 +121,7 @@ impl App {
         self.settings.images.retain(|p| p != path);
         let removed = self.catalog.remove(path);
         if let Some(index) = removed {
-            self.gallery.removed(index, self.catalog.photos.len());
+            self.gallery.removed(index, self.catalog.photos().len());
         }
         let Some(viewer) = &mut self.viewer else {
             return;
@@ -166,13 +166,8 @@ impl App {
             Action::Navigate(index) => {
                 if let Some(v) = &mut self.viewer {
                     v.navigate(&self.decoder, ctx, &self.catalog, index);
-                    match &v.source {
-                        Source::Gallery => self.gallery.focus(index),
-                        source => {
-                            if let Some(i) = self.catalog.index(source.path(&self.catalog, index)) {
-                                self.gallery.focus(i);
-                            }
-                        }
+                    if let Some(i) = v.source.gallery_index(&self.catalog, index) {
+                        self.gallery.focus(i);
                     }
                 }
             }
@@ -243,14 +238,14 @@ impl App {
         let panel = egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
-                if self.catalog.photos.is_empty() {
+                if self.catalog.photos().is_empty() {
                     ui::empty(ui, &self.catalog.state)
                 } else {
-                    self.gallery.ui(ui, &self.catalog.photos, blocked, menu)
+                    self.gallery.ui(ui, self.catalog.photos(), blocked, menu)
                 }
             });
         action = action.or(panel.inner);
-        if self.catalog.photos.is_empty() && !blocked {
+        if self.catalog.photos().is_empty() && !blocked {
             panel
                 .response
                 .interact(egui::Sense::click())

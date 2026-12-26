@@ -62,36 +62,32 @@ fn changed_animation_stops_before_sending_stale_frames() {
     }
 }
 
-#[test]
-fn png_metadata_and_literal_filename() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("text%2.png");
-    let mut encoder = png::Encoder::new(File::create(&path).unwrap(), 1, 1);
-    encoder
-        .add_text_chunk("DateTime".into(), "2024:01:02 03:04:05".into())
-        .unwrap();
-    encoder.add_itxt_chunk("Make".into(), "Abc".into()).unwrap();
-    encoder
-        .add_ztxt_chunk("Model".into(), "X10".into())
-        .unwrap();
-    encoder
-        .write_header()
-        .unwrap()
-        .write_image_data(&[255])
-        .unwrap();
-    let mut status = String::new();
-    preview(&path, 2048, |frame| {
-        status = frame.status;
-        false
-    })
-    .unwrap();
-    assert_eq!(
-        status,
-        format!(
-            "text%2.png | PNG | 1x1 | {} B | 2024:01:02 03:04:05 | Abc X10",
-            path.metadata().unwrap().len()
-        )
-    );
+proptest::proptest! {
+    #[test]
+    fn png_metadata_and_literal_filename(
+        stem in "[a-zA-Z0-9%&,中_ ]{1,16}",
+        make in "[A-Z][a-z]{1,6}",
+        number in 1u32..10000,
+        include_make in proptest::bool::ANY,
+    ) {
+        let dir = tempfile::tempdir()?;
+        let file = format!("text%2{stem}.png");
+        let path = dir.path().join(&file);
+        let mut encoder = png::Encoder::new(File::create(&path)?, 1, 1);
+        let model = if include_make { format!("{make} X{number}") } else { format!("X{number}") };
+        let time = "2024:01:02 03:04:05";
+        encoder.add_text_chunk("DateTime".into(), time.into())?;
+        encoder.add_itxt_chunk("Make".into(), make.clone())?;
+        encoder.add_ztxt_chunk("Model".into(), model)?;
+        encoder.write_header()?.write_image_data(&[255])?;
+        let mut status = String::new();
+        preview(&path, 2048, |frame| {
+            status = frame.status;
+            false
+        }).map_err(proptest::test_runner::TestCaseError::fail)?;
+        let bytes = path.metadata()?.len();
+        proptest::prop_assert_eq!(status, format!("{file} | PNG | 1x1 | {bytes} B | {time} | {make} X{number}"));
+    }
 }
 
 #[test]

@@ -13,12 +13,13 @@
 #include <QDir>
 #include <QLocale>
 #include <QStandardPaths>
-#include <QSemaphore>
 #include <QSignalSpy>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest>
-#include <QtConcurrent>
+#include "pool_blocker.h"
+#include <algorithm>
 #include "common_types.h"
 #include "file_scanner.h"
 #include "image_loader.h"
@@ -114,44 +115,6 @@ class loader_worker
     image_loader* loader;
 };
 
-class pool_blocker
-{
-   public:
-    pool_blocker() : max_threads_(QThreadPool::globalInstance()->maxThreadCount())
-    {
-        QThreadPool::globalInstance()->setMaxThreadCount(1);
-        future_ = QtConcurrent::run([this]()
-        {
-            started_.release();
-            gate_.acquire();
-        });
-        started_.acquire();
-    }
-
-    ~pool_blocker()
-    {
-        unblock();
-        future_.waitForFinished();
-        QThreadPool::globalInstance()->setMaxThreadCount(max_threads_);
-    }
-
-    void unblock()
-    {
-        if (!released_)
-        {
-            released_ = true;
-            gate_.release();
-        }
-    }
-
-   private:
-    int max_threads_;
-    bool released_ = false;
-    QSemaphore started_;
-    QSemaphore gate_;
-    QFuture<void> future_;
-};
-
 class correctness_test : public QObject
 {
     Q_OBJECT
@@ -202,8 +165,14 @@ class correctness_test : public QObject
     void status_bar_is_compact_and_centered();
     void theme_styles_menus_and_scrollbars();
     void scroll_updates_during_motion();
+    void viewer_error_is_visible_data()
+    {
+        QTest::addColumn<int>("zoom");
+        for (int steps : {-20, -1, 0, 1, 10, 20}) { QTest::newRow(qPrintable(QString::number(steps))) << steps; }
+    }
     void viewer_error_is_visible();
     void scanner_sort_modes_data();
+    void scanner_reverse_order();
     void scanner_sort_modes();
     void clear_resets_scroll_range();
     void reprioritize_after_scroll();
@@ -583,19 +552,30 @@ void correctness_test::stale_queued_scans()
     file_scanner scanner;
     QSignalSpy finished(&scanner, &file_scanner::scan_finished);
     QSignalSpy batches(&scanner, &file_scanner::images_scanned_batch);
-    for (int session = 1; session <= 3; ++session)
+    for (int pending : {1, 2, 3, 8, 31})
     {
-        scanner.stop_scan();
-        QMetaObject::invokeMethod(&scanner, [&, session]()
+        for (bool cancel : {false, true})
         {
-            scanner.start_scan(dir.path(), session, 0, false);
-        }, Qt::QueuedConnection);
+            int latest = 0;
+            for (int i = 0; i < pending; ++i)
+            {
+                latest = scanner.stop_scan();
+                QMetaObject::invokeMethod(&scanner, [&, latest]()
+                {
+                    scanner.start_scan(dir.path(), latest, 0, false);
+                }, Qt::QueuedConnection);
+            }
+            if (cancel) { scanner.stop_scan(); }
+            QCoreApplication::sendPostedEvents(&scanner, QEvent::MetaCall);
+            QCOMPARE(finished.size(), cancel ? 0 : 1);
+            QCOMPARE(batches.size(), cancel ? 0 : 1);
+            if (!cancel)
+            {
+                QCOMPARE(finished.takeFirst()[2].toInt(), latest);
+                QCOMPARE(batches.takeFirst()[1].toInt(), latest);
+            }
+        }
     }
-    QTRY_VERIFY(!finished.isEmpty());
-    QCOMPARE(finished.size(), 1);
-    QCOMPARE(finished.first()[2].toInt(), 3);
-    QCOMPARE(batches.size(), 1);
-    QCOMPARE(batches.first()[1].toInt(), 3);
 }
 
 void correctness_test::exif_orientation_data()
@@ -765,30 +745,57 @@ void correctness_test::movie_stops_on_close()
     QCOMPARE(file.write(gif), gif.size());
     file.close();
 
-    image_viewer_window viewer;
-    viewer.show();
-    viewer.set_image_path(path);
-    QPointer<QMovie> movie = viewer.findChild<QMovie*>();
-    QVERIFY(!movie.isNull());
-    QCOMPARE(movie->frameCount(), 2);
-    QCOMPARE(movie->cacheMode(), QMovie::CacheNone);
-    QCOMPARE(movie->state(), QMovie::Running);
-    QVERIFY(viewer.close());
-    QVERIFY(movie.isNull() || movie->state() == QMovie::NotRunning);
-    QTRY_VERIFY(movie.isNull());
-
-    viewer.show();
-    viewer.set_image_path(path);
-    movie = viewer.findChild<QMovie*>();
-    QVERIFY(!movie.isNull());
-    QCOMPARE(movie->state(), QMovie::Running);
-    const QString still_path = dir.filePath("still.png");
+    const QString still = dir.filePath("still.png");
     QImage image(100, 50, QImage::Format_RGB32);
     image.fill(Qt::green);
-    QVERIFY(image.save(still_path));
-    viewer.set_image_path(still_path);
-    QTRY_VERIFY(movie.isNull());
-    QTRY_VERIFY(viewer.windowTitle().contains("still.png (100x50)"));
+    QVERIFY(image.save(still));
+
+    // 从播放动图开始，枚举两次切换或关闭。静图解码延迟至最后一次操作之后完成。
+    const QString actions[] = {path, still, QString()};
+    for (const auto& first : actions)
+    {
+        for (const auto& last : actions)
+        {
+            QPointer<QFutureWatcherBase> watcher;
+            QPointer<QMovie> movie;
+            {
+                image_viewer_window viewer;
+                pool_blocker pending;
+                for (const auto& target : {path, first, last})
+                {
+                    if (target.isEmpty()) { QVERIFY(viewer.close()); }
+                    else
+                    {
+                        viewer.show();
+                        viewer.set_image_path(target);
+                    }
+                    QVERIFY(!movie || movie->state() == QMovie::NotRunning);
+                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    QVERIFY(movie.isNull());
+                    movie = viewer.findChild<QMovie*>();
+                    QCOMPARE(bool(movie), target == path);
+                    if (movie)
+                    {
+                        QCOMPARE(movie->frameCount(), 2);
+                        QCOMPARE(movie->cacheMode(), QMovie::CacheNone);
+                        QCOMPARE(movie->state(), QMovie::Running);
+                    }
+                    QCOMPARE(viewer.current_image_path(), target);
+                }
+                pending.unblock();
+                QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+                QCoreApplication::sendPostedEvents();
+                QCOMPARE(viewer.current_image_path(), last);
+                QCOMPARE(viewer.findChild<QGraphicsView*>()->scene()->items().size(), last.isEmpty() ? 0 : 1);
+                if (last == still) { QVERIFY(viewer.windowTitle().contains("still.png (100x50)")); }
+                if (last == path) { QVERIFY(viewer.windowTitle().contains("animated.gif (2x2)")); }
+                watcher = viewer.findChild<QFutureWatcherBase*>();
+                QVERIFY(watcher);
+            }
+            QVERIFY(watcher.isNull());
+            QVERIFY(movie.isNull());
+        }
+    }
 }
 
 void correctness_test::tall_image_stays_visible()
@@ -915,36 +922,27 @@ void correctness_test::fast_navigation()
     }
     image_viewer_window viewer;
     viewer.set_image_list(paths);
-    pool_blocker blocker;
-    for (int i = 0; i < 30; ++i)
-    {
-        viewer.set_image_path(paths[i % paths.size()]);
-    }
-    blocker.unblock();
-    QTRY_VERIFY(viewer.windowTitle().contains("2.png (102x50)"));
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
-    QCoreApplication::sendPostedEvents();
     auto* scene = viewer.findChild<QGraphicsView*>()->scene();
-    QCOMPARE(scene->items().size(), 1);
-    auto* item = dynamic_cast<QGraphicsPixmapItem*>(scene->items().first());
-    QVERIFY(item != nullptr);
-    QCOMPARE(item->pixmap().toImage().pixelColor(0, 0), QColor(Qt::blue));
-
-    const QString gif_path = dir.filePath("animated.gif");
-    QFile gif(gif_path);
-    QVERIFY(gif.open(QIODevice::WriteOnly));
-    QVERIFY(gif.write(QByteArray::fromBase64(kAnimatedGif)) > 0);
-    gif.close();
+    QRandomGenerator random(371);
+    for (int count : {1, 2, 3, 30, 64})
     {
-        pool_blocker pending_load;
-        viewer.set_image_path(paths[0]);
-        viewer.set_image_path(gif_path);
-        pending_load.unblock();
+        pool_blocker blocker;
+        int last = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            last = count == 30 ? i % 3 : random.bounded(3);
+            viewer.set_image_path(paths[last]);
+        }
+        blocker.unblock();
+        const auto title = QString("%1.png (%2x50)").arg(last).arg(100 + last);
+        QTRY_VERIFY(viewer.windowTitle().contains(title));
         QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
         QCoreApplication::sendPostedEvents();
-        QCOMPARE(viewer.current_image_path(), gif_path);
-        QVERIFY(viewer.windowTitle().contains("animated.gif (2x2)"));
         QCOMPARE(scene->items().size(), 1);
+        auto* item = dynamic_cast<QGraphicsPixmapItem*>(scene->items().first());
+        QVERIFY(item != nullptr);
+        QCOMPARE(item->pixmap().size(), QSize(100 + last, 50));
+        QCOMPARE(item->pixmap().toImage().pixelColor(0, 0), QColor(last == 2 ? Qt::blue : Qt::red));
     }
 
     viewer.show();
@@ -1483,9 +1481,10 @@ void correctness_test::viewer_error_is_visible()
     viewer.show();
     viewer.set_image_path(path);
     QTRY_VERIFY(viewer.windowTitle().startsWith("Viewer -"));
-    for (int index = 0; index < 10; ++index)
+    QFETCH(int, zoom);
+    for (int index = 0; index < std::abs(zoom); ++index)
     {
-        QMetaObject::invokeMethod(&viewer, "zoom_in");
+        QVERIFY(QMetaObject::invokeMethod(&viewer, zoom < 0 ? "zoom_out" : "zoom_in"));
     }
     viewer.set_image_path("/missing/imageviewer.png");
     QTRY_COMPARE(viewer.windowTitle(), QString("加载图片失败"));
@@ -1648,6 +1647,48 @@ void correctness_test::viewer_status_tracks_loading()
     for (auto* label : labels)
     {
         QVERIFY(label->text().isEmpty());
+    }
+}
+
+void correctness_test::scanner_reverse_order()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage image(8, 4, QImage::Format_RGB32);
+    image.fill(Qt::green);
+    QStringList files;
+    for (const QString& folder : {QString("Album"), QString("album")})
+    {
+        QVERIFY(QDir(dir.path()).mkpath(folder));
+        for (int n : {1, 2, 10, 20, 100})
+        {
+            const QString path = dir.filePath(folder + QString("/photo%1.png").arg(n));
+            if (QFileInfo::exists(path)) { continue; } // 大小写不敏感的文件系统
+            QVERIFY(image.save(path));
+            files.append(path);
+        }
+    }
+    file_scanner scanner;
+    const auto scan = [&](int mode, bool descending)
+    {
+        QSignalSpy batches(&scanner, &file_scanner::images_scanned_batch);
+        scanner.start_scan(dir.path(), scanner.stop_scan(), mode, descending);
+        QStringList order;
+        for (const auto& batch : batches)
+        {
+            const auto images = qvariant_cast<QList<image_meta>>(batch.first());
+            for (const auto& entry : images) { order.append(entry.path); }
+        }
+        return order;
+    };
+    files.sort();
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        auto forward = scan(mode, false);
+        std::reverse(forward.begin(), forward.end());
+        QCOMPARE(scan(mode, true), forward);
+        forward.sort();
+        QCOMPARE(forward, files);
     }
 }
 

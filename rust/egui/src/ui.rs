@@ -203,7 +203,7 @@ pub fn menu(
 ) -> Option<Action> {
     let mut result = None;
     if let Some(i) = index {
-        let path = &catalog.photos[i].path;
+        let path = &catalog.photos()[i].path;
         if ui.button("打开").clicked() {
             result = Some(Action::Preview(i));
         }
@@ -379,7 +379,7 @@ pub fn empty(ui: &mut Ui, state: &State) -> Option<Action> {
 }
 
 pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: Option<&str>) {
-    let count = catalog.photos.len();
+    let count = catalog.photos().len();
     let folder = name(&catalog.root);
     egui::Panel::bottom("status")
         .exact_size(32.)
@@ -411,7 +411,7 @@ pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: O
                         );
                     }
                 }
-                if let Some(p) = selected.and_then(|index| catalog.photos.get(index)) {
+                if let Some(p) = selected.and_then(|index| catalog.photos().get(index)) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(format!(

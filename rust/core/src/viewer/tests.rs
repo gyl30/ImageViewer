@@ -110,7 +110,7 @@ fn preview_survives_resort_and_escape_exits_fullscreen_first() {
     v.dispatch(Preview(0));
     v.dispatch(Reverse);
     wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
-    assert!(v.catalog.photos[0].path.ends_with("color.webp"));
+    assert!(v.catalog.photos()[0].path.ends_with("color.webp"));
     v.dispatch(Next);
     assert!(v.current(true).unwrap().ends_with("color.gif"));
     v.key("f11", false, false, false, true);
@@ -373,7 +373,7 @@ fn keyboard_navigation_respects_boundaries_and_fullscreen() {
                     break;
                 }
             }
-            prop_assert_eq!(viewer.current(true), Some(viewer.catalog.photos[index].path.as_path()));
+            prop_assert_eq!(viewer.current(true), Some(viewer.catalog.photos()[index].path.as_path()));
             prop_assert_eq!(viewer.fullscreen(), full);
         }
     });

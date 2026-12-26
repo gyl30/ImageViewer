@@ -95,17 +95,9 @@ main_window::~main_window()
 void main_window::setup_ui()
 {
     setWindowTitle("ImageViewer");
-    auto* act_open = new QAction("打开", this);
+    auto* act_open = addAction("打开", QKeySequence::Open, this, &main_window::on_add_folder);
     act_open->setToolTip(QString());
-    act_open->setShortcut(QKeySequence::Open);
-    addAction(act_open);
-    connect(act_open, &QAction::triggered, this, &main_window::on_add_folder);
-
-    auto* act_open_file = new QAction("打开图片", this);
-    act_open_file->setObjectName("open_image");
-    act_open_file->setShortcut(QKeySequence("Ctrl+Shift+O"));
-    addAction(act_open_file);
-    connect(act_open_file, &QAction::triggered, this, [this]()
+    auto* act_open_file = addAction("打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
     {
         const QString path = QFileDialog::getOpenFileName(
             this,
@@ -117,34 +109,26 @@ void main_window::setup_ui()
             open_path(path, true);
         }
     });
-
-    auto* act_open_recent = new QAction("最近", this);
+    act_open_file->setObjectName("open_image");
+    auto* act_open_recent = addAction("最近", QKeySequence("Ctrl+Alt+O"));
     act_open_recent->setToolTip(QString());
-    act_open_recent->setShortcut(QKeySequence("Ctrl+Alt+O"));
-    addAction(act_open_recent);
-    auto* act_shortcuts = new QAction("?", this);
+    auto* act_shortcuts = addAction("?", QKeySequence(Qt::Key_F1), this, [this]()
+    {
+        const QList<shortcut_entry> gallery_shortcuts = {
+            {"图库", "打开文件夹", "Ctrl+O"},
+            {"图库", "打开图片（快捷键）", "Ctrl+Shift+O"},
+            {"图库", "最近打开", "Ctrl+Alt+O"},
+            {"图库", "打开所选图片", "Enter / Space"},
+            {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
+            {"图库", "选择首张 / 末张", "Home / End"},
+            {"图库", "移到回收站", "Delete"},
+            {"图库", "向上 / 向下滚动", "K / J"},
+            {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
+            {"图库", "打开最近列表中的项目", "Alt+1…9"}};
+        show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts() + common_shortcuts());
+    });
     act_shortcuts->setObjectName("show_shortcuts");
     act_shortcuts->setToolTip(QString());
-    act_shortcuts->setShortcut(QKeySequence(Qt::Key_F1));
-    addAction(act_shortcuts);
-    connect(act_shortcuts,
-            &QAction::triggered,
-            this,
-            [this]()
-            {
-                const QList<shortcut_entry> gallery_shortcuts = {
-                    {"图库", "打开文件夹", "Ctrl+O"},
-                    {"图库", "打开图片（快捷键）", "Ctrl+Shift+O"},
-                    {"图库", "最近打开", "Ctrl+Alt+O"},
-                    {"图库", "打开所选图片", "Enter / Space"},
-                    {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
-                    {"图库", "选择首张 / 末张", "Home / End"},
-                    {"图库", "移到回收站", "Delete"},
-                    {"图库", "向上 / 向下滚动", "K / J"},
-                    {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
-                    {"图库", "打开最近列表中的项目", "Alt+1…9"}};
-                show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts() + common_shortcuts());
-            });
 
     auto* toolbar = new QToolBar("浏览", this);
     toolbar->setObjectName("browse_toolbar");
@@ -197,52 +181,32 @@ void main_window::setup_ui()
     auto* viewport_layout = new QVBoxLayout(view_->viewport());
     viewport_layout->addWidget(empty_state_, 0, Qt::AlignCenter);
     connect(empty_state_, &gallery_empty_state::open_requested, this, &main_window::on_add_folder);
-    auto* open_selected_action = new QAction("打开所选图片", view_);
+    auto* open_selected_action = view_->addAction("打开所选图片", this, [this]()
+    {
+        const QString path = scene_->selected_path();
+        if (!path.isEmpty()) { on_image_double_clicked(path); }
+    });
     open_selected_action->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter), QKeySequence(Qt::Key_Space)});
     open_selected_action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    view_->addAction(open_selected_action);
     // 没有选中图片时让出 Enter 和空格，供空状态的按钮使用。
     open_selected_action->setEnabled(false);
     connect(scene_, &QGraphicsScene::selectionChanged, this,
             [this, open_selected_action]() { open_selected_action->setEnabled(!scene_->selectedItems().isEmpty()); });
-    connect(open_selected_action, &QAction::triggered, this, [this]()
-    {
-        const auto selected = scene_->selectedItems();
-        if (selected.isEmpty())
-        {
-            return;
-        }
-        auto* item = dynamic_cast<waterfall_item*>(selected.first());
-        if (item != nullptr)
-        {
-            on_image_double_clicked(item->get_path());
-        }
-    });
 
     auto add_gallery_action = [this](const QKeySequence& shortcut, const char* name, auto callback)
     {
-        auto* action = new QAction(view_);
+        auto* action = view_->addAction(QString(), shortcut, view_, callback);
         action->setObjectName(name);
-        action->setShortcut(shortcut);
         action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        view_->addAction(action);
-        connect(action, &QAction::triggered, view_, callback);
     };
-    add_gallery_action(QKeySequence(Qt::Key_J), "vim_scroll_down", [this]()
+    const auto scroll = [this](QAbstractSlider::SliderAction action)
     {
-        auto* bar = view_->verticalScrollBar();
-        bar->setValue(bar->value() + bar->singleStep());
-    });
-    add_gallery_action(QKeySequence(Qt::Key_K), "vim_scroll_up", [this]()
-    {
-        auto* bar = view_->verticalScrollBar();
-        bar->setValue(bar->value() - bar->singleStep());
-    });
-    add_gallery_action(QKeySequence(Qt::Key_G), "vim_scroll_top", [this]() { view_->verticalScrollBar()->setValue(0); });
-    add_gallery_action(QKeySequence("Shift+G"), "vim_scroll_bottom", [this]()
-    {
-        view_->verticalScrollBar()->setValue(view_->verticalScrollBar()->maximum());
-    });
+        return [this, action]() { view_->verticalScrollBar()->triggerAction(action); };
+    };
+    add_gallery_action(QKeySequence(Qt::Key_J), "vim_scroll_down", scroll(QAbstractSlider::SliderSingleStepAdd));
+    add_gallery_action(QKeySequence(Qt::Key_K), "vim_scroll_up", scroll(QAbstractSlider::SliderSingleStepSub));
+    add_gallery_action(QKeySequence(Qt::Key_G), "vim_scroll_top", scroll(QAbstractSlider::SliderToMinimum));
+    add_gallery_action(QKeySequence("Shift+G"), "vim_scroll_bottom", scroll(QAbstractSlider::SliderToMaximum));
 
     using direction = waterfall_scene::direction;
     const std::initializer_list<std::tuple<Qt::Key, const char*, direction>> selection_keys = {
@@ -398,19 +362,10 @@ void main_window::load_settings()
     prune_recent_paths();
 
     const int sort_mode = settings.value("main_window/sort_mode", static_cast<int>(scan_sort_mode::file_name)).toInt();
-    if (sort_mode == static_cast<int>(scan_sort_mode::modified_time))
-    {
-        current_sort_mode_ = scan_sort_mode::modified_time;
-    }
-    else if (sort_mode == static_cast<int>(scan_sort_mode::file_size))
-    {
-        current_sort_mode_ = scan_sort_mode::file_size;
-    }
-    else
-    {
-        current_sort_mode_ = scan_sort_mode::file_name;
-    }
-
+    current_sort_mode_ = sort_mode == static_cast<int>(scan_sort_mode::modified_time) ||
+                         sort_mode == static_cast<int>(scan_sort_mode::file_size)
+                             ? static_cast<scan_sort_mode>(sort_mode)
+                             : scan_sort_mode::file_name;
     sort_descending_ = settings.value("main_window/sort_descending", false).toBool();
     scene_->set_sort_state(static_cast<int>(current_sort_mode_), sort_descending_);
 
@@ -440,20 +395,9 @@ void main_window::save_settings() const
 
 void main_window::prune_recent_paths()
 {
-    recent_folder_paths_.erase(std::remove_if(recent_folder_paths_.begin(),
-                                              recent_folder_paths_.end(),
-                                              [](const QString& path) { return !QFileInfo(path).isDir(); }),
-                               recent_folder_paths_.end());
-
-    recent_image_paths_.erase(std::remove_if(recent_image_paths_.begin(),
-                                             recent_image_paths_.end(),
-                                             [](const QString& path) { return !QFileInfo(path).isFile(); }),
-                              recent_image_paths_.end());
-
-    if (scene_ != nullptr)
-    {
-        scene_->set_recent_paths(recent_folder_paths_, recent_image_paths_);
-    }
+    recent_folder_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isDir(); });
+    recent_image_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
+    scene_->set_recent_paths(recent_folder_paths_, recent_image_paths_);
 }
 
 void main_window::on_add_folder()

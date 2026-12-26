@@ -16,7 +16,6 @@
 namespace
 {
 constexpr qsizetype kEmitBatchSize = 500;
-constexpr int kSortByFileName = 0;
 constexpr int kSortByModifiedTime = 1;
 constexpr int kSortByFileSize = 2;
 
@@ -24,8 +23,7 @@ struct scanned_image
 {
     QString path;
     qsizetype name_offset;
-    qint64 modified_time = 0;
-    qint64 file_size = 0;
+    qint64 sort_value;
 };
 }
 
@@ -62,11 +60,10 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         }
 
         QString file_path = it.next();
-        const QFileInfo file_info = it.fileInfo();
-        scanned_images.append(
-            {file_path, file_path.lastIndexOf('/') + 1,
-             sort_mode == kSortByModifiedTime ? file_info.lastModified().toMSecsSinceEpoch() : 0,
-             sort_mode == kSortByFileSize ? file_info.size() : 0});
+        qint64 value = 0;
+        if (sort_mode == kSortByModifiedTime) { value = it.fileInfo().lastModified().toMSecsSinceEpoch(); }
+        if (sort_mode == kSortByFileSize) { value = it.fileInfo().size(); }
+        scanned_images.append({file_path, file_path.lastIndexOf('/') + 1, value});
     }
 
     if (session_id != scan_generation_)
@@ -82,38 +79,18 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
 
-    const auto compare_file_name =
-        [&collator](const scanned_image& left, const scanned_image& right)
+    std::sort(scanned_images.begin(), scanned_images.end(), [&](const scanned_image& a, const scanned_image& b)
     {
-        int cmp = collator.compare(QStringView(left.path).sliced(left.name_offset),
-                                   QStringView(right.path).sliced(right.name_offset));
-        if (cmp != 0)
+        if (a.sort_value != b.sort_value)
         {
-            return cmp;
+            return descending ? a.sort_value > b.sort_value : a.sort_value < b.sort_value;
         }
-        return QString::compare(left.path, right.path, Qt::CaseInsensitive);
-    };
-
-    std::sort(scanned_images.begin(),
-              scanned_images.end(),
-              [sort_mode, descending, &compare_file_name](const scanned_image& left, const scanned_image& right)
-              {
-                  int cmp = 0;
-                  if (sort_mode == kSortByModifiedTime && left.modified_time != right.modified_time)
-                  {
-                      cmp = left.modified_time < right.modified_time ? -1 : 1;
-                  }
-                  else if (sort_mode == kSortByFileSize && left.file_size != right.file_size)
-                  {
-                      cmp = left.file_size < right.file_size ? -1 : 1;
-                  }
-                  else
-                  {
-                      cmp = compare_file_name(left, right);
-                  }
-
-                  return descending ? cmp > 0 : cmp < 0;
-              });
+        int cmp = collator.compare(QStringView(a.path).sliced(a.name_offset), QStringView(b.path).sliced(b.name_offset));
+        if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseInsensitive); }
+        // 在区分大小写的文件系统上，两个不同目录可能仅大小写不同。
+        if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseSensitive); }
+        return descending ? cmp > 0 : cmp < 0;
+    });
 
     if (session_id != scan_generation_)
     {
