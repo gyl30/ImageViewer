@@ -52,7 +52,24 @@ for pass in save fullscreen restore; do
     if [ "$pass" = save ]; then wait_for thumbnails_ready; fi
     sleep 0.5
     check_window gallery 832 574 156 119
-    xdotool key --delay 120 Home Return
+    if [ "$pass" = save ]; then
+        xdotool key --delay 180 End
+        xdotool mousemove --window "$win" 720 455 click 3
+        sleep 0.4
+        xdotool key --delay 180 Escape Return
+        wait_for focused 'Viewer - color.webp (128x96) [5/5]'
+        xdotool key Escape
+        wait_for focused ImageViewer
+        xdotool mousemove --window "$win" 720 455 click 1
+        xdotool key --delay 120 Right Return
+        wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+        xdotool key Escape
+        wait_for focused ImageViewer
+        sleep 0.3
+        xdotool mousemove --window "$win" 100 170 click --repeat 2 --delay 100 1
+    else
+        xdotool key --delay 120 Home Return
+    fi
     wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
     if [ "$pass" = fullscreen ]; then
         wait_for fullscreen
