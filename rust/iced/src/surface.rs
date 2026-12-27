@@ -228,14 +228,16 @@ impl canvas::Program<Message> for Surface {
                     action
                 }
                 Mouse::WheelScrolled { delta } => {
-                    let down = match delta {
-                        ScrollDelta::Lines { y, .. } => -y * 60.,
-                        ScrollDelta::Pixels { y, .. } => -y,
+                    let (dx, down) = match delta {
+                        ScrollDelta::Lines { x, y } => (x * 60., -y * 60.),
+                        ScrollDelta::Pixels { x, y } => (*x, -y),
                     };
                     if down == 0. {
-                        return None;
-                    }
-                    if !self.preview {
+                        if !self.preview || dx == 0. {
+                            return None;
+                        }
+                        Action::Pan(dx, 0.)
+                    } else if !self.preview {
                         Action::Scroll(down)
                     } else if state.modifiers.command() || state.modifiers.control() {
                         let point = cursor.position_in(bounds)?;

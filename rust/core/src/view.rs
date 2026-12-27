@@ -26,6 +26,7 @@ pub enum Change {
 pub struct View {
     clockwise_uv: [Pos2; 4],
     manual: Option<f32>,
+    viewport: Option<Vec2>,
     pub offset: Vec2,
 }
 
@@ -34,6 +35,7 @@ impl Default for View {
         Self {
             clockwise_uv: [pos2(0., 0.), pos2(1., 0.), pos2(1., 1.), pos2(0., 1.)],
             manual: None,
+            viewport: None,
             offset: Vec2::ZERO,
         }
     }
@@ -96,6 +98,10 @@ impl View {
         self.clockwise_uv
     }
     pub fn bounds(&mut self, area: Rect, size: Vec2) -> Rect {
+        let previous = self.viewport.replace(area.size());
+        if self.manual.is_none() && previous.is_some_and(|s| s != area.size()) {
+            self.offset = Vec2::ZERO;
+        }
         let limit = ((size - area.size()) * 0.5).max(Vec2::ZERO);
         self.offset = self.offset.clamp(-limit, limit);
         Rect::from_center_size(area.center() + self.offset, size)
@@ -131,6 +137,28 @@ impl Default for PreviewSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_centers_automatic_views_and_preserves_manual_pan() {
+        let mut view = View::default();
+        let mut mode = Mode::Actual;
+        let image = vec2(2000., 1800.);
+        let rect = |w| Rect::from_min_size(Pos2::ZERO, vec2(w, 600.));
+        let pan = vec2(80., -120.);
+        view.bounds(rect(800.), image);
+        view.offset = pan;
+        assert_eq!(
+            view.bounds(rect(800.), image).center(),
+            rect(800.).center() + pan
+        );
+        assert_eq!(view.bounds(rect(900.), image).center(), rect(900.).center());
+        view.change(Change::Zoom(2.), &mut mode, 1., Vec2::ZERO);
+        view.offset = pan;
+        assert_eq!(
+            view.bounds(rect(1000.), image * 2.).center(),
+            rect(1000.).center() + pan
+        );
+    }
 
     #[test]
     fn invalid_intervals_fall_back_without_losing_other_settings() {

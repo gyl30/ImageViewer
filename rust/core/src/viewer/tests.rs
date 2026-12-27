@@ -535,9 +535,13 @@ fn toolbar_and_overflow_keep_actions_reachable_once() {
 #[test]
 fn menu_shortcuts_and_explicit_settings_do_not_cycle() {
     let mut v = gallery();
-    assert_eq!(Menu::shortcut("O", true, true, false), Some(Menu::Recent));
+    assert_eq!(
+        Menu::shortcut("O", true, false, true, false),
+        Some(Menu::Recent)
+    );
     assert!(!v.key("o", true, false, true, false));
     assert!(matches!(v.catalog.state, State::Ready(_)));
+    assert!(Menu::shortcut("O", true, true, true, false).is_none());
     let items = v.menu(Menu::Recent, false, 500.);
     assert_eq!(
         Menu::Recent.numbered("1", &items),

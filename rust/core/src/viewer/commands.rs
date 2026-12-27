@@ -271,8 +271,8 @@ impl Viewer {
 }
 
 impl Menu {
-    pub fn shortcut(key: &str, ctrl: bool, alt: bool, preview: bool) -> Option<Self> {
-        (ctrl && alt && !preview && key.eq_ignore_ascii_case("o")).then_some(Self::Recent)
+    pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool, preview: bool) -> Option<Self> {
+        (ctrl && !shift && alt && !preview && key.eq_ignore_ascii_case("o")).then_some(Self::Recent)
     }
 
     pub fn numbered(self, key: &str, items: &[Tool]) -> Option<Command> {

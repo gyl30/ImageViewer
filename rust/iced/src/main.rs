@@ -194,7 +194,7 @@ impl App {
             return toolbar::scroll_dialog(key, window.size);
         }
         let ctrl = mods.control() || mods.command();
-        if let Some(menu) = Menu::shortcut(key, ctrl, mods.alt(), preview) {
+        if let Some(menu) = Menu::shortcut(key, ctrl, mods.shift(), mods.alt(), preview) {
             self.cursor = None;
             self.context = Some(Popup {
                 preview,

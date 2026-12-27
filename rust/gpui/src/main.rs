@@ -305,7 +305,8 @@ impl PhotoWindow {
         let modifiers = stroke.modifiers;
         let ctrl = modifiers.control || modifiers.platform;
         let menu_y = px(BarHeights::for_window(self.preview).menu_y());
-        if let Some(menu) = Menu::shortcut(&key, ctrl, modifiers.alt, self.preview) {
+        if let Some(menu) = Menu::shortcut(&key, ctrl, modifiers.shift, modifiers.alt, self.preview)
+        {
             self.cursor = None;
             self.menu = Some(Popup {
                 menu,

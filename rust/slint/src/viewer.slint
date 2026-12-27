@@ -160,7 +160,7 @@ export component Screen inherits Window {
     callback key(string) -> bool;
     callback select(int, bool);
     callback pan(float, float);
-    callback wheel(float, float, float);
+    callback wheel(float, float, float, float);
     callback toggle-fit(float, float);
 
     private property <color> surface: colors.surface;
@@ -278,7 +278,7 @@ export component Screen inherits Window {
         }
         TouchArea {
             scroll-event(event) => {
-                root.wheel(-event.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px);
+                root.wheel(event.delta-x / 1px, -event.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px);
                 return accept;
             }
             if !root.preview: TouchArea {

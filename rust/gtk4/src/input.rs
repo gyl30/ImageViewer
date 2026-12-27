@@ -36,6 +36,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         if Menu::shortcut(
             &name,
             ctrl,
+            mods.contains(gdk::ModifierType::SHIFT_MASK),
             mods.contains(gdk::ModifierType::ALT_MASK),
             preview,
         )
@@ -75,12 +76,17 @@ pub fn connect(screen: &Screen, queue: &Queue) {
 
     let send = queue.clone();
     let target = canvas.downgrade();
-    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-    scroll.connect_scroll(move |control, _, dy| {
+    let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+    scroll.connect_scroll(move |control, dx, dy| {
         use gdk::ModifierType as Mod;
         let mods = control.current_event_state();
         let dy = dy as f32;
-        let action = if !preview {
+        let action = if dy == 0. {
+            if !preview || dx == 0. {
+                return Propagation::Proceed;
+            }
+            Action::Pan(-dx as f32 * 60., 0.)
+        } else if !preview {
             Action::Scroll(dy * 70.)
         } else if mods.contains(Mod::CONTROL_MASK) {
             let factor = 1.2_f32.powf(-dy);

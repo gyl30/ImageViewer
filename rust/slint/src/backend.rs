@@ -315,8 +315,10 @@ impl Controller {
         screen.on_pan(move |x, y| app.act(Action::Pan(x, y)));
         let app = self.clone();
         let wheel = controls.clone();
-        screen.on_wheel(move |delta, x, y| {
-            if delta != 0. {
+        screen.on_wheel(move |dx, delta, x, y| {
+            if preview && delta == 0. && dx != 0. {
+                app.act(Action::Pan(dx, 0.));
+            } else if delta != 0. {
                 if !preview {
                     app.act(Action::Scroll(delta));
                 } else if wheel.command() {
@@ -348,7 +350,7 @@ impl Controller {
                 app.wake();
                 return true;
             }
-            if let Some(menu) = Menu::shortcut(&key, ctrl, alt, preview) {
+            if let Some(menu) = Menu::shortcut(&key, ctrl, shift, alt, preview) {
                 controls.show(&ui, &app.viewer.borrow(), menu);
                 return true;
             }
