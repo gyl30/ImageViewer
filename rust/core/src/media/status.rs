@@ -1,5 +1,6 @@
 use std::{fs::File, io::BufReader, path::Path};
 
+use super::Format;
 use exif::{In, Tag, Value};
 use image::ImageFormat;
 
@@ -39,7 +40,7 @@ fn png_text(info: &png::Info<'_>, name: &str) -> Option<String> {
 }
 
 pub(super) fn capture(path: &Path, source: &Source) -> String {
-    let png = if source.format == ImageFormat::Png {
+    let png = if source.format == Format::Raster(ImageFormat::Png) {
         png_reader(path)
     } else {
         None
@@ -88,16 +89,28 @@ pub(super) fn capture(path: &Path, source: &Source) -> String {
 pub(super) fn text(
     path: &Path,
     bytes: u64,
-    format: ImageFormat,
+    format: Format,
     capture: &str,
     original: (u32, u32),
     (w, h): (u32, u32),
 ) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let format = format
-        .to_mime_type()
-        .trim_start_matches("image/")
-        .to_uppercase();
+    let format = match format {
+        Format::Named(name) => name,
+        Format::Raster(ImageFormat::Ico) => "ICO",
+        Format::Raster(ImageFormat::Tga) => "TGA",
+        Format::Raster(ImageFormat::Pnm) => path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| {
+                ["ppm", "pgm", "pbm", "pam"]
+                    .iter()
+                    .any(|name| ext.eq_ignore_ascii_case(name))
+            })
+            .unwrap_or("PNM"),
+        Format::Raster(format) => format.to_mime_type().trim_start_matches("image/"),
+    }
+    .to_uppercase();
     let mut text = format!(
         "{name} | {format} | {w}x{h} | {}{capture}",
         crate::file_size(bytes)

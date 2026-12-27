@@ -283,3 +283,55 @@ fn file_sizes_round_halfway_values_up() {
         assert_eq!(crate::file_size(bytes), expected);
     }
 }
+
+#[test]
+fn direct_open_reads_tiff_icon_and_portable_pixmap() {
+    let dir = tempfile::tempdir().unwrap();
+    for suffix in ["tiff", "ico", "ppm"] {
+        let path = dir.path().join(format!("red.{suffix}"));
+        let image = image::RgbImage::from_pixel(16, 16, image::Rgb([223, 17, 31]));
+        image.save(&path).unwrap();
+        let mut frames = 0;
+        full_preview(&path, |frame| {
+            frames += 1;
+            assert_eq!(frame.pixels.dimensions(), (16, 16));
+            assert_eq!(frame.pixels[(8, 8)].0, [223, 17, 31, 255]);
+            assert!(
+                frame
+                    .status
+                    .contains(&format!(" | {} | ", suffix.to_uppercase()))
+            );
+            false
+        })
+        .unwrap();
+        assert_eq!(frames, 1);
+    }
+}
+
+#[test]
+fn svg_preview_preserves_alpha_and_ignores_external_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("banner.SVG");
+    let external = dir.path().join("external.svg");
+    fs::write(&external, r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="blue"/></svg>"#).unwrap();
+    fs::write(&path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="10">
+        <image xlink:href="{}" width="20" height="10"/>
+        <rect width="10" height="10" fill="red" opacity="0.5"/></svg>"#, external.display())).unwrap();
+    let mut seen = false;
+    full_preview(&path, |frame| {
+        seen = true;
+        assert_eq!(frame.pixels.dimensions(), (20, 10));
+        assert_eq!(frame.pixels[(5, 5)].0, [255, 0, 0, 128]);
+        assert_eq!(frame.pixels[(15, 5)].0, [0; 4]);
+        assert!(frame.status.contains(" | SVG | "));
+        false
+    })
+    .unwrap();
+    assert!(seen);
+    fs::write(
+        &path,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"/>"#,
+    )
+    .unwrap();
+    assert_eq!(full_preview(&path, |_| false), Err(TOO_LARGE.into()));
+}

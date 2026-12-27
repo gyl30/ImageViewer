@@ -4488,6 +4488,7 @@ dependencies = [
  "blake3",
  "directories",
  "emath",
+ "gdk-pixbuf",
  "gif",
  "hashbrown 0.17.2",
  "icu_casemap",

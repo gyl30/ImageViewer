@@ -13,6 +13,7 @@ use image::{
 
 pub use image::RgbaImage;
 
+mod extra;
 mod jpeg;
 mod status;
 
@@ -31,13 +32,20 @@ pub struct Frame {
 }
 
 enum Decoder {
+    Pixels(RgbaImage),
     Still(Box<dyn ImageDecoder>),
     Jpeg(Box<jpeg::Decoder>),
     Animation(Frames<'static>, LoopCount),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Raster(ImageFormat),
+    Named(&'static str),
+}
+
 struct Source {
-    format: ImageFormat,
+    format: Format,
     size: (u32, u32),
     orientation: Orientation,
     exif: Option<exif::Exif>,
@@ -54,6 +62,25 @@ impl Source {
         let mut reader = ImageReader::new(BufReader::new(file))
             .with_guessed_format()
             .map_err(read_error)?;
+        if reader.format().is_none() {
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if ext == "tga" {
+                reader.set_format(ImageFormat::Tga);
+            } else {
+                let (name, pixels) = extra::read(&ext, reader.into_inner())?;
+                return Ok(Self {
+                    format: Format::Named(name),
+                    size: pixels.dimensions(),
+                    orientation: Orientation::NoTransforms,
+                    exif: None,
+                    decoder: Decoder::Pixels(pixels),
+                });
+            }
+        }
         let format = reader.format().ok_or(CORRUPT)?;
         let mut limits = Limits::default();
         limits.max_alloc = Some(MAX_BYTES);
@@ -101,7 +128,15 @@ impl Source {
                 };
                 (size, exif, decoder)
             }
-            ImageFormat::Bmp | ImageFormat::Png => {
+            ImageFormat::Ico => {
+                let decoder = extra::icon(reader.into_inner(), limits)?;
+                (decoder.dimensions(), None, Decoder::Still(decoder))
+            }
+            ImageFormat::Bmp
+            | ImageFormat::Png
+            | ImageFormat::Pnm
+            | ImageFormat::Tga
+            | ImageFormat::Tiff => {
                 reader.limits(limits);
                 let mut decoder = reader.into_decoder().map_err(read_error)?;
                 let exif = decoder
@@ -132,7 +167,7 @@ impl Source {
             size
         };
         Ok(Self {
-            format,
+            format: Format::Raster(format),
             size,
             orientation,
             exif,
@@ -142,7 +177,7 @@ impl Source {
 
     fn plays(&self, path: &Path) -> Result<Option<u32>, String> {
         // image 将缺少循环标记和无限循环都映射为 Infinite。
-        if self.format == ImageFormat::Gif {
+        if self.format == Format::Raster(ImageFormat::Gif) {
             let file = File::open(path).map_err(read_error)?;
             let decoder = gif::Decoder::new(BufReader::new(file)).map_err(read_error)?;
             return Ok(match decoder.repeat() {
@@ -165,6 +200,7 @@ impl Source {
         let frames = match self.decoder {
             Decoder::Jpeg(mut decoder) => single(jpeg::decode(&mut decoder, self.size, target)?),
             _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),
+            Decoder::Pixels(image) => single(image),
             Decoder::Still(decoder) => {
                 if decoder.total_bytes() > MAX_BYTES {
                     return Err(TOO_LARGE.into());
@@ -290,7 +326,7 @@ fn play(
             original.check(path)?;
             let delay = animated.then(|| {
                 let delay = Duration::from(frame.delay());
-                if format == ImageFormat::Gif && delay < Duration::from_millis(20) {
+                if format == Format::Raster(ImageFormat::Gif) && delay < Duration::from_millis(20) {
                     Duration::from_millis(100)
                 } else {
                     delay
