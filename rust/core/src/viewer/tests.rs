@@ -1045,3 +1045,25 @@ fn copy_feedback_stays_in_the_originating_window() {
     viewer.copied_path(true);
     assert_eq!(viewer.status(true), "已复制图片路径");
 }
+
+#[test]
+fn only_opening_an_image_reactivates_an_existing_preview() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    assert!(!v.take_preview_focus());
+    v.dispatch(Next);
+    assert!(!v.take_preview_focus());
+    v.dispatch(Preview(4));
+    assert!(v.take_preview_focus());
+    assert!(!v.take_preview_focus());
+    v.dispatch(Open(fixtures().join("color.png")));
+    assert!(v.take_preview_focus());
+    v.dispatch(Open(fixtures()));
+    assert!(!v.take_preview_focus());
+    v.dispatch(Open(fixtures().join("missing.png")));
+    assert!(!v.take_preview_focus());
+    v.dispatch(Recent(1));
+    assert!(v.take_preview_focus());
+    v.dispatch(Close);
+    assert!(!v.take_preview_focus());
+}

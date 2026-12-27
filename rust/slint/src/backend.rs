@@ -586,6 +586,12 @@ impl Window {
             }
             window.set_maximized(saved.maximized);
         }
+        if self.preview && viewer.take_preview_focus() {
+            self.screen.window().with_winit_window(|native| {
+                native.set_minimized(false);
+                native.focus_window();
+            });
+        }
         let size = (self.screen.get_view_width(), self.screen.get_view_height());
         if !dirty && self.size == size {
             return Ok(());

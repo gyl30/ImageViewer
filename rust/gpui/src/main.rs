@@ -172,6 +172,11 @@ fn launch(viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
                 {
                     let _ = handle.update(cx, |_, _, cx| cx.notify());
                 }
+                if app.viewer.take_preview_focus()
+                    && let Some(handle) = app.preview
+                {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
                 if app.viewer.has_preview() {
                     (app.preview.is_none(), None)
                 } else {
@@ -262,13 +267,8 @@ impl PhotoWindow {
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
         self.menu = None;
         self.cursor = None;
-        let activate =
-            !self.preview && matches!(action, Action::Open(_) | Action::Preview(_) | Action::File);
         self.session.update(cx, |app, cx| {
             app.viewer.dispatch(action);
-            if activate && let Some(handle) = app.preview {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-            }
             cx.notify();
         });
     }
@@ -370,12 +370,6 @@ impl PhotoWindow {
                 .viewer
                 .key(&key, ctrl, modifiers.shift, modifiers.alt, self.preview)
             {
-                if !self.preview
-                    && matches!(key.as_str(), "enter" | "space")
-                    && let Some(handle) = app.preview
-                {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window());
-                }
                 cx.notify();
                 cx.stop_propagation();
             }

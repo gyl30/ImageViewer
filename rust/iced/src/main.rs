@@ -294,7 +294,6 @@ impl App {
     fn handle(&mut self, message: Message) -> Task<Message> {
         let was_fullscreen = self.viewer.fullscreen();
         let mut effect = Task::none();
-        let mut focus_preview = false;
         let mut refresh_gallery = true;
         let mut refresh_preview = true;
         if matches!(
@@ -433,7 +432,6 @@ impl App {
                     self.viewer
                         .set_preview_pointer(window.surface.pointer.get());
                 }
-                let modal = self.viewer.dialog().is_some();
                 if !self.viewer.key(
                     &key,
                     modifiers.command() || modifiers.control(),
@@ -445,12 +443,8 @@ impl App {
                 }
                 self.cursor = None;
                 self.context = None;
-                focus_preview = !preview && !modal && matches!(key.as_str(), "enter" | "space");
             }
-            Message::Action(action) => {
-                focus_preview = matches!(action, Action::Preview(_));
-                self.viewer.dispatch(action);
-            }
+            Message::Action(action) => self.viewer.dispatch(action),
             Message::Resized(id, size) => {
                 if id == self.gallery.id {
                     self.gallery.size = size;
@@ -509,7 +503,9 @@ impl App {
                     },
                 )
             }
-            (Some(window), true) if focus_preview => window::gain_focus(window.id),
+            (Some(window), true) if self.viewer.take_preview_focus() => {
+                window::minimize(window.id, false).chain(window::gain_focus(window.id))
+            }
             _ => Task::none(),
         };
         if refresh_gallery {

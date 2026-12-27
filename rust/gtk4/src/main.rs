@@ -275,14 +275,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                             viewer.copied_path(owner);
                         }
                     }
-                    Event::Action(action) => {
-                        let focus =
-                            matches!(action, Action::Preview(_) | Action::File | Action::Open(_));
-                        viewer.dispatch(action);
-                        if focus && viewer.has_preview() && preview.window.is_visible() {
-                            preview.window.present();
-                        }
-                    }
+                    Event::Action(action) => viewer.dispatch(action),
                     Event::Key(key, mods, in_preview) => {
                         if in_preview {
                             viewer.set_preview_pointer(input::pointer_position(
@@ -298,13 +291,6 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                             in_preview,
                         ) {
                             continue;
-                        }
-                        if !in_preview
-                            && matches!(key.as_str(), "Return" | "space")
-                            && viewer.has_preview()
-                            && preview.window.is_visible()
-                        {
-                            preview.window.present();
                         }
                     }
                 }
@@ -326,6 +312,10 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
             }
             gallery.update(&mut viewer, dirty || updates.gallery);
             preview.update(&mut viewer, dirty || updates.preview);
+            if viewer.take_preview_focus() {
+                preview.window.present();
+                preview.canvas.grab_focus();
+            }
             if viewer.busy() {
                 glib::timeout_future(Duration::from_millis(20)).await;
             } else {

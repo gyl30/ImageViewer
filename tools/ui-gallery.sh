@@ -71,6 +71,21 @@ sleep 0.4
 drag 9 320 60
 open_tile 02 2
 echo "图库滚动通过 $binary"
+
+xdotool key Home Return
+wait_for focused 'Viewer - 01.bmp (128x96) [1/30]'
+preview=$(xdotool getwindowfocus)
+xdotool windowactivate --sync "$gallery" sleep 0.3 key End Return
+wait_for focused 'Viewer - 30.bmp (128x96) [30/30]'
+test "$(xdotool getwindowfocus)" = "$preview"
+xdotool windowactivate --sync "$gallery" sleep 0.3 key --delay 60 ctrl+alt+o
+sleep 0.5
+xdotool key 1
+sleep 0.7
+focused ImageViewer
+echo "复用预览与打开目录焦点通过 $binary"
+xdotool windowactivate --sync "$preview" key Escape
+wait_for focused ImageViewer
 xdotool key alt+F4
 wait "$app"
 app=

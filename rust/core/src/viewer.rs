@@ -231,6 +231,12 @@ impl Viewer {
         self.preview.is_some()
     }
 
+    pub fn take_preview_focus(&mut self) -> bool {
+        self.preview
+            .as_mut()
+            .is_some_and(|p| std::mem::take(&mut p.focus_requested))
+    }
+
     pub fn fullscreen(&self) -> bool {
         self.has_preview() && self.settings.preview_window.fullscreen
     }
@@ -454,9 +460,9 @@ impl Viewer {
         } else if path.is_file() {
             self.settings.remember(&path, false);
             if let Some(i) = self.catalog.index(&path) {
-                self.show(Source::Gallery, i);
+                self.show(Source::Gallery, i, true);
             } else {
-                self.show(Source::Single(path), 0);
+                self.show(Source::Single(path), 0, true);
             }
         } else {
             self.notify(false, "路径不存在，请检查后重试");
@@ -472,7 +478,7 @@ impl Viewer {
         self.scroll_delta = 0.;
     }
 
-    fn show(&mut self, source: Source, i: usize) {
+    fn show(&mut self, source: Source, i: usize, activate: bool) {
         if i >= source.count(&self.catalog) {
             return;
         }
@@ -481,6 +487,7 @@ impl Viewer {
         }
         let mut next = Preview::new(source, i, &self.catalog, &self.decoder);
         if let Some(p) = &self.preview {
+            next.focus_requested = activate || p.focus_requested;
             next.playing = p.playing;
             next.last_page = p.last_page;
         }
@@ -492,7 +499,7 @@ impl Viewer {
             && i < p.source.count(&self.catalog)
         {
             let source = std::mem::replace(&mut p.source, Source::Gallery);
-            self.show(source, i);
+            self.show(source, i, false);
         }
     }
 
@@ -597,7 +604,7 @@ impl Viewer {
                     self.selection_scroll = None;
                 }
             }
-            Preview(i) => self.show(Source::Gallery, i),
+            Preview(i) => self.show(Source::Gallery, i, true),
             Scroll(dy) => self.scroll_delta += dy,
             ScrollTo(y) if y.is_finite() => {
                 self.selection_scroll = None;
