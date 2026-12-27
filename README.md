@@ -131,7 +131,7 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
 运行 `tools/ui-theme.sh` 可在隔离的 X11 桌面上点击日月按钮，对照 Qt 调色板采样工具栏、图库、预览及弹窗，并检查重启恢复。
-运行 `tools/ui-layout.sh` 可对照窄窗选图、快捷键表滚动、全屏工具栏、指针隐藏与恢复、长文件名和缩放比例。
+运行 `tools/ui-layout.sh` 可对照图库分页、`J` 和 `K` 的滚动步长，以及预览切图或删除临时副本后返回图库的定位。脚本还检查窄窗选图、快捷键表滚动、全屏工具栏、指针隐藏与恢复、长文件名和缩放比例。
 运行 `tools/ui-accessibility.sh` 可用隔离的 D-Bus 会话检查五个 Rust 界面的读屏按钮名称、翻页与关闭后重开预览。需要安装 `python3-dbus`、`at-spi2-core` 和 `dbus-daemon`。
 这些脚本都可以传入已构建的程序路径。
 

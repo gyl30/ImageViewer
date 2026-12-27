@@ -158,6 +158,61 @@ fn gallery_navigation_survives_resize_before_redraw() {
 }
 
 #[test]
+fn preview_centers_the_card_without_changing_arrow_navigation() {
+    let mut v = gallery();
+    for height in [220., 520., 720.] {
+        let selected = |v: &mut Viewer| {
+            v.gallery(440., height)
+                .into_iter()
+                .find(|c| c.selected)
+                .unwrap()
+        };
+        v.gallery(440., height);
+        for key in ["home", "down", "down"] {
+            v.key(key, false, false, false, false);
+            v.gallery(440., height);
+        }
+        let card = selected(&mut v);
+        assert_eq!(card.index, 2);
+        assert_eq!(card.y, (height - card.h - 10.).max(10.));
+        v.dispatch(Preview(2));
+        let card = selected(&mut v);
+        assert_eq!(card.y + card.h / 2., height / 2.);
+        v.dispatch(Next);
+        v.dispatch(Close);
+        let card = selected(&mut v);
+        assert_eq!(card.index, 3);
+        assert_eq!(card.y + card.h / 2., height / 2.);
+        v.dispatch(Scroll(20.));
+        assert_eq!(selected(&mut v).y, card.y - 20.);
+    }
+}
+
+#[test]
+fn gallery_scroll_keys_follow_viewport_height() {
+    let mut v = gallery();
+    for (height, step) in [(325., 16.), (525., 26.), (725., 36.)] {
+        v.gallery(440., height);
+        v.key("g", false, false, false, false);
+        let top = v.gallery(440., height)[0].y;
+        for (key, distance) in [("j", step), ("k", 0.)] {
+            assert!(v.key(key, false, false, false, false));
+            assert_eq!(v.gallery(440., height)[0].y, top - distance);
+        }
+        for key in ["pagedown", "pageup"] {
+            assert!(!v.key(key, false, true, false, false));
+            assert!(v.key(key, false, false, false, false));
+            let card = &v.gallery(440., height)[0];
+            if key == "pagedown" {
+                assert!(card.index > 0);
+            } else {
+                assert_eq!((card.index, card.y), (0, top));
+            }
+        }
+    }
+}
+
+#[test]
 fn gallery_inputs_before_redraw_follow_event_order() {
     let mut v = gallery();
     v.gallery(460., 220.);

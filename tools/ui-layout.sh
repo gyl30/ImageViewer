@@ -26,10 +26,44 @@ check_cursor() {
 start_viewer
 gallery=$(xdotool getwindowfocus)
 resize() {
-    xdotool windowsize "$1" "$2" 320 windowmove "$1" 40 60
+    xdotool windowsize "$1" "$2" "${3:-320}" windowmove "$1" 40 60
     xdotool mousemove 1310 850
     sleep 0.5
 }
+check_preview() {
+    wait_for focused "Viewer - color.$1 (128x96) [$2/5]"
+    xdotool key Escape
+    wait_for focused ImageViewer
+    sleep 0.3
+}
+open_at_y() {
+    sleep 0.3
+    xdotool mousemove --window "$gallery" 150 "$1" click --repeat 2 --delay 120 1
+}
+resize "$gallery" 440 600
+xdotool key --delay 150 g Page_Down Right Return
+check_preview jpg 3
+xdotool key --delay 150 g Page_Down Page_Up Right Return
+check_preview bmp 1
+xdotool key --delay 150 g shift+Page_Down
+open_at_y 106
+check_preview bmp 1
+xdotool key --delay 150 g j j j j j j
+open_at_y 229
+check_preview gif 2
+xdotool key --delay 150 g j j j j j j k k
+open_at_y 229
+check_preview bmp 1
+xdotool key --delay 150 Home Down Down
+open_at_y 500
+check_preview jpg 3
+xdotool key --delay 150 Home Return
+wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+xdotool key --delay 150 Right Right
+check_preview jpg 3
+open_at_y 500
+check_preview png 4
+
 for width in 440 459 460; do
     resize "$gallery" "$width"
     xdotool key --delay 150 Home Right Return
@@ -125,6 +159,37 @@ xdotool key Escape
 wait_for windowed
 sleep 0.3
 check_cursor visible
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+
+mkdir "$work/tiles"
+for i in 1 2 4 5; do
+    cp "$work/photos/color.bmp" "$work/tiles/$i.bmp"
+done
+convert "$work/photos/color.bmp" -duplicate 1 -append "$work/tiles/3.bmp"
+"$binary" "$work/tiles" &
+app=$!
+wait_for focused ImageViewer
+gallery=$(xdotool getwindowfocus)
+resize "$gallery" 440 600
+xdotool key --delay 150 Home Return
+wait_for focused 'Viewer - 1.bmp (128x96) [1/5]'
+xdotool key --delay 150 Right Right
+wait_for focused 'Viewer - 3.bmp (128x192) [3/5]'
+xdotool key Delete
+sleep 0.6
+case "${binary##*/}" in
+    ImageViewer) xdotool key --delay 150 Left Return ;;
+    *) xdotool key --delay 150 Tab Return ;;
+esac
+wait_for focused 'Viewer - 4.bmp (128x96) [3/4]'
+xdotool key Escape
+wait_for focused ImageViewer
+open_at_y 420
+wait_for focused 'Viewer - 4.bmp (128x96) [3/4]'
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4
