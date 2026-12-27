@@ -109,9 +109,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         let motion = gtk::EventControllerMotion::new();
         let send = queue.clone();
         motion.connect_motion(move |_, _, y| {
-            if let Some(show) = imageviewer_core::layout::reveal_bars(y as f32) {
-                send.send(Event::Reveal(show));
-            }
+            send.send(Event::Motion(y as f32));
         });
         screen.window.add_controller(motion);
     }

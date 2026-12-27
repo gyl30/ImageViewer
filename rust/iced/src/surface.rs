@@ -9,7 +9,10 @@ use iced::{
     widget::{canvas, image::Handle},
     window,
 };
-use imageviewer_core::viewer::{Action, Card, Picture};
+use imageviewer_core::{
+    layout::CURSOR_HIDE_DELAY,
+    viewer::{Action, Card, Picture},
+};
 
 use crate::Message;
 
@@ -28,6 +31,7 @@ fn rect(card: &Card) -> Rectangle {
 }
 
 pub struct Surface {
+    pub auto_hide_cursor: bool,
     preview: bool,
     cards: Vec<Card>,
     textures: HashMap<u64, Handle>,
@@ -37,6 +41,7 @@ impl Surface {
     pub fn new(preview: bool) -> Self {
         Self {
             preview,
+            auto_hide_cursor: false,
             cards: Vec::new(),
             textures: HashMap::new(),
         }
@@ -73,6 +78,7 @@ impl Surface {
 
 #[derive(Default)]
 pub struct Input {
+    hide_at: Option<Instant>,
     last_click: Option<(Point, Instant)>,
     drag: Option<Point>,
     ctrl: bool,
@@ -90,6 +96,20 @@ impl canvas::Program<Message> for Surface {
     ) -> Option<canvas::Action<Message>> {
         use mouse::{Button, Event as Mouse, ScrollDelta};
 
+        if !self.auto_hide_cursor {
+            state.hide_at = None;
+        } else if state.drag.is_none() {
+            match event {
+                Event::Mouse(Mouse::CursorMoved { .. }) => {
+                    state.hide_at = Some(Instant::now() + CURSOR_HIDE_DELAY);
+                }
+                Event::Window(window::Event::RedrawRequested(now)) => {
+                    let at = *state.hide_at.get_or_insert(*now + CURSOR_HIDE_DELAY);
+                    return (at > *now).then(|| canvas::Action::request_redraw_at(at));
+                }
+                _ => {}
+            }
+        }
         let action = match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 state.ctrl = modifiers.command() || modifiers.control();
@@ -207,6 +227,8 @@ impl canvas::Program<Message> for Surface {
     ) -> mouse::Interaction {
         if state.drag.is_some() {
             mouse::Interaction::Grabbing
+        } else if cursor.is_over(bounds) && state.hide_at.is_some_and(|at| Instant::now() >= at) {
+            mouse::Interaction::Hidden
         } else if cursor
             .position_in(bounds)
             .and_then(|p| self.hit(p))

@@ -6,6 +6,7 @@
 #include <QFutureWatcher>
 #include <QCloseEvent>
 #include <QPoint>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QTransform>
@@ -104,6 +105,7 @@ class image_viewer_window : public QMainWindow
     bool has_manual_zoom_ = false;
     view_mode current_view_mode_ = view_mode::fit_window;
     bool maximized_before_full_screen_ = false;
+    QRect geometry_before_full_screen_;
     QTransform orientation_;
 
     QGraphicsView* view_;

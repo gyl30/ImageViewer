@@ -692,7 +692,7 @@ void viewer_test::full_screen_hides_bars()
     QVERIFY(!toolbar->isVisible());
     QTRY_VERIFY(fits());
     move_pointer(QPoint(200, 0));
-    QVERIFY(toolbar->isVisible());
+    QTRY_VERIFY(toolbar->isVisible());
     QVERIFY(fits());
     move_pointer(QPoint(200, 301));
     QVERIFY(!toolbar->isVisible());

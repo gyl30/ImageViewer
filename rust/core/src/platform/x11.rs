@@ -1,4 +1,10 @@
-use x11rb::protocol::xproto::{ConfigureWindowAux, ConnectionExt};
+use x11rb::{
+    connection::Connection,
+    protocol::xproto::{
+        ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt, CreateGCAux, Rectangle,
+    },
+    rust_connection::RustConnection,
+};
 
 pub fn position(id: u32, scale: f32) -> Option<[f32; 2]> {
     let (conn, _) = x11rb::connect(None).ok()?;
@@ -28,6 +34,46 @@ pub fn window_id(window: &(impl raw_window_handle::HasWindowHandle + ?Sized)) ->
         RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
         RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
         _ => None,
+    }
+}
+
+pub struct HiddenCursor {
+    conn: RustConnection,
+    window: u32,
+}
+
+pub fn hide_cursor(window: u32) -> Option<Box<HiddenCursor>> {
+    let (conn, _) = x11rb::connect(None).ok()?;
+    let bitmap = conn.generate_id().ok()?;
+    let gc = conn.generate_id().ok()?;
+    let cursor = conn.generate_id().ok()?;
+    // 位图的初始内容未定义，显式清零掩码，确保唯一的像素完全透明。
+    conn.create_pixmap(1, bitmap, window, 1, 1).ok()?;
+    conn.create_gc(gc, bitmap, &CreateGCAux::new().foreground(0))
+        .ok()?;
+    let pixel = Rectangle {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    };
+    conn.poly_fill_rectangle(bitmap, gc, &[pixel]).ok()?;
+    conn.create_cursor(cursor, bitmap, bitmap, 0, 0, 0, 0, 0, 0, 0, 0)
+        .ok()?;
+    let attrs = ChangeWindowAttributesAux::new().cursor(cursor);
+    conn.change_window_attributes(window, &attrs)
+        .ok()?
+        .check()
+        .ok()?;
+    Some(Box::new(HiddenCursor { conn, window }))
+}
+
+impl Drop for HiddenCursor {
+    fn drop(&mut self) {
+        let inherited = ChangeWindowAttributesAux::new().cursor(x11rb::NONE);
+        if let Ok(request) = self.conn.change_window_attributes(self.window, &inherited) {
+            let _ = request.check();
+        }
     }
 }
 

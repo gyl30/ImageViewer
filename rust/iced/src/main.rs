@@ -252,6 +252,7 @@ impl App {
         let controls = self.preview_controls();
         if let Some(window) = &mut self.preview {
             let size = window.viewport(controls);
+            window.surface.auto_hide_cursor = self.viewer.fullscreen();
             window
                 .surface
                 .replace(self.viewer.preview(size.width, size.height));

@@ -36,7 +36,7 @@ sudo dnf install ./imageviewer-0.1.0-0.1.rc1.fc43.x86_64.rpm
 预览支持方向键、`Space`/`Backspace` 和鼠标侧键翻图，`Esc` 返回图库；全屏时先退出全屏。
 全屏时按 `Q` 或直接关闭预览窗口，下次打开图片仍为全屏，正常退出并重启应用后也会保留。按 `Esc` 退出全屏可恢复原来的窗口位置和大小。
 双击在原始大小和适应窗口之间切换；图片完整显示时滚轮翻图，放大后滚轮滚动画面，`Ctrl`+滚轮缩放。
-全屏时隐藏工具栏和状态栏，指针移到屏幕顶端会同时显示两栏。右键可打开常用操作菜单。
+全屏时隐藏工具栏和状态栏，指针移到屏幕顶端会同时显示两栏。指针在画布上静止两秒后隐藏，移动鼠标即可恢复。右键可打开常用操作菜单。
 Qt 和五个 Rust 程序都支持 `--help`、`--version`，也可以传入一个图片或文件夹路径。Linux 桌面入口支持用“打开方式”打开图片。
 
 ```sh
@@ -77,6 +77,8 @@ cargo run --locked -p imageviewer-gtk4
 cargo build --workspace --locked
 ```
 
+如果 iced 在 Linux 下重开预览时出现 WGPU 纹理错误，可用 `ICED_BACKEND=tiny-skia cargo run --locked -p imageviewer-iced` 临时改用 CPU 渲染。
+
 每个界面在 `rust/<框架名>/` 中独立声明依赖。单独构建时无需安装其他 UI 框架或 Qt。
 五个界面共用 `rust/core/` 中的扫描、排序、解码、瀑布流布局、缩略图缓存和预览变换。
 GPUI、iced、Slint 和 GTK4 还共用浏览状态、快捷键、工具栏和菜单定义。
@@ -115,7 +117,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 
 # Linux 桌面测试使用独立的虚拟显示器、临时配置和图片副本
-sudo apt install xvfb xauth x11-utils xdotool i3-wm imagemagick python3
+sudo apt install xvfb xauth x11-utils xdotool i3-wm imagemagick python3 g++ libxfixes-dev
 cargo build --workspace --locked
 tools/rust-smoke.sh --all
 # 也可只测试一个目标
@@ -129,7 +131,7 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
 运行 `tools/ui-theme.sh` 可在隔离的 X11 桌面上点击日月按钮，对照 Qt 调色板采样工具栏、图库、预览及弹窗，并检查重启恢复。
-运行 `tools/ui-layout.sh` 可对照窄窗选图、快捷键表滚动、全屏工具栏、长文件名和缩放比例。
+运行 `tools/ui-layout.sh` 可对照窄窗选图、快捷键表滚动、全屏工具栏、指针隐藏与恢复、长文件名和缩放比例。
 运行 `tools/ui-accessibility.sh` 可用隔离的 D-Bus 会话检查五个 Rust 界面的读屏按钮名称、翻页与关闭后重开预览。需要安装 `python3-dbus`、`at-spi2-core` 和 `dbus-daemon`。
 这些脚本都可以传入已构建的程序路径。
 
@@ -172,6 +174,7 @@ PROPTEST_RNG_SEED=371 PROPTEST_CASES=10000 cargo test --locked -p imageviewer-co
 Linux 桌面测试沿用上面的 Xvfb 环境。脚本在临时目录里打乱五张样例图的顺序，
 生成选图、翻图、全屏和返回操作，每一步都核对活动窗口标题和全屏状态。
 脚本还会混合发送带 Shift 和 Ctrl 的按键，检查误翻图、误关窗口和误开弹窗。
+在随机生成的窄窗尺寸下，脚本还会用 `Q` 和 `Alt+F4` 连续关闭全屏预览，检查每次重开后的全屏状态和按 `Esc` 后的窗口尺寸。
 六个界面还会在“更多”获得焦点后缩窄和放宽窗口，分别用回车和空格打开菜单，检查是否误翻图，以及关闭菜单后能否继续翻图。
 省略 `SEED` 时会随机选取并打印种子。用相同的种子和步数可重放操作序列。
 

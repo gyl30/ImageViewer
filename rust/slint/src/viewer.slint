@@ -113,6 +113,19 @@ export component Screen inherits Window {
     callback drag-window();
     callback maximize();
     in property <bool> immersive;
+    in property <duration> cursor-hide-delay;
+    callback cursor-visible(bool);
+    private property <bool> pointer-idle;
+    changed immersive => { root.pointer-idle = false; }
+    public function pointer-moved() {
+        root.pointer-idle = false;
+        cursor-timer.restart();
+    }
+    cursor-timer := Timer {
+        interval: root.cursor-hide-delay;
+        running: root.immersive && !root.pointer-idle;
+        triggered => { root.pointer-idle = true; }
+    }
     in property <bool> reveal;
     in property <string> caption;
     in property <string> status;
@@ -298,6 +311,9 @@ export component Screen inherits Window {
             if root.preview: TouchArea {
                 property <length> last-x;
                 property <length> last-y;
+                property <bool> hide-cursor: root.immersive && root.pointer-idle && self.has-hover
+                    && !self.pressed && !root.menu-open && root.prompt.title == "";
+                changed hide-cursor => { root.cursor-visible(!self.hide-cursor); }
                 mouse-cursor: self.pressed ? grabbing : grab;
                 double-clicked => { root.toggle-fit(); }
                 pointer-event(event) => {

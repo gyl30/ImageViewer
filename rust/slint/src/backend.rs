@@ -175,6 +175,18 @@ impl Controller {
     }
 
     fn connect(self: &Rc<Self>, screen: &Screen, preview: bool, controls: Rc<Controls>) {
+        if preview {
+            screen.set_cursor_hide_delay(
+                imageviewer_core::layout::CURSOR_HIDE_DELAY.as_millis() as i64
+            );
+            let weak = screen.as_weak();
+            screen.on_cursor_visible(move |visible| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.window()
+                        .with_winit_window(|native| native.set_cursor_visible(visible));
+                }
+            });
+        }
         let app = self.clone();
         screen.on_resize(move || app.wake());
         let app = self.clone();
@@ -310,6 +322,7 @@ impl Controller {
                 && let Some(ui) = weak.upgrade()
                 && ui.get_immersive()
             {
+                ui.invoke_pointer_moved();
                 let y = position.y / f64::from(window.scale_factor());
                 if let Some(show) = imageviewer_core::layout::reveal_bars(y as f32) {
                     ui.set_reveal(show);

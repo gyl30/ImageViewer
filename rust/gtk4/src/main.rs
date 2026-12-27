@@ -14,7 +14,7 @@ use std::{cell::Cell, time::Duration};
 enum Event {
     Action(Action),
     Key(String, ModifierType, bool),
-    Reveal(bool),
+    Motion(f32),
     Copy(bool),
     Context(bool, i32, i32),
     Resize,
@@ -46,6 +46,7 @@ struct Screen {
     size: (i32, i32),
     full: bool,
     reveal: bool,
+    cursor_timer: Option<glib::JoinHandle<()>>,
 }
 
 impl Screen {
@@ -108,17 +109,42 @@ impl Screen {
             size: (0, 0),
             full: false,
             reveal: false,
+            cursor_timer: None,
         };
         input::connect(&screen, queue);
         screen
     }
 
+    fn reset_cursor(&mut self, auto_hide: bool) {
+        if let Some(timer) = self.cursor_timer.take() {
+            timer.abort();
+        }
+        self.canvas.set_cursor(None);
+        if auto_hide {
+            let canvas = self.canvas.downgrade();
+            self.cursor_timer = Some(glib::spawn_future_local(async move {
+                glib::timeout_future(imageviewer_core::layout::CURSOR_HIDE_DELAY).await;
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.set_cursor_from_name(Some("none"));
+                }
+            }));
+        }
+    }
+
     fn update(&mut self, v: &mut Viewer, dirty: bool) {
         if self.preview && !v.has_preview() {
             if self.window.is_visible() {
-                geometry::record(&self.window, v.geometry(true));
+                if !self.full {
+                    geometry::record(&self.window, v.geometry(true));
+                }
                 self.canvas.update(Vec::new(), v.dark());
                 self.window.hide();
+                if self.full {
+                    // 复用全屏表面会让 GTK 把屏幕尺寸当成普通窗口尺寸。
+                    self.reset_cursor(false);
+                    self.window.unfullscreen();
+                    WidgetExt::unrealize(&self.window);
+                }
             }
             return;
         }
@@ -134,6 +160,7 @@ impl Screen {
             if full {
                 geometry::record(&self.window, v.geometry(true));
             }
+            self.reset_cursor(full);
             self.full = full;
             self.reveal = false;
         }
@@ -195,8 +222,15 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                         app.quit();
                         return;
                     }
-                    Event::Reveal(value) => {
-                        if !preview.full || preview.reveal == value {
+                    Event::Motion(y) => {
+                        if !preview.full || !preview.window.is_visible() {
+                            continue;
+                        }
+                        let value =
+                            imageviewer_core::layout::reveal_bars(y).unwrap_or(preview.reveal);
+                        preview
+                            .reset_cursor(!value || y >= imageviewer_core::layout::TOOLBAR_HEIGHT);
+                        if preview.reveal == value {
                             continue;
                         }
                         preview.reveal = value;

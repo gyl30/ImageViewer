@@ -169,6 +169,34 @@ wait_for resized
 sleep 0.25
 xdotool key Return
 wait_for focused "Viewer - $last (128x96) [5/5]"
+
+# 用同一种子生成的窄窗尺寸，覆盖重开时从普通窗口切到全屏的路径。
+win=$(xdotool getwindowfocus)
+xdotool windowsize "$win" "$width" "$height"
+wait_for resized
+sleep 0.25
+xdotool key F11
+wait_for fullscreen
+mode=fullscreen
+for close in q alt+F4; do
+    if [ "$close" = q ]; then
+        select_key=Home
+        title="Viewer - $first (128x96) [1/5]"
+    else
+        select_key=End
+        title="Viewer - $last (128x96) [5/5]"
+    fi
+    echo "全屏重开  ${width}x$height  $close $select_key  $title"
+    xdotool key "$close"
+    wait_for focused ImageViewer
+    xdotool key --delay 120 "$select_key" Return
+    wait_for expected
+done
+xdotool key Escape
+mode=windowed
+wait_for expected
+win=$(xdotool getwindowfocus)
+wait_for resized
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4

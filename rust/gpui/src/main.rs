@@ -1,7 +1,7 @@
 mod controls;
 mod surface;
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gpui::{
     App, AsyncApp, Bounds, Entity, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, Pixels,
@@ -14,10 +14,13 @@ use imageviewer_core::{
 };
 
 use controls::{Palette, Popup};
-use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
+use imageviewer_core::layout::{CURSOR_HIDE_DELAY, STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
+#[cfg(target_os = "linux")]
+use imageviewer_core::platform::x11;
 use surface::Textures;
 
 struct Session {
+    platform: Rc<dyn gpui::Platform>,
     viewer: Viewer,
     wake: async_channel::Sender<()>,
     preview: Option<WindowHandle<PhotoWindow>>,
@@ -33,6 +36,9 @@ struct PhotoWindow {
     menu_scroll: gpui::ScrollHandle,
     icons: icons::Cache<std::sync::Arc<gpui::RenderImage>>,
     drag: Option<Point<Pixels>>,
+    hide_cursor: Option<gpui::Task<()>>,
+    #[cfg(target_os = "linux")]
+    hidden_cursor: Option<Box<x11::HiddenCursor>>,
     fullscreen: bool,
     title: String,
     reveal: bool,
@@ -65,9 +71,9 @@ async fn open(
                 #[cfg(target_os = "linux")]
                 if let Some(pos) = saved.position
                     && !saved.maximized
-                    && let Some(id) = imageviewer_core::platform::x11::window_id(window)
+                    && let Some(id) = x11::window_id(window)
                 {
-                    imageviewer_core::platform::x11::move_to(id, window.scale_factor(), pos);
+                    x11::move_to(id, window.scale_factor(), pos);
                 }
                 if fullscreen && !window.is_fullscreen() {
                     window.toggle_fullscreen();
@@ -105,6 +111,9 @@ async fn open(
                 menu_scroll: gpui::ScrollHandle::new(),
                 icons: Default::default(),
                 drag: None,
+                hide_cursor: None,
+                #[cfg(target_os = "linux")]
+                hidden_cursor: None,
                 fullscreen,
                 title: String::new(),
                 reveal: false,
@@ -116,9 +125,10 @@ async fn open(
     .ok()
 }
 
-fn launch(viewer: Viewer, cx: &mut App) {
+fn launch(viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
     let (wake, pending) = async_channel::bounded(1);
     let session = cx.new(|_| Session {
+        platform,
         wake,
         viewer,
         preview: None,
@@ -190,6 +200,37 @@ fn launch(viewer: Viewer, cx: &mut App) {
 }
 
 impl PhotoWindow {
+    fn reset_cursor_timer(&mut self, window: &Window, cx: &Context<Self>) {
+        #[cfg(target_os = "linux")]
+        {
+            self.hidden_cursor = None;
+        }
+        self.hide_cursor = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(CURSOR_HIDE_DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let session = this.session.read(cx);
+                if window.is_window_hovered()
+                    && window.is_window_active()
+                    && window.is_fullscreen()
+                    && session.viewer.fullscreen()
+                    && session.viewer.dialog().is_none()
+                    && this.menu.is_none()
+                    && this.cursor.is_none()
+                    && !this.reveal
+                    && this.drag.is_none()
+                {
+                    // GPUI 的 X11 隐藏状态只能由鼠标事件解除，无法响应键盘退出全屏。
+                    #[cfg(target_os = "linux")]
+                    if let Some(id) = x11::window_id(window) {
+                        this.hidden_cursor = x11::hide_cursor(id);
+                        return;
+                    }
+                    session.platform.hide_cursor_until_mouse_moves();
+                }
+            });
+        }));
+    }
+
     fn copy_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.session.read(cx).viewer.current(self.preview) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -328,6 +369,15 @@ impl Render for PhotoWindow {
             }
         }
         let bar = !fullscreen || self.reveal || self.menu.is_some() || self.cursor.is_some();
+        if bar || viewer.dialog().is_some() {
+            self.hide_cursor = None;
+            #[cfg(target_os = "linux")]
+            {
+                self.hidden_cursor = None;
+            }
+        } else if self.hide_cursor.is_none() {
+            self.reset_cursor_timer(window, cx);
+        }
         let size = window.viewport_size();
         let width = f32::from(size.width);
         let height = f32::from(size.height);
@@ -374,16 +424,20 @@ impl Render for PhotoWindow {
                     this.dispatch(Action::Open(path.clone()), cx);
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if this.fullscreen
-                    && !event.dragging()
-                    && let Some(reveal) = reveal_bars(event.position.y.into())
-                    && reveal != this.reveal
-                {
-                    this.reveal = reveal;
-                    cx.notify();
-                }
-            }))
+            .on_mouse_move(
+                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                    if !this.fullscreen || event.dragging() {
+                        return;
+                    }
+                    this.reset_cursor_timer(window, cx);
+                    if let Some(reveal) = reveal_bars(event.position.y.into())
+                        && reveal != this.reveal
+                    {
+                        this.reveal = reveal;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -412,6 +466,7 @@ impl Render for PhotoWindow {
 
 fn main() -> std::io::Result<()> {
     let viewer = Viewer::new()?;
-    gpui_platform::application().run(move |cx| launch(viewer, cx));
+    let platform = gpui_platform::current_platform(false);
+    gpui::Application::with_platform(platform.clone()).run(move |cx| launch(viewer, platform, cx));
     Ok(())
 }

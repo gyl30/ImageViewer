@@ -845,7 +845,11 @@ void image_viewer_window::track_full_screen_pointer(const QMouseEvent& event)
     {
         if (event.position().y() <= kRevealEdge)
         {
-            set_bars_visible(true);
+            // 在当前鼠标事件结束后再移动画布，否则 Qt 会漏发返回画布的 Enter 事件。
+            QTimer::singleShot(0, this, [this, position]()
+            {
+                if (isVisible() && isFullScreen() && pointer_position_ == position) { set_bars_visible(true); }
+            });
         }
     }
     else if (event.position().y() > kHideDistance)
@@ -1065,6 +1069,7 @@ void image_viewer_window::toggle_full_screen()
     if (!isFullScreen())
     {
         maximized_before_full_screen_ = isMaximized();
+        geometry_before_full_screen_ = normalGeometry();
         showFullScreen();
     }
     else if (maximized_before_full_screen_)
@@ -1074,6 +1079,10 @@ void image_viewer_window::toggle_full_screen()
     else
     {
         showNormal();
+        if (geometry_before_full_screen_.isValid())
+        {
+            setGeometry(geometry_before_full_screen_);
+        }
     }
     update_view_mode_actions();
 }

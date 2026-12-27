@@ -15,6 +15,14 @@ fi
 binary=$2
 . tools/viewer-x11.sh
 echo "检查布局 $binary"
+c++ -std=c++17 tools/x11_cursor.cc -lXfixes -lX11 -o "$work/cursor"
+check_cursor() {
+    actual=$("$work/cursor")
+    if [ "$actual" != "$1" ]; then
+        echo "指针状态不符，期望 $1，实际 $actual" >&2
+        exit 1
+    fi
+}
 start_viewer
 gallery=$(xdotool getwindowfocus)
 resize() {
@@ -86,17 +94,37 @@ assert ys and len(ys)==96 and ys[0] == 432+8*shown, (ys[:1],len(ys),shown)
 ' "$1"
 }
 check_bars 0
+check_cursor visible
+sleep 1.8
+check_cursor hidden
 xdotool mousemove 718 2
 sleep 0.6
 check_bars 1
+check_cursor visible
+sleep 1.8
+check_cursor visible
 xdotool mousemove 718 64
 sleep 0.35
 check_bars 1
-xdotool mousemove 718 640
+xdotool mousemove 300 220
 sleep 0.6
 check_bars 0
+check_cursor visible
+sleep 1.8
+check_cursor hidden
 xdotool key Escape
 wait_for windowed
+sleep 0.3
+check_cursor visible
+# 只用键盘重进全屏，验证指针恢复不依赖下一次鼠标移动。
+xdotool key F11
+wait_for fullscreen
+sleep 2.5
+check_cursor hidden
+xdotool key Escape
+wait_for windowed
+sleep 0.3
+check_cursor visible
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4

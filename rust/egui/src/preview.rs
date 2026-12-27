@@ -14,7 +14,7 @@ use eframe::egui::{
     self, Align, ColorImage, Context, CursorIcon, Event, Layout, MouseWheelUnit, Panel, Popup,
     Sense, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
 };
-use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
+use imageviewer_core::layout::{CURSOR_HIDE_DELAY, STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
 use imageviewer_core::view::PreviewSettings;
 use view::{Change, MeshView, Mode, View};
 enum Content {
@@ -172,10 +172,9 @@ impl Preview {
                 self.reveal = show;
             }
         }
-        let hide = Duration::from_secs(2);
         let idle = self.last_motion.get_or_insert_with(Instant::now).elapsed();
-        if idle < hide {
-            ctx.request_repaint_after(hide - idle);
+        if idle < CURSOR_HIDE_DELAY {
+            ctx.request_repaint_after(CURSOR_HIDE_DELAY - idle);
         }
         self.reveal
     }
@@ -201,7 +200,7 @@ impl Preview {
         }
         let hidden = self
             .last_motion
-            .is_some_and(|time| time.elapsed() >= Duration::from_secs(2));
+            .is_some_and(|time| time.elapsed() >= CURSOR_HIDE_DELAY);
         response.ctx.set_cursor_icon(if hidden {
             CursorIcon::None
         } else {
