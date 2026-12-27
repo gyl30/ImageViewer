@@ -40,6 +40,23 @@ open_at_y() {
     sleep 0.3
     xdotool mousemove --window "$gallery" 150 "$1" click --repeat 2 --delay 120 1
 }
+modified_wheel() {
+    xdotool keydown "$1" sleep 0.1 click "$2" sleep 0.1 keyup "$1"
+}
+xdotool key --delay 150 Home Return
+wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+xdotool mousemove --window "$(xdotool getwindowfocus)" 610 370
+for modifier in Shift_L Alt_L; do
+    modified_wheel "$modifier" 5
+    sleep 0.3
+    wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
+done
+xdotool click 5
+wait_for focused 'Viewer - color.gif (128x96) [2/5]'
+sleep 0.2
+xdotool click 4
+check_preview bmp 1
+
 resize "$gallery" 440 395
 xdotool key --delay 150 Home Page_Down Down Return
 check_preview gif 2
@@ -296,4 +313,44 @@ xdotool key ctrl+l
 check_image 左转 96 128
 xdotool key End
 check_image End 128 96
+xdotool mousemove --window "$preview" 610 370
+modified_wheel Control_L 4
+check_image 滚轮放大 154 115
+modified_wheel Control_L 5
+check_image 滚轮缩小 128 96
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+
+convert -size 1600x1200 xc:blue -fill lime -draw 'rectangle 0,0 1599,575' \
+    -fill red -draw 'rectangle 0,0 494,332' "$work/bands.bmp"
+"$binary" "$work/bands.bmp" &
+app=$!
+wait_for focused 'Viewer - bands.bmp (1600x1200) [1/1]'
+preview=$(xdotool getwindowfocus)
+xdotool windowsize "$preview" 1200 800
+xdotool mousemove --window "$preview" 350 233
+wait_for focused 'Viewer - bands.bmp (1600x1200) [1/1]'
+bands_match() {
+    import -window "$preview" -crop 1x176+350+233 -depth 8 rgb:- | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+assert len(data) == 176*3
+if data[:3] != bytes.fromhex("ff0000") or data[-3:] != bytes.fromhex(sys.argv[1]):
+    sys.exit(1)
+' "$1"
+}
+check_bands() {
+    wait_for bands_match "$2"
+    echo "$1通过"
+}
+check_bands 适应窗口 0000ff
+modified_wheel Control_L 4
+check_bands 滚轮定位 00ff00
+xdotool key --delay 100 ctrl+0
+check_bands 恢复适应窗口 0000ff
+xdotool click --repeat 2 --delay 130 1
+check_bands 双击定位 00ff00
 echo "布局通过 $binary"

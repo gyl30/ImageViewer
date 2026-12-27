@@ -439,6 +439,27 @@ fn animation_preserves_rotation_across_frames_and_zoom_reuses_pixels() {
 }
 
 #[test]
+fn wheel_navigation_accumulates_one_notch_in_the_same_direction() {
+    let mut v = gallery();
+    v.dispatch(Preview(1));
+    for delta in [30., -30.] {
+        v.dispatch(Wheel(delta));
+        assert!(v.current(true).unwrap().ends_with("color.gif"));
+    }
+    v.dispatch(Wheel(-30.));
+    assert!(v.current(true).unwrap().ends_with("color.bmp"));
+}
+
+#[test]
+fn wheel_turns_the_page_after_fitting_to_a_fractional_height() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(80., 51.2).is_some());
+    v.dispatch(Wheel(60.));
+    assert!(v.current(true).unwrap().ends_with("color.gif"));
+}
+
+#[test]
 fn duplicate_wheel_events_do_not_skip_an_image() {
     let mut v = gallery();
     v.dispatch(Preview(0));
