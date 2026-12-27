@@ -21,6 +21,13 @@ pub fn translate(event: Event, status: event::Status, id: window::Id) -> Option<
         }
         Event::Window(Window::FileHovered(_)) => Some(Message::DragEntered(id)),
         Event::Window(Window::FileDropped(path)) => Some(Message::Dropped(id, path)),
+        Event::Keyboard(KeyEvent::KeyReleased {
+            key: key @ Key::Named(Named::Home | Named::End),
+            modifiers,
+            ..
+        }) if status == event::Status::Ignored && modifiers.is_empty() => {
+            Some(Message::BoundaryReleased(id, shortcut(key)?))
+        }
         Event::Keyboard(KeyEvent::KeyPressed { key, modifiers, .. })
             if status == event::Status::Ignored =>
         {

@@ -43,6 +43,7 @@ enum Message {
     Tick,
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
+    BoundaryReleased(window::Id, String),
     Resized(window::Id, Size),
     Moved(window::Id, Point),
     Bounds(window::Id, Size, Option<Point>, bool),
@@ -139,6 +140,7 @@ struct App {
     viewer: Viewer,
     gallery: Window,
     drop_handled: bool,
+    returning_to_gallery: bool,
     preview: Option<Window>,
     reveal: bool,
     context: Option<Popup>,
@@ -154,6 +156,7 @@ impl App {
                 viewer,
                 gallery,
                 drop_handled: false,
+                returning_to_gallery: false,
                 preview: None,
                 reveal: false,
                 context: None,
@@ -294,6 +297,12 @@ impl App {
         let mut focus_preview = false;
         let mut refresh_gallery = true;
         let mut refresh_preview = true;
+        if matches!(
+            message,
+            Message::Key(..) | Message::Action(_) | Message::Context { .. } | Message::ShowMenu(_)
+        ) {
+            self.returning_to_gallery = false;
+        }
         if let Message::Key(id, key, mods) = &message {
             let controls = self.preview_controls();
             if let Some(task) = self.control_key(*id != self.gallery.id, key, *mods) {
@@ -327,6 +336,12 @@ impl App {
             Message::PreviewBackend(id, x11) => {
                 if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
                     window.surface.x11 = x11;
+                }
+                return Task::none();
+            }
+            Message::BoundaryReleased(id, key) => {
+                if id == self.gallery.id && self.returning_to_gallery {
+                    return self.handle(Message::Key(id, key, keyboard::Modifiers::empty()));
                 }
                 return Task::none();
             }
@@ -477,6 +492,7 @@ impl App {
             }
             (Some(window), false) => {
                 let id = window.id;
+                self.returning_to_gallery = window.surface.x11;
                 self.preview = None;
                 Task::batch([window::close(id), window::gain_focus(self.gallery.id)])
             }
