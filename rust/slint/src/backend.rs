@@ -623,7 +623,7 @@ impl Window {
                     title: d.title().into(),
                     body: d.body().into(),
                     rows: rows.unwrap_or_default(),
-                    buttons: ModelRc::new(VecModel::from_iter(d.buttons().map(
+                    buttons: ModelRc::new(VecModel::from_iter(d.buttons().iter().copied().map(
                         |(alternate, label)| Response {
                             alternate,
                             label: label.into(),

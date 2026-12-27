@@ -393,7 +393,7 @@ impl PhotoWindow {
             return layer;
         };
         let mut row = div().flex().justify_end().gap_2();
-        for (alt, label) in dialog.buttons() {
+        for &(alt, label) in dialog.buttons() {
             row = row.child(
                 control(p.border)
                     .id(label)

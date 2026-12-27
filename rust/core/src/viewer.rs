@@ -307,18 +307,7 @@ impl Viewer {
         if preview {
             return self.zoom_label();
         }
-        self.selection
-            .and_then(|i| self.catalog.photos().get(i))
-            .map(|p| {
-                format!(
-                    "{} | {}x{} | {}",
-                    name(&p.path),
-                    p.width,
-                    p.height,
-                    crate::file_size(p.bytes)
-                )
-            })
-            .unwrap_or_default()
+        self.catalog.selection_detail(self.selection)
     }
 
     pub fn busy(&self) -> bool {

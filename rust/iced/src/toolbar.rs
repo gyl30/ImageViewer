@@ -267,7 +267,7 @@ pub fn modal<'a>(
     size: Size,
 ) -> Element<'a, Message> {
     let inner: Element<'a, Message> = if d.preview == preview {
-        let buttons = row(d.buttons().into_iter().map(|(alt, label)| {
+        let buttons = row(d.buttons().iter().copied().map(|(alt, label)| {
             button(text(label).size(14))
                 .padding([7, 12])
                 .style(style::control(d.alternate == alt))

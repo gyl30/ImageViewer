@@ -8,7 +8,7 @@ use icu_collator::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     collections::HashSet,
     hash::BuildHasher,
     path::{Path, PathBuf},
@@ -184,6 +184,7 @@ pub struct Catalog {
     pub root: PathBuf,
     photos: Vec<Photo>,
     pub state: State,
+    selected_size: Cell<Option<(usize, u64)>>,
     positions: OnceCell<(DefaultHashBuilder, HashTable<usize>)>,
 }
 
@@ -202,6 +203,29 @@ impl Catalog {
 
     pub fn photos(&self) -> &[Photo] {
         &self.photos
+    }
+
+    pub fn selection_detail(&self, selected: Option<usize>) -> String {
+        let Some(index) = selected.filter(|&i| i < self.photos.len()) else {
+            self.selected_size.set(None);
+            return String::new();
+        };
+        let photo = &self.photos[index];
+        let bytes = match self.selected_size.get() {
+            Some((i, bytes)) if i == index => bytes,
+            _ => {
+                let bytes = photo.path.metadata().map_or(0, |m| m.len());
+                self.selected_size.set(Some((index, bytes)));
+                bytes
+            }
+        };
+        format!(
+            "{} | {}x{} | {}",
+            name(&photo.path),
+            photo.width,
+            photo.height,
+            crate::file_size(bytes)
+        )
     }
 
     pub(crate) fn into_photos(self) -> Vec<Photo> {
@@ -263,6 +287,7 @@ impl Catalog {
         }
         let index = self.photos.iter().position(|p| p.path == path)?;
         self.positions.take();
+        self.selected_size.set(None);
         self.photos.remove(index);
         Some(index)
     }

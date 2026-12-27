@@ -423,18 +423,10 @@ pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: O
                         );
                     }
                 }
-                if let Some(p) = selected.and_then(|index| catalog.photos().get(index)) {
+                let detail = catalog.selection_detail(selected);
+                if !detail.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(
-                            egui::Label::new(format!(
-                                "{} | {}x{} | {}",
-                                name(&p.path),
-                                p.width,
-                                p.height,
-                                crate::file_size(p.bytes)
-                            ))
-                            .truncate(),
-                        );
+                        ui.add(egui::Label::new(detail).truncate());
                     });
                 }
             });

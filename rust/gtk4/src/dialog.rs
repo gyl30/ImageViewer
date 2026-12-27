@@ -44,7 +44,7 @@ pub async fn show(parent: &gtk::ApplicationWindow, prompt: &Dialog) -> bool {
             .build();
         content.append(&label);
     }
-    for (alternate, label) in prompt.buttons() {
+    for &(alternate, label) in prompt.buttons() {
         let response = if alternate {
             gtk::ResponseType::Accept
         } else {

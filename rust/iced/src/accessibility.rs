@@ -130,7 +130,7 @@ impl Accessibility {
                     };
                     description.set_value(text);
                     add(&mut tree, &mut group, description, None, false);
-                    for (alternate, label) in dialog.buttons() {
+                    for &(alternate, label) in dialog.buttons() {
                         let mut node = Node::new(Role::Button);
                         node.set_label(label);
                         add(

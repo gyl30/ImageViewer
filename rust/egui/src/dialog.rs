@@ -121,6 +121,11 @@ impl Dialog {
                             if trash.clicked() {
                                 return Some(Action::ConfirmTrash(path.clone()));
                             }
+                        } else if matches!(self, Self::Error(_)) {
+                            let ok = ui.button("确定");
+                            if ok.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                return Some(Action::Dismiss);
+                            }
                         } else if ui.button("关闭").clicked() {
                             return Some(Action::Dismiss);
                         }

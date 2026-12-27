@@ -130,6 +130,28 @@ wait_for focused 'Viewer - color.jpg (128x96) [1/3]'
 xdotool key F5
 wait_for focused 'Viewer - color.png (128x96) [2/3]'
 xdotool key F5
+xdotool key Home
+first='Viewer - color.jpg (128x96) [1/3]'
+wait_for focused "$first"
+preview=$(xdotool getwindowfocus)
+open_confirmation
+mv "$work/photos/color.jpg" "$work/moved.jpg"
+case "${binary##*/}" in
+    ImageViewer) xdotool key --delay 140 Left Return ;;
+    *) xdotool key --delay 140 Tab Return ;;
+esac
+case "${binary##*/}" in
+    ImageViewer|imageviewer-gtk4) wait_for focused '移到回收站失败' ;;
+    *) sleep 0.6 ;;
+esac
+xdotool key Right
+sleep 0.3
+test "$(xdotool getwindowname "$preview")" = "$first"
+xdotool key --delay 150 Return
+wait_for focused "$first"
+xdotool key Right
+wait_for focused 'Viewer - color.png (128x96) [2/3]'
+test -s "$work/moved.jpg"
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4

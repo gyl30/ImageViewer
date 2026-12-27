@@ -13,7 +13,7 @@ use dialog::Dialog;
 use eframe::egui::{self, Context, ViewportCommand, ViewportId};
 use gallery::Gallery;
 use geometry::WindowGeometry;
-use imageviewer_core::{catalog, file_size, media, platform, worker};
+use imageviewer_core::{catalog, media, platform, worker};
 use platform::Settings;
 use session::{Session, Source};
 use std::{

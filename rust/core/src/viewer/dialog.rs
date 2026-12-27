@@ -5,6 +5,7 @@ use std::path::PathBuf;
 #[derive(Debug)]
 enum Content {
     Trash(PathBuf),
+    TrashFailed(PathBuf),
     Shortcuts { preview: bool },
 }
 
@@ -35,6 +36,7 @@ impl Dialog {
     pub fn title(&self) -> &'static str {
         match self.content {
             Content::Trash(_) => "移到回收站",
+            Content::TrashFailed(_) => "移到回收站失败",
             Content::Shortcuts { preview: false } => "图库快捷键",
             Content::Shortcuts { preview: true } => "预览快捷键",
         }
@@ -44,7 +46,7 @@ impl Dialog {
         let entries = match self.content {
             Content::Shortcuts { preview: true } => shortcuts::PREVIEW,
             Content::Shortcuts { preview: false } => shortcuts::GALLERY,
-            Content::Trash(_) => return None,
+            Content::Trash(_) | Content::TrashFailed(_) => return None,
         };
         Some(entries.iter().chain(shortcuts::COMMON).copied())
     }
@@ -52,15 +54,17 @@ impl Dialog {
     pub fn body(&self) -> String {
         match &self.content {
             Content::Trash(path) => format!("确认将“{}”移到回收站吗？", name(path)),
+            Content::TrashFailed(path) => format!("无法将“{}”移到回收站。", name(path)),
             Content::Shortcuts { .. } => String::new(),
         }
     }
 
-    pub fn buttons(&self) -> [(bool, &'static str); 2] {
+    pub fn buttons(&self) -> &'static [(bool, &'static str)] {
         match self.content {
-            Content::Trash(_) => [(true, "移到回收站"), (false, "取消")],
-            Content::Shortcuts { preview: false } => [(true, "预览快捷键"), (false, "关闭")],
-            Content::Shortcuts { preview: true } => [(true, "图库快捷键"), (false, "关闭")],
+            Content::TrashFailed(_) => &[(false, "确定")],
+            Content::Trash(_) => &[(true, "移到回收站"), (false, "取消")],
+            Content::Shortcuts { preview: false } => &[(true, "预览快捷键"), (false, "关闭")],
+            Content::Shortcuts { preview: true } => &[(true, "图库快捷键"), (false, "关闭")],
         }
     }
 }
@@ -78,9 +82,13 @@ impl Viewer {
             return true;
         }
         match key {
-            "tab" | "iso_left_tab" => dialog.alternate = !dialog.alternate,
+            "tab" | "iso_left_tab" if dialog.buttons().len() > 1 => {
+                dialog.alternate = !dialog.alternate
+            }
             "left" | "arrowleft" => dialog.alternate = dialog.buttons()[0].0,
-            "right" | "arrowright" => dialog.alternate = dialog.buttons()[1].0,
+            "right" | "arrowright" => {
+                dialog.alternate = dialog.buttons().last().is_some_and(|b| b.0)
+            }
             "enter" | "return" | "space" | " " => {
                 let alternate = dialog.alternate;
                 self.dispatch(Action::Respond(alternate));
@@ -104,6 +112,7 @@ impl Viewer {
                 dialog.alternate = false;
                 self.dialog = Some(dialog);
             }
+            Content::TrashFailed(_) => {}
             Content::Trash(path) => {
                 if self.current(dialog.preview) != Some(path.as_path()) {
                     self.notify("选中图片已改变，已取消操作");
@@ -111,7 +120,12 @@ impl Viewer {
                 }
                 match platform::trash(path) {
                     Ok(()) => self.remove(path),
-                    Err(e) => self.notify(format!("无法移到回收站，{e}")),
+                    Err(e) => {
+                        eprintln!("无法移到回收站，{e}");
+                        dialog.content = Content::TrashFailed(std::mem::take(path));
+                        dialog.alternate = false;
+                        self.dialog = Some(dialog);
+                    }
                 }
             }
         }
