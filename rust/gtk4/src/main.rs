@@ -127,13 +127,13 @@ impl Screen {
         if let Some(timer) = self.cursor_timer.take() {
             timer.abort();
         }
-        self.canvas.set_cursor(None);
+        self.window.set_cursor(None);
         if auto_hide {
-            let canvas = self.canvas.downgrade();
+            let window = self.window.downgrade();
             self.cursor_timer = Some(glib::spawn_future_local(async move {
                 glib::timeout_future(imageviewer_core::layout::CURSOR_HIDE_DELAY).await;
-                if let Some(canvas) = canvas.upgrade() {
-                    canvas.set_cursor_from_name(Some("none"));
+                if let Some(window) = window.upgrade() {
+                    window.set_cursor_from_name(Some("none"));
                 }
             }));
         }
