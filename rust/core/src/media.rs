@@ -16,10 +16,13 @@ pub use image::RgbaImage;
 mod extra;
 mod jpeg;
 mod status;
+mod svg;
+mod xbitmap;
 
 #[cfg(test)]
 mod tests;
 
+const TEXT_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const TOO_LARGE: &str = "图片过大，无法安全解码";
 const CORRUPT: &str = "文件格式不受支持或文件已损坏";
@@ -71,14 +74,7 @@ impl Source {
             if ext == "tga" {
                 reader.set_format(ImageFormat::Tga);
             } else {
-                let (name, pixels) = extra::read(&ext, reader.into_inner())?;
-                return Ok(Self {
-                    format: Format::Named(name),
-                    size: pixels.dimensions(),
-                    orientation: Orientation::NoTransforms,
-                    exif: None,
-                    decoder: Decoder::Pixels(pixels),
-                });
+                return extra::open(&ext, reader.into_inner());
             }
         }
         let format = reader.format().ok_or(CORRUPT)?;

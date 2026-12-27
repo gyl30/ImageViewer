@@ -56,7 +56,7 @@ sudo dnf remove imageviewer     # Fedora
 ```sh
 # Debian / Ubuntu 基础依赖和桌面工具
 sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev \
-    libfontconfig1-dev libgdk-pixbuf-2.0-dev fonts-noto-cjk zenity libglib2.0-bin xdg-utils
+    libfontconfig1-dev fonts-noto-cjk zenity libglib2.0-bin xdg-utils
 
 # GPUI 还需要 XKB 的 X11 开发库和可用的图形驱动
 sudo apt install libxkbcommon-x11-dev mesa-vulkan-drivers
@@ -103,8 +103,8 @@ iced 支持双指触摸缩放。在支持 XInput 2.4 的 Linux X11 系统中，i
 显示方式按钮提供适应窗口、原始大小和适应宽度，更多菜单可按秒选择 1 至 60 秒的播放间隔并设置循环播放。
 使用 `Tab` 和 `Shift+Tab` 移动焦点，用空格或回车激活按钮。
 图库扫描 JPEG、PNG、WebP、GIF 和 BMP。预览支持 GIF、WebP 动画、EXIF 方向与拍摄信息。
-单独打开文件时还支持 TIFF、ICO、TGA、PBM、PGM、PPM 和 SVG。Linux 版通过 GdkPixbuf 加载 XBM 和 XPM，需要系统安装对应的格式模块。
-SVG、XBM 和 XPM 源文件上限为 16 MiB。SVG 预览不加载外部引用图片或内嵌数据图片。
+单独打开文件时还支持 TIFF、ICO、TGA、PBM、PGM、PPM、SVG、SVGZ、XBM、XPM、WBMP（类型 0）和 ICNS（不含 JPEG 2000 图层）。
+SVG、XBM 和 XPM 源文件上限为 16 MiB，SVGZ 压缩前后均受此限制。SVG 可显示内嵌的 PNG、JPEG、GIF 和 WebP 位图，不读取外部文件或网络图片。
 删除确认框默认聚焦“取消”。按回车或 Esc 可取消，按 Tab 选中“移到回收站”后再按回车执行。
 Linux 上删除前需要确认，随后调用 `gio trash`，失败时保留原图。删除选中图片后会选中下一张，删除末图则选中上一张。
 
@@ -137,7 +137,7 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 构建 `build/ImageViewer` 和五个 Rust 调试程序后，在仓库根目录运行 `tools/ui-parity.sh`。
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。脚本还会在确认期间移走目标文件，检查失败提示是否阻止误翻图。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
-运行 `tools/ui-formats.sh` 可对照九种单独打开的图片格式，需要 Qt 的图像格式和 SVG 插件。
+运行 `tools/ui-formats.sh` 可对照十二种单独打开的图片格式以及扩展名错误的 SVG，需要 Qt 的图像格式和 SVG 插件。
 运行 `tools/ui-gallery.sh` 可检查以短横线开头的路径、最近图片快捷键、预览窗口复用、图库拖动、横向滚动、窗口调整和指针缩放。脚本还会测量 18000×100 全景图旋转前后的色块尺寸。
 运行 `tools/ui-theme.sh` 可在隔离的 X11 桌面上点击日月按钮，对照 Qt 调色板采样工具栏、图库、预览及弹窗，并检查重启恢复。
 运行 `tools/ui-layout.sh` 可对照图库分页、`J` 和 `K` 的滚动步长，以及预览切图或删除临时副本后返回图库的定位。脚本还检查窄窗选图、快捷键表滚动、全屏工具栏、指针隐藏与恢复、长文件名和缩放比例。

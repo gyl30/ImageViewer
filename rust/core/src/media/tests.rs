@@ -337,3 +337,41 @@ fn svg_preview_preserves_alpha_and_ignores_external_files() {
     .unwrap();
     assert_eq!(full_preview(&path, |_| false), Err(TOO_LARGE.into()));
 }
+
+#[test]
+fn svg_recognizes_embedded_rasters_with_or_without_compression() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    for ext in ["png", "jpg", "gif", "webp"] {
+        let bytes = fs::read(fixture(&format!("color.{ext}"))).unwrap();
+        let data: String = bytes.iter().map(|b| format!("%{b:02x}")).collect();
+        let xml = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="96">
+            <image width="128" height="96" href="data:image/{ext},{data}"/></svg>"#
+        );
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        gzip.write_all(xml.as_bytes()).unwrap();
+        let compressed = gzip.finish().unwrap();
+        for (file, content) in [
+            ("a.svg", xml.as_bytes()),
+            ("b.unknown", xml.as_bytes()),
+            ("c.svgz", compressed.as_slice()),
+        ] {
+            let path = dir.path().join(file);
+            fs::write(&path, content).unwrap();
+            let pixels = thumbnail(&path, 128, 96).unwrap();
+            assert_eq!(pixels[(64, 48)][3], 255, "{file} / {ext}");
+        }
+    }
+}
+
+#[test]
+fn svgz_limits_decompressed_size() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::{self, Read};
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    io::copy(&mut io::repeat(b' ').take(TEXT_LIMIT + 1), &mut gzip).unwrap();
+    let bytes = gzip.finish().unwrap();
+    assert_eq!(svg::read(bytes.as_slice()), Err(TOO_LARGE.into()));
+}
