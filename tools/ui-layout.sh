@@ -40,6 +40,13 @@ open_at_y() {
     sleep 0.3
     xdotool mousemove --window "$gallery" 150 "$1" click --repeat 2 --delay 120 1
 }
+resize "$gallery" 440 395
+xdotool key --delay 150 Home Page_Down Down Return
+check_preview gif 2
+resize "$gallery" 440 396
+xdotool key --delay 150 Home Page_Down Down Return
+check_preview jpg 3
+
 resize "$gallery" 440 600
 xdotool key --delay 150 g Page_Down Right Return
 check_preview jpg 3
