@@ -179,7 +179,7 @@ sleep 0.25
 xdotool key F11
 wait_for fullscreen
 mode=fullscreen
-for close in q alt+F4; do
+for close in q alt+F4 q alt+F4; do
     if [ "$close" = q ]; then
         select_key=Home
         title="Viewer - $first (128x96) [1/5]"
