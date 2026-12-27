@@ -390,13 +390,8 @@ impl Render for PhotoWindow {
         }
         let size = window.viewport_size();
         let width = f32::from(size.width);
-        let height = f32::from(size.height);
-        let chrome = if bar {
-            BarHeights::for_window(self.preview).total()
-        } else {
-            0.
-        };
-        let surface = self.surface(width, (height - chrome).max(1.), palette, window, cx);
+        let bars = bar.then(|| BarHeights::for_window(self.preview));
+        let surface = self.surface(size, bars, palette, window, cx);
         let dialog_scroll = self
             .session
             .read(cx)

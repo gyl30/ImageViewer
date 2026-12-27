@@ -460,6 +460,24 @@ fn wheel_turns_the_page_after_fitting_to_a_fractional_height() {
 }
 
 #[test]
+fn pointer_zoom_preserves_both_coordinates_and_keyboard_zoom_uses_the_center() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(64., 48.).is_some());
+    for (action, expected) in [
+        (ZoomAt(2., [20., 14.]), (-20., -14.)),
+        (ToggleFit([20., 14.]), (-20., -14.)),
+        (Zoom(2.), (-32., -24.)),
+    ] {
+        v.dispatch(Fit);
+        v.dispatch(action);
+        let card = v.preview(64., 48.).unwrap();
+        assert_eq!((card.w, card.h), (128., 96.));
+        assert_eq!((card.x, card.y), expected);
+    }
+}
+
+#[test]
 fn duplicate_wheel_events_do_not_skip_an_image() {
     let mut v = gallery();
     v.dispatch(Preview(0));

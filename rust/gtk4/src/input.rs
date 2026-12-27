@@ -3,6 +3,20 @@ use gtk4::{self as gtk, gdk, gio, glib::Propagation, prelude::*};
 use imageviewer_core::viewer::{Action, Menu};
 use std::cell::Cell;
 
+fn scroll_position(control: &gtk::EventControllerScroll) -> Option<[f32; 2]> {
+    let canvas = control.widget()?;
+    let native = canvas.native()?;
+    let (x, y) = control.current_event()?.position().or_else(|| {
+        let pointer = canvas.display().default_seat()?.pointer()?;
+        let (x, y, _) = native.surface()?.device_position(&pointer)?;
+        Some((x, y))
+    })?;
+    let (dx, dy) = native.surface_transform();
+    let point = gtk::graphene::Point::new((x + dx) as f32, (y + dy) as f32);
+    let local = native.compute_point(&canvas, &point)?;
+    Some([local.x(), local.y()])
+}
+
 pub fn connect(screen: &Screen, queue: &Queue) {
     let preview = screen.preview;
     let canvas = &screen.canvas;
@@ -58,15 +72,25 @@ pub fn connect(screen: &Screen, queue: &Queue) {
     let send = queue.clone();
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     scroll.connect_scroll(move |control, _, dy| {
+        use gdk::ModifierType as Mod;
+        let mods = control.current_event_state();
+        let dy = dy as f32;
         let action = if !preview {
-            Action::Scroll(dy as f32 * 70.)
-        } else if control
-            .current_event_state()
-            .contains(gdk::ModifierType::CONTROL_MASK)
+            Action::Scroll(dy * 70.)
+        } else if mods.contains(Mod::CONTROL_MASK) {
+            let factor = 1.2_f32.powf(-dy);
+            match scroll_position(control) {
+                Some(point) => Action::ZoomAt(factor, point),
+                None => Action::Zoom(factor),
+            }
+        } else if mods.contains(Mod::SHIFT_MASK) {
+            Action::Pan(-dy * 60., 0.)
+        } else if mods
+            .intersects(Mod::ALT_MASK | Mod::SUPER_MASK | Mod::HYPER_MASK | Mod::META_MASK)
         {
-            Action::Zoom(1.2f32.powf(-dy as f32))
+            Action::Pan(0., -dy * 60.)
         } else {
-            Action::Wheel(dy as f32 * 70.)
+            Action::Wheel(dy * 60.)
         };
         send.action(action);
         Propagation::Stop
@@ -87,7 +111,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
                 Some(i) if count == 2 => Action::Preview(i),
                 index => Action::Select(index),
             }),
-            1 if count == 2 => send.action(Action::ToggleFit),
+            1 if count == 2 => send.action(Action::ToggleFit([x as f32, y as f32])),
             3 => {
                 let menu = if preview {
                     Menu::Context

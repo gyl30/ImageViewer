@@ -23,6 +23,7 @@ pub(super) struct Preview {
     frames: Option<Results<Result<Frame, String>>>,
     next_frame: Instant,
     slide_start: Option<Instant>,
+    wheel_remainder: f32,
     view: View,
     image: Option<Picture>,
     original: Vec2,
@@ -51,6 +52,7 @@ impl Preview {
             frames: Some(frames),
             next_frame: Instant::now(),
             slide_start: None,
+            wheel_remainder: 0.,
             view: View::default(),
             image: None,
             original: Vec2::ZERO,
@@ -155,40 +157,67 @@ impl Preview {
         ))
     }
 
+    fn wheel(&mut self, dy: f32) -> Option<Action> {
+        let overflow = self.view.size(self.original) * self.scale - self.area;
+        if overflow.max_elem() > 0.5 {
+            self.wheel_remainder = 0.;
+            if overflow.y > 0.5 {
+                self.view.offset.y -= dy;
+            } else {
+                self.view.offset.x -= dy;
+            }
+            return None;
+        }
+
+        let now = Instant::now();
+        if self
+            .last_page
+            .is_some_and(|time| now.duration_since(time) < Duration::from_millis(150))
+        {
+            return None;
+        }
+        if self.wheel_remainder * dy < 0. {
+            self.wheel_remainder = 0.;
+        }
+        self.wheel_remainder += dy;
+        if self.wheel_remainder.abs() < 60. {
+            return None;
+        }
+        self.wheel_remainder = 0.;
+        self.last_page = Some(now);
+        Some(if dy > 0. {
+            Action::Next
+        } else {
+            Action::Previous
+        })
+    }
+
     pub fn input(&mut self, action: Action, settings: &mut PreviewSettings) -> Option<Action> {
         use Action::*;
+        let anchor = match action {
+            ZoomAt(_, [x, y]) | ToggleFit([x, y]) => vec2(x, y) - self.area * 0.5,
+            _ => Vec2::ZERO,
+        };
         let change = match action {
             Slideshow => {
                 self.playing = !self.playing;
                 self.restart_slide(Instant::now());
                 return None;
             }
-            Wheel(dy) => {
-                let size = self.view.size(self.original) * self.scale;
-                if size.y > self.area.y {
-                    self.view.offset.y -= dy;
-                } else if size.x > self.area.x {
-                    self.view.offset.x -= dy;
-                } else if dy != 0.
-                    && self
-                        .last_page
-                        .is_none_or(|time| time.elapsed() >= Duration::from_millis(150))
-                {
-                    self.last_page = Some(Instant::now());
-                    return Some(if dy > 0. { Next } else { Previous });
-                }
-                return None;
-            }
+            Wheel(dy) if dy.is_finite() && dy != 0. => return self.wheel(dy),
             Original => Change::Mode(Mode::Actual),
             Fit => Change::Mode(Mode::Fit),
             FitWidth => Change::Mode(Mode::Width),
             _ if self.image.is_none() => return None,
             Pan(x, y) => {
+                self.wheel_remainder = 0.;
                 self.view.offset += vec2(x, y);
                 return None;
             }
-            Zoom(factor) if factor.is_finite() && factor > 0. => Change::Zoom(factor),
-            ToggleFit => Change::ToggleSize,
+            Zoom(factor) | ZoomAt(factor, _) if factor.is_finite() && factor > 0. => {
+                Change::Zoom(factor)
+            }
+            ToggleFit(_) => Change::ToggleSize,
             RotateLeft => Change::Left,
             RotateRight => Change::Right,
             FlipH => Change::Horizontal,
@@ -208,7 +237,7 @@ impl Preview {
             )));
         }
         self.view
-            .change(change, &mut settings.mode, self.scale, Vec2::ZERO);
+            .change(change, &mut settings.mode, self.scale, anchor);
         if self.image.is_some() {
             self.scale = self.view.scale(settings.mode, self.original, self.area);
         }

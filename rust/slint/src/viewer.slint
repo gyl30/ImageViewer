@@ -148,8 +148,8 @@ export component Screen inherits Window {
     callback key(string) -> bool;
     callback select(int, bool);
     callback pan(float, float);
-    callback wheel(float);
-    callback toggle-fit();
+    callback wheel(float, float, float);
+    callback toggle-fit(float, float);
 
     private property <color> surface: colors.surface;
     private property <color> ink: colors.text;
@@ -265,7 +265,7 @@ export component Screen inherits Window {
         }
         TouchArea {
             scroll-event(event) => {
-                root.wheel(-event.delta-y / 1px);
+                root.wheel(-event.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px);
                 return accept;
             }
             if !root.preview: TouchArea {
@@ -326,7 +326,7 @@ export component Screen inherits Window {
                     && !self.pressed && !root.menu-open && root.prompt.title == "";
                 changed hide-cursor => { root.cursor-visible(!self.hide-cursor); }
                 mouse-cursor: self.pressed ? grabbing : grab;
-                double-clicked => { root.toggle-fit(); }
+                double-clicked => { root.toggle-fit(self.mouse-x / 1px, self.mouse-y / 1px); }
                 pointer-event(event) => {
                     if event.kind == PointerEventKind.down {
                         self.last-x = self.mouse-x;

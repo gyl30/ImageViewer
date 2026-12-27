@@ -1,9 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
-    Context, MouseButton, MouseDownEvent, NavigationDirection, ObjectFit, RenderImage, ScrollEvent,
-    Window, div, img, prelude::*, px, rgb,
+    Context, MouseButton, MouseDownEvent, NavigationDirection, ObjectFit, Pixels, Point,
+    RenderImage, ScrollEvent, Size, Window, div, img, prelude::*, px, rgb,
 };
+use imageviewer_core::layout::BarHeights;
 use imageviewer_core::viewer::{Action, Card, Menu, Picture};
 
 use super::{Palette, PhotoWindow};
@@ -36,21 +37,6 @@ fn texture(picture: &Picture) -> Arc<RenderImage> {
 }
 
 impl PhotoWindow {
-    fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let delta = -f32::from(event.delta.pixel_delta(px(32.)).y);
-        if delta == 0. {
-            return;
-        }
-        let action = if !self.preview {
-            Action::Scroll(delta)
-        } else if event.modifiers.control || event.modifiers.platform {
-            Action::Zoom(if delta < 0. { 1.2 } else { 1. / 1.2 })
-        } else {
-            Action::Wheel(delta)
-        };
-        self.dispatch(action, cx);
-    }
-
     fn tile(
         &self,
         card: Card,
@@ -111,12 +97,16 @@ impl PhotoWindow {
 
     pub(super) fn surface(
         &mut self,
-        width: f32,
-        height: f32,
+        size: Size<Pixels>,
+        bars: Option<BarHeights>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let width = f32::from(size.width);
+        let height = (f32::from(size.height) - bars.map_or(0., BarHeights::total)).max(1.);
+        let top = bars.map_or(0., |b| b.toolbar);
+        let local = move |p: Point<Pixels>| [f32::from(p.x), f32::from(p.y) - top];
         let cards = self.session.update(cx, |app, _| {
             if self.preview {
                 app.viewer.preview(width, height).into_iter().collect()
@@ -137,7 +127,27 @@ impl PhotoWindow {
             .w_full()
             .h(px(height))
             .bg(rgb(palette.surface))
-            .on_scroll(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
+                let line_height = if this.preview { 60. / 3. } else { 32. };
+                let delta = event.delta.pixel_delta(px(line_height));
+                let dy = f32::from(delta.y);
+                if dy == 0. {
+                    if this.preview && delta.x != px(0.) {
+                        this.dispatch(Action::Pan(delta.x.into(), 0.), cx);
+                    }
+                    return;
+                }
+                let action = if !this.preview {
+                    Action::Scroll(-dy)
+                } else if event.modifiers.control || event.modifiers.secondary(cx) {
+                    Action::ZoomAt(1.2_f32.powf(dy / 60.), local(event.position))
+                } else if event.modifiers.modified() {
+                    Action::Pan(delta.x.into(), dy)
+                } else {
+                    Action::Wheel(-dy)
+                };
+                this.dispatch(action, cx);
+            }))
             .when(!self.preview, |canvas| {
                 canvas.on_mouse_down(
                     MouseButton::Left,
@@ -150,10 +160,10 @@ impl PhotoWindow {
                 canvas
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             this.drag = Some(event.position);
                             if event.click_count == 2 {
-                                this.dispatch(Action::ToggleFit, cx);
+                                this.dispatch(Action::ToggleFit(local(event.position)), cx);
                             }
                         }),
                     )
@@ -165,8 +175,9 @@ impl PhotoWindow {
                             this.dispatch(Action::Pan(delta.x.into(), delta.y.into()), cx);
                         }
                     }))
-                    .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| {
-                        this.dispatch(Action::Zoom((1.0_f32 + event.delta).clamp(0.5, 2.)), cx);
+                    .on_pinch(cx.listener(move |this, event: &gpui::PinchEvent, _, cx| {
+                        let factor = (1.0_f32 + event.delta).clamp(0.5, 2.);
+                        this.dispatch(Action::ZoomAt(factor, local(event.position)), cx);
                     }))
                     .on_mouse_down(
                         MouseButton::Navigate(NavigationDirection::Back),

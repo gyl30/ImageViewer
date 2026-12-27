@@ -38,6 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 enum Message {
     #[cfg(target_os = "linux")]
     Accessibility(window::Id, accessibility::Event),
+    #[cfg(target_os = "linux")]
+    PreviewBackend(window::Id, bool),
     Tick,
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -84,11 +86,23 @@ impl Window {
             exit_on_close_request: false,
             ..Default::default()
         });
-        let task = if preview && saved.fullscreen {
-            task.then(|id| window::set_mode(id, window::Mode::Fullscreen))
-        } else {
-            task.discard()
-        };
+        let fullscreen = preview && saved.fullscreen;
+        let task = task.then(move |id| {
+            let mode = if fullscreen {
+                window::set_mode(id, window::Mode::Fullscreen)
+            } else {
+                Task::none()
+            };
+            #[cfg(target_os = "linux")]
+            if preview {
+                let backend = window::run(id, move |handle| {
+                    let x11 = imageviewer_core::platform::x11::window_id(handle).is_some();
+                    Message::PreviewBackend(id, x11)
+                });
+                return Task::batch([mode, backend]);
+            }
+            mode
+        });
         #[cfg(target_os = "linux")]
         let (accessibility, task) = {
             let (adapter, events) = accessibility::Accessibility::open(id);
@@ -300,6 +314,13 @@ impl App {
                 return self
                     .accessibility_event(id, event)
                     .map_or_else(Task::none, |msg| self.handle(msg));
+            }
+            #[cfg(target_os = "linux")]
+            Message::PreviewBackend(id, x11) => {
+                if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
+                    window.surface.x11 = x11;
+                }
+                return Task::none();
             }
             Message::Drag(id) => return window::drag(id),
             Message::ToggleMaximize(id) => return window::toggle_maximize(id),

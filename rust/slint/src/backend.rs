@@ -142,7 +142,7 @@ struct Controller {
     viewer: RefCell<Viewer>,
     dirty: Cell<bool>,
     clipboard: RefCell<Option<arboard::Clipboard>>,
-    zoom_delta: Cell<f32>,
+    pending_zoom: Cell<(f32, [f32; 2])>,
 }
 
 impl Controller {
@@ -264,18 +264,23 @@ impl Controller {
             })
         });
         let app = self.clone();
-        screen.on_toggle_fit(move || app.act(Action::ToggleFit));
+        screen.on_toggle_fit(move |x, y| app.act(Action::ToggleFit([x, y])));
         let app = self.clone();
         screen.on_pan(move |x, y| app.act(Action::Pan(x, y)));
         let app = self.clone();
         let wheel = controls.clone();
-        screen.on_wheel(move |delta| {
+        screen.on_wheel(move |delta, x, y| {
             if delta != 0. {
                 if !preview {
                     app.act(Action::Scroll(delta));
                 } else if wheel.command() {
-                    app.zoom_delta.set(app.zoom_delta.get() - delta);
+                    let (pending, _) = app.pending_zoom.get();
+                    app.pending_zoom.set((pending - delta, [x, y]));
                     app.wake();
+                } else if wheel.modifiers.get().shift_key() {
+                    app.act(Action::Pan(-delta, 0.));
+                } else if !wheel.modifiers.get().is_empty() {
+                    app.act(Action::Pan(0., -delta));
                 } else {
                     app.act(Action::Wheel(delta));
                 }
@@ -609,7 +614,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         viewer: RefCell::new(Viewer::new()?),
         dirty: Cell::new(true),
         clipboard: RefCell::default(),
-        zoom_delta: Cell::default(),
+        pending_zoom: Cell::default(),
     });
     let mut gallery = Window::new(&app, false)?;
     let mut preview: Option<Window> = None;
@@ -621,9 +626,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_millis(20),
         move || {
             let mut viewer = app.viewer.borrow_mut();
-            let zoom = app.zoom_delta.take();
+            let (zoom, point) = app.pending_zoom.take();
             if zoom != 0. {
-                viewer.dispatch(Action::Zoom(1.2_f32.powf((zoom / 60.).clamp(-1., 1.))));
+                let factor = 1.2_f32.powf((zoom / 60.).clamp(-1., 1.));
+                viewer.dispatch(Action::ZoomAt(factor, point));
             }
             let updates = viewer.tick();
             let dirty = app.dirty.replace(false) || zoom != 0.;

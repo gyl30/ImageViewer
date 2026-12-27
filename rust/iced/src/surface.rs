@@ -32,6 +32,7 @@ fn rect(card: &Card) -> Rectangle {
 
 pub struct Surface {
     pub auto_hide_cursor: bool,
+    pub x11: bool,
     preview: bool,
     cards: Vec<Card>,
     textures: HashMap<u64, Handle>,
@@ -42,6 +43,7 @@ impl Surface {
         Self {
             preview,
             auto_hide_cursor: false,
+            x11: false,
             cards: Vec::new(),
             textures: HashMap::new(),
         }
@@ -81,7 +83,8 @@ pub struct Input {
     hide_at: Option<Instant>,
     last_click: Option<(Point, Instant)>,
     drag: Option<Point>,
-    ctrl: bool,
+    modifiers: keyboard::Modifiers,
+    last_zoom_line: Option<(Point, f32, Instant)>,
 }
 
 impl canvas::Program<Message> for Surface {
@@ -112,7 +115,10 @@ impl canvas::Program<Message> for Surface {
         }
         let action = match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                state.ctrl = modifiers.command() || modifiers.control();
+                if state.modifiers != *modifiers {
+                    state.modifiers = *modifiers;
+                    state.last_zoom_line = None;
+                }
                 return None;
             }
             Event::Window(window::Event::Unfocused) => {
@@ -149,7 +155,7 @@ impl canvas::Program<Message> for Surface {
                         state.last_click = Some((point, Instant::now()));
                     }
                     match (self.preview, double) {
-                        (true, true) => Action::ToggleFit,
+                        (true, true) => Action::ToggleFit([point.x, point.y]),
                         (true, false) => {
                             state.drag = cursor.position();
                             return Some(canvas::Action::capture());
@@ -168,8 +174,24 @@ impl canvas::Program<Message> for Surface {
                     }
                     if !self.preview {
                         Action::Scroll(down)
-                    } else if state.ctrl {
-                        Action::Zoom(if down < 0. { 1.2 } else { 1. / 1.2 })
+                    } else if state.modifiers.command() || state.modifiers.control() {
+                        let point = cursor.position_in(bounds)?;
+                        let previous = state.last_zoom_line.take();
+                        if self.x11
+                            && matches!(delta, ScrollDelta::Lines { y, .. } if y.abs() == 1.)
+                        {
+                            if previous.is_some_and(|(p, d, t)| {
+                                p == point && d == down && t.elapsed() < Duration::from_millis(2)
+                            }) {
+                                return Some(canvas::Action::capture());
+                            }
+                            state.last_zoom_line = Some((point, down, Instant::now()));
+                        }
+                        Action::ZoomAt(1.2_f32.powf(-down / 60.), [point.x, point.y])
+                    } else if state.modifiers.shift() {
+                        Action::Pan(-down, 0.)
+                    } else if !state.modifiers.is_empty() {
+                        Action::Pan(0., -down)
                     } else {
                         Action::Wheel(down)
                     }
