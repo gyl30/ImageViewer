@@ -96,7 +96,9 @@ done < "$work/modifiers"
 xdotool key shift+Escape
 wait_for focused ImageViewer
 
-while read -r step key mode title; do
+while read -r step key next_mode next_title; do
+    mode=$next_mode
+    title=$next_title
     printf '%s %s  %s  %s\n' "$step" "$key" "$mode" "$title"
     case "$key" in
         Home+*|End+*) xdotool key --delay 90 "${key%+*}" "${key#*+}" ;;
@@ -104,11 +106,13 @@ while read -r step key mode title; do
     esac
     wait_for expected
 done < "$work/actions"
-if fullscreen; then
+# 退出全屏时焦点可能短暂移到图库。等同一张预览恢复普通窗口，再关闭它。
+if [ "$mode" = fullscreen ]; then
     xdotool key Escape
-    wait_for windowed
+    mode=windowed
+    wait_for expected
 fi
-if ! focused ImageViewer; then
+if [ "$title" != ImageViewer ]; then
     xdotool key Escape
     wait_for focused ImageViewer
 fi
