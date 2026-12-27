@@ -19,6 +19,7 @@ pub(super) struct Preview {
     pub playing: bool,
     pub last_page: Option<Instant>,
     pub status: String,
+    pub notice: Option<(Instant, &'static str)>,
     frames: Option<Results<Result<Frame, String>>>,
     next_frame: Instant,
     slide_start: Option<Instant>,
@@ -46,6 +47,7 @@ impl Preview {
             playing: false,
             last_page: None,
             status: "正在加载…".into(),
+            notice: None,
             frames: Some(frames),
             next_frame: Instant::now(),
             slide_start: None,
@@ -64,7 +66,7 @@ impl Preview {
     }
 
     pub fn busy(&self) -> bool {
-        self.frames.is_some() || self.playing
+        self.frames.is_some() || self.playing || self.notice.is_some()
     }
 
     pub fn title(&self, catalog: &Catalog) -> String {
@@ -86,6 +88,14 @@ impl Preview {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
+        let expired = self
+            .notice
+            .take_if(|(start, _)| now.duration_since(*start) >= Duration::from_secs(2))
+            .is_some();
+        self.receive_frame(now) || expired
+    }
+
+    fn receive_frame(&mut self, now: Instant) -> bool {
         if now < self.next_frame {
             return false;
         }
@@ -116,10 +126,15 @@ impl Preview {
         true
     }
 
-    pub fn due(&self, settings: &PreviewSettings) -> bool {
+    pub fn restart_slide(&mut self, now: Instant) {
+        self.slide_start = self.slide_start.map(|_| now);
+    }
+
+    pub fn due(&self, now: Instant, settings: &PreviewSettings) -> bool {
         self.playing
             && self.slide_start.is_some_and(|start| {
-                start.elapsed() >= Duration::from_secs(settings.seconds.clamp(1, 60).into())
+                now.duration_since(start)
+                    >= Duration::from_secs(settings.seconds.clamp(1, 60).into())
             })
     }
 
@@ -145,11 +160,7 @@ impl Preview {
         let change = match action {
             Slideshow => {
                 self.playing = !self.playing;
-                self.slide_start = self.slide_start.map(|_| Instant::now());
-                return None;
-            }
-            Pan(x, y) => {
-                self.view.offset += vec2(x, y);
+                self.restart_slide(Instant::now());
                 return None;
             }
             Wheel(dy) => {
@@ -168,10 +179,15 @@ impl Preview {
                 }
                 return None;
             }
-            Zoom(factor) if factor.is_finite() && factor > 0. => Change::Zoom(factor),
             Original => Change::Mode(Mode::Actual),
             Fit => Change::Mode(Mode::Fit),
             FitWidth => Change::Mode(Mode::Width),
+            _ if self.image.is_none() => return None,
+            Pan(x, y) => {
+                self.view.offset += vec2(x, y);
+                return None;
+            }
+            Zoom(factor) if factor.is_finite() && factor > 0. => Change::Zoom(factor),
             ToggleFit => Change::ToggleSize,
             RotateLeft => Change::Left,
             RotateRight => Change::Right,

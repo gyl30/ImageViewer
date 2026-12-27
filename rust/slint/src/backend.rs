@@ -12,7 +12,10 @@ use slint::{
     platform::Key,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::event::{ElementState, MouseButton, WindowEvent},
+        winit::{
+            event::{ElementState, MouseButton, WindowEvent},
+            keyboard::ModifiersState,
+        },
     },
 };
 use std::{
@@ -71,6 +74,7 @@ fn entries(items: &[Tool], icons: &icons::Cache<Image>, dark: bool) -> ModelRc<E
 
 #[derive(Default)]
 struct Controls {
+    modifiers: Cell<ModifiersState>,
     tools: RefCell<Vec<Tool>>,
     options: RefCell<Vec<Tool>>,
     menu: Cell<Option<Menu>>,
@@ -78,6 +82,15 @@ struct Controls {
 }
 
 impl Controls {
+    fn command(&self) -> bool {
+        let mods = self.modifiers.get();
+        if cfg!(target_os = "macos") {
+            mods.super_key()
+        } else {
+            mods.control_key()
+        }
+    }
+
     fn show(&self, ui: &Screen, v: &Viewer, menu: Menu) {
         let options = v.menu(menu, ui.get_preview(), ui.get_view_width());
         ui.set_options(entries(&options, &self.icons, v.dark()));
@@ -247,11 +260,12 @@ impl Controller {
         let app = self.clone();
         screen.on_pan(move |x, y| app.act(Action::Pan(x, y)));
         let app = self.clone();
-        screen.on_wheel(move |delta, ctrl| {
+        let wheel = controls.clone();
+        screen.on_wheel(move |delta| {
             if delta != 0. {
                 if !preview {
                     app.act(Action::Scroll(delta));
-                } else if ctrl {
+                } else if wheel.command() {
                     app.zoom_delta.set(app.zoom_delta.get() - delta);
                     app.wake();
                 } else {
@@ -261,7 +275,11 @@ impl Controller {
         });
         let app = self.clone();
         let ui = screen.as_weak();
-        screen.on_key(move |text, ctrl, shift, alt| {
+        let native = controls.clone();
+        screen.on_key(move |text| {
+            let ctrl = controls.command();
+            let shift = controls.modifiers.get().shift_key();
+            let alt = controls.modifiers.get().alt_key();
             let Some(ui) = ui.upgrade() else {
                 return false;
             };
@@ -364,6 +382,11 @@ impl Controller {
                 });
             }
             let action = match event {
+                // Alt+F4 切换焦点时可能只有修饰键状态更新，没有对应的松键事件。
+                WindowEvent::ModifiersChanged(modifiers) => {
+                    native.modifiers.set(modifiers.state());
+                    return EventResult::Propagate;
+                }
                 WindowEvent::Resized(_) => {
                     app.wake();
                     return EventResult::Propagate;

@@ -142,10 +142,10 @@ export component Screen inherits Window {
     out property <length> view-height: canvas.height;
     callback tool(int, bool);
     callback context-menu();
-    callback key(string, bool, bool, bool) -> bool;
+    callback key(string) -> bool;
     callback select(int, bool);
     callback pan(float, float);
-    callback wheel(float, bool);
+    callback wheel(float);
     callback toggle-fit();
 
     private property <color> surface: colors.surface;
@@ -168,7 +168,7 @@ export component Screen inherits Window {
             if root.prompt.title != "" && root.scroll-prompt(event.text) {
                 return accept;
             }
-            if root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
+            if root.key(event.text) {
                 return accept;
             }
             return reject;
@@ -262,7 +262,7 @@ export component Screen inherits Window {
         }
         TouchArea {
             scroll-event(event) => {
-                root.wheel(-event.delta-y / 1px, event.modifiers.control);
+                root.wheel(-event.delta-y / 1px);
                 return accept;
             }
             for tile in root.tiles: Rectangle {

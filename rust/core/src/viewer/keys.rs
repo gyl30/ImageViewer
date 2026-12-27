@@ -11,11 +11,17 @@ impl Viewer {
             ("o", true, _) if alt => return false,
             ("o", true, true) => File,
             ("o", true, false) => Folder,
-            ("f1", false, false) => Help(preview),
+            ("left" | "arrowleft" | "backspace", _, _) if preview => Previous,
+            ("right" | "arrowright" | "space" | " ", _, _) if preview => Next,
+            ("home", _, _) if preview => First,
+            ("end", _, _) if preview => Last,
+            ("escape" | "esc", _, _) if preview && self.fullscreen() => Fullscreen,
+            ("escape" | "esc", _, _) if preview => Close,
             (k, _, _) if alt => match k.parse::<usize>() {
                 Ok(i @ 1..=9) => Recent(i - 1),
                 _ => return false,
             },
+            ("f1", false, false) => Help(preview),
             ("delete", false, false) => {
                 if preview {
                     Trash
@@ -24,23 +30,21 @@ impl Viewer {
                 }
             }
             input if preview => match input {
-                ("left" | "arrowleft" | "backspace", _, _) | ("h", false, false) => Previous,
-                ("right" | "arrowright" | "space" | " ", _, _) | ("l", false, false) => Next,
-                ("home", _, _) => First,
-                ("end", _, _) => Last,
-                ("escape" | "esc", false, _) if self.fullscreen() => Fullscreen,
-                ("escape" | "esc", false, _) | ("q", false, false) => Close,
+                ("h", false, false) => Previous,
+                ("l", false, false) => Next,
+                ("q", false, false) => Close,
                 ("f11" | "f", false, false) => Fullscreen,
                 ("f5", false, false) => Slideshow,
-                ("l", true, _) => RotateLeft,
-                ("r", true, _) => RotateRight,
+                ("l", true, false) => RotateLeft,
+                ("r", true, false) => RotateRight,
                 ("h", true, true) => FlipV,
                 ("h", true, false) => FlipH,
-                ("0", _, _) => Fit,
-                ("1", true, _) => Original,
-                ("2", true, _) => FitWidth,
-                ("+" | "=" | "plus" | "equal", _, _) => Zoom(1.2),
-                ("-" | "minus", _, _) => Zoom(1. / 1.2),
+                ("0", _, false) => Fit,
+                ("1", true, false) => Original,
+                ("2", true, false) => FitWidth,
+                ("+" | "plus", _, _) => Zoom(1.2),
+                ("=" | "equal", _, _) if !ctrl || shift => Zoom(1.2),
+                ("-" | "minus", _, false) => Zoom(1. / 1.2),
                 _ => return false,
             },
             ("enter" | "return" | "space" | " ", false, false) => match self.selection {

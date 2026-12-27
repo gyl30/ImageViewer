@@ -224,6 +224,9 @@ impl Viewer {
     }
 
     pub fn status(&self, preview: bool) -> String {
+        if preview && let Some((_, message)) = self.preview.as_ref().and_then(|p| p.notice) {
+            return message.into();
+        }
         if let Some((_, message)) = &self.notice {
             return message.clone();
         }
@@ -274,7 +277,10 @@ impl Viewer {
     }
 
     pub fn tick(&mut self) -> Updates {
-        let now = Instant::now();
+        self.tick_at(Instant::now())
+    }
+
+    fn tick_at(&mut self, now: Instant) -> Updates {
         let catalog = self.catalog.update();
         let mut changed = Updates {
             gallery: catalog | self.thumbs.receive(Picture::new),
@@ -283,7 +289,7 @@ impl Viewer {
         if self
             .notice
             .as_ref()
-            .is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(3))
+            .is_some_and(|(t, _)| now.duration_since(*t) >= Duration::from_secs(3))
         {
             self.notice = None;
             changed = Updates {
@@ -293,15 +299,18 @@ impl Viewer {
         }
         if let Some(p) = &mut self.preview {
             changed.preview |= p.tick(now);
-            if self.dialog.is_none() && p.due(&self.settings.preview) {
+            if self.dialog.is_none() && p.due(now, &self.settings.preview) {
                 let n = p.source.count(&self.catalog);
                 if p.index + 1 < n {
                     let next = p.index + 1;
                     self.navigate(next);
-                } else if self.settings.preview.looping {
-                    self.navigate(0);
-                } else {
+                } else if !self.settings.preview.looping {
                     p.playing = false;
+                } else if n == 1 {
+                    p.restart_slide(now);
+                    return changed;
+                } else {
+                    self.navigate(0);
                 }
                 changed = Updates {
                     gallery: true,
@@ -544,15 +553,16 @@ impl Viewer {
                 self.preview = None;
             }
             Next | Previous | First | Last => {
-                if let Some(p) = &self.preview {
-                    let i = match action {
-                        Next => p.index + 1,
-                        Previous => p.index.saturating_sub(1),
-                        First => 0,
-                        _ => p.source.count(&self.catalog) - 1,
-                    };
-                    if p.index != i {
-                        self.navigate(i);
+                if let Some(p) = &mut self.preview {
+                    let i = p.index;
+                    let last = p.source.count(&self.catalog) - 1;
+                    match action {
+                        Next if i == last => p.notice = Some((Instant::now(), "已经是最后一张")),
+                        Previous if i == 0 => p.notice = Some((Instant::now(), "已经是第一张")),
+                        Next => self.navigate(i + 1),
+                        Previous => self.navigate(i - 1),
+                        First => self.navigate(0),
+                        _ => self.navigate(last),
                     }
                 }
             }
@@ -566,6 +576,9 @@ impl Viewer {
             }
             Interval(seconds) => {
                 self.settings.preview.seconds = seconds.clamp(1, 60);
+                if let Some(p) = &mut self.preview {
+                    p.restart_slide(Instant::now());
+                }
                 self.notify(format!("播放间隔 {} 秒", self.settings.preview.seconds));
             }
             Reveal | RevealSelection => {

@@ -64,11 +64,12 @@ with Path(sys.argv[4]).open("w") as sizes:
         print(width, rng.randint(320, 700), names[0], names[-1], file=sizes)
 
 with Path(sys.argv[5]).open("w") as modifiers:
-    ignored = ["shift+q", "shift+f", "shift+F11", "shift+Delete", "shift+F1"]
+    ignored = ["shift+q", "shift+f", "shift+F11", "shift+Delete", "shift+F1", "shift+F5", "alt+F1"]
     rng.shuffle(ignored)
     moves = [
         ("ctrl+Home", 0), ("shift+End", 4), ("ctrl+BackSpace", 3), ("shift+Right", 4),
         ("shift+Left", 3), ("ctrl+Left", 2), ("ctrl+Right", 3),
+        ("alt+Right", 4), ("alt+Left", 3),
     ]
     for skip, (key, index) in zip(ignored + ["shift+h", "shift+l"], moves, strict=True):
         print(skip, key, f"Viewer - {names[index]} (128x96) [{index + 1}/{len(names)}]", file=modifiers)
@@ -92,7 +93,7 @@ while read -r skip key title; do
     xdotool key --delay 120 "$skip" "$key"
     wait_for expected
 done < "$work/modifiers"
-xdotool key Escape
+xdotool key shift+Escape
 wait_for focused ImageViewer
 
 while read -r step key mode title; do
@@ -187,7 +188,8 @@ for close in q alt+F4; do
         title="Viewer - $last (128x96) [5/5]"
     fi
     echo "全屏重开  ${width}x$height  $close $select_key  $title"
-    xdotool key "$close"
+    # 快速松开 Alt，覆盖焦点切换时图库只收到修饰键状态更新的情况。
+    xdotool key --delay 1 "$close"
     wait_for focused ImageViewer
     xdotool key --delay 120 "$select_key" Return
     wait_for expected

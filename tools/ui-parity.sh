@@ -110,6 +110,9 @@ for file in color.bmp color.gif; do
 done
 xdotool key Return
 wait_for focused 'Viewer - color.jpg (128x96) [1/3]'
+xdotool key F5
+wait_for focused 'Viewer - color.png (128x96) [2/3]'
+xdotool key F5
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4

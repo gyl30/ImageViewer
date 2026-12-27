@@ -247,6 +247,86 @@ fn preview_navigation_follows_paths_across_gallery_changes() {
 }
 
 #[test]
+fn single_slide_keeps_the_view_until_explicit_navigation() {
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.settings.preview.looping = true;
+    v.dispatch(Open(fixtures().join("color.bmp")));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    v.dispatch(RotateRight);
+    v.dispatch(Zoom(2.));
+    v.dispatch(Slideshow);
+    let start = Instant::now();
+    v.tick_at(start + Duration::from_secs(3));
+    let card = v.preview(500., 300.).unwrap();
+    assert_eq!((card.w, card.h), (192., 256.));
+    v.settings.preview.looping = false;
+    v.tick_at(start + Duration::from_secs(4));
+    assert!(v.status(true).starts_with("播放中"));
+    v.tick_at(start + Duration::from_secs(6));
+    assert!(!v.status(true).starts_with("播放中"));
+
+    for action in [First, Last] {
+        v.dispatch(action);
+        wait_for(&mut v, |v| !v.busy());
+        let card = v.preview(500., 300.).unwrap();
+        assert_eq!((card.w, card.h), (128., 96.));
+        v.dispatch(RotateRight);
+    }
+}
+
+#[test]
+fn changing_the_interval_restarts_the_countdown_before_wrapping() {
+    let mut v = gallery();
+    v.settings.preview.looping = true;
+    v.dispatch(Preview(4));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    v.dispatch(Slideshow);
+    v.preview
+        .as_mut()
+        .unwrap()
+        .restart_slide(Instant::now() - Duration::from_secs(2));
+    v.dispatch(Interval(1));
+    v.tick();
+    assert!(v.current(true).unwrap().ends_with("color.webp"));
+    v.tick_at(Instant::now() + Duration::from_secs(1));
+    assert!(v.current(true).unwrap().ends_with("color.bmp"));
+}
+
+#[test]
+fn pending_preview_ignores_transforms_until_the_first_frame() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    v.dispatch(RotateRight);
+    v.dispatch(Zoom(2.));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    let card = v.preview(500., 300.).unwrap();
+    assert_eq!((card.w, card.h), (128., 96.));
+}
+
+#[test]
+fn boundary_messages_expire_in_the_preview_and_clear_on_navigation() {
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(fixtures().join("color.bmp")));
+    wait_for(&mut v, |v| !v.busy());
+    let normal = v.status(true);
+    let gallery = v.status(false);
+    v.dispatch(Previous);
+    assert_eq!(v.status(true), "已经是第一张");
+    assert_eq!(v.status(false), gallery);
+    assert!(v.busy());
+    let start = Instant::now();
+    v.tick_at(start + Duration::from_secs(1));
+    assert_eq!(v.status(true), "已经是第一张");
+    assert!(v.tick_at(start + Duration::from_secs(2)).preview);
+    assert_eq!(v.status(true), normal);
+    assert!(!v.busy());
+    v.dispatch(Next);
+    assert_eq!(v.status(true), "已经是最后一张");
+    v.dispatch(First);
+    assert_ne!(v.status(true), "已经是最后一张");
+}
+
+#[test]
 fn animation_preserves_rotation_across_frames_and_zoom_reuses_pixels() {
     let mut v = gallery();
     v.dispatch(Preview(1));
@@ -486,7 +566,7 @@ fn keyboard_shift_does_not_trigger_plain_shortcuts() {
 fn keyboard_navigation_respects_boundaries_and_fullscreen() {
     use proptest::prelude::*;
     let session = std::cell::RefCell::new(gallery());
-    let inputs = (0usize..10, any::<bool>(), any::<bool>());
+    let inputs = (0usize..10, any::<bool>(), any::<bool>(), any::<bool>());
     proptest!(|(start in 0usize..5, initial in any::<bool>(), keys in prop::collection::vec(inputs, 1..25))| {
         let mut viewer = session.borrow_mut();
         viewer.dispatch(Close);
@@ -494,10 +574,10 @@ fn keyboard_navigation_respects_boundaries_and_fullscreen() {
         viewer.dispatch(Preview(start));
         let mut index = start;
         let mut full = initial;
-        for (k, ctrl, shift) in keys {
+        for (k, ctrl, shift, alt) in keys {
             let key = ["home", "end", "left", "backspace", "h", "right", "space", "l", "f11", "escape"][k];
-            let modified = matches!(key, "home" | "end" | "left" | "backspace" | "right" | "space");
-            prop_assert!(viewer.key(key, modified && ctrl, modified && shift, false, true));
+            let modified = matches!(key, "home" | "end" | "left" | "backspace" | "right" | "space" | "escape");
+            prop_assert!(viewer.key(key, modified && ctrl, modified && shift, modified && alt, true));
             match k {
                 0 => index = 0,
                 1 => index = 4,

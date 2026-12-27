@@ -34,11 +34,15 @@ pub(super) fn shortcut(input: &InputState, fullscreen: bool) -> Option<Command> 
         else {
             return None;
         };
-        if modifiers.alt {
-            return None;
-        }
         let ctrl = modifiers.command || modifiers.ctrl;
         Some(match (key, ctrl, modifiers.shift) {
+            (Key::ArrowLeft | Key::Backspace, _, _) => Previous,
+            (Key::ArrowRight | Key::Space, _, _) => Next,
+            (Key::Home, _, _) => First,
+            (Key::End, _, _) => Last,
+            (Key::Escape, _, _) if fullscreen => Fullscreen,
+            (Key::Escape, _, _) => Back,
+            _ if modifiers.alt => return None,
             (Key::H, true, true) => View(Change::Vertical),
             (Key::H, true, false) => View(Change::Horizontal),
             (Key::L, true, false) => View(Change::Left),
@@ -46,14 +50,12 @@ pub(super) fn shortcut(input: &InputState, fullscreen: bool) -> Option<Command> 
             (Key::Num0, _, false) => View(Change::Mode(Mode::Fit)),
             (Key::Num1, true, false) => View(Change::Mode(Mode::Actual)),
             (Key::Num2, true, false) => View(Change::Mode(Mode::Width)),
-            (Key::Plus | Key::Equals, _, _) => View(Change::Zoom(1.2)),
+            (Key::Plus, _, _) => View(Change::Zoom(1.2)),
+            (Key::Equals, _, _) if !ctrl || modifiers.shift => View(Change::Zoom(1.2)),
             (Key::Minus, _, false) => View(Change::Zoom(1. / 1.2)),
-            (Key::H, false, false) | (Key::ArrowLeft | Key::Backspace, _, _) => Previous,
-            (Key::L, false, false) | (Key::ArrowRight | Key::Space, _, _) => Next,
-            (Key::Home, _, _) => First,
-            (Key::End, _, _) => Last,
-            (Key::Escape, false, false) if fullscreen => Fullscreen,
-            (Key::Escape | Key::Q, false, false) => Back,
+            (Key::H, false, false) => Previous,
+            (Key::L, false, false) => Next,
+            (Key::Q, false, false) => Back,
             (Key::F11 | Key::F, false, false) => Fullscreen,
             (Key::F1, false, false) => Help,
             (Key::F5, false, false) => Play,

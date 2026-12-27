@@ -163,4 +163,56 @@ preview=$(xdotool getwindowfocus)
 resize "$preview" 440
 capture_zoom "$preview" long
 cmp "$work/short.rgb" "$work/long.rgb"
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+
+printf '{"dark":false,"preview":{"looping":true,"seconds":1}}\n' > "$XDG_CONFIG_HOME/imageviewer-rs/settings.json"
+printf '[viewer_window]\nslideshow_interval_ms=1000\nslideshow_loop_enabled=true\n' > "$XDG_CONFIG_HOME/gyl30/ImageViewer.conf"
+"$binary" "$work/photos/color.bmp" &
+app=$!
+wait_for focused 'Viewer - color.bmp (128x96) [1/1]'
+preview=$(xdotool getwindowfocus)
+xdotool mousemove 1320 910
+check_image() {
+    sleep 0.4
+    import -window "$preview" -crop 240x240+480+280 -depth 8 rgb:- | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+assert len(data) == 240*240*3
+def ink(x, y):
+    i = 3*(240*y+x)
+    return data[i:i+3] != data[:3]
+w = sum(ink(x, 120) for x in range(240))
+h = sum(ink(120, y) for y in range(240))
+print(f"{sys.argv[1]} {w}x{h}")
+assert abs(w-int(sys.argv[2])) <= 1 and abs(h-int(sys.argv[3])) <= 1
+' "$@"
+}
+capture_status() {
+    import -window "$preview" -crop 355x23+10+772 -depth 8 rgb:- > "$work/$1.rgb"
+}
+check_image 初始 128 96
+capture_status normal
+xdotool key Left
+sleep 0.4
+capture_status first
+if cmp -s "$work/normal.rgb" "$work/first.rgb"; then echo '缺少首张提示'; exit 1; fi
+sleep 2
+capture_status restored
+cmp "$work/normal.rgb" "$work/restored.rgb"
+xdotool key --delay 120 ctrl+shift+r ctrl+equal
+check_image 忽略无效组合键 128 96
+xdotool key --delay 120 ctrl+r ctrl+shift+equal
+check_image 旋转放大 115 154
+xdotool key F5
+sleep 1.2
+check_image 单图循环 115 154
+xdotool key --delay 120 F5 Home
+check_image Home 128 96
+xdotool key ctrl+l
+check_image 左转 96 128
+xdotool key End
+check_image End 128 96
 echo "布局通过 $binary"
