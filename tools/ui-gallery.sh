@@ -86,3 +86,43 @@ check_key Prior 150 4
 check_key ctrl+0 127 2
 check_key equal 138 2
 echo "预览键盘滚动和缩放通过 $binary"
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+
+python3 - "$work/strip.bmp" <<'PY'
+import struct,sys
+w,h=18000,100
+row=bytes((255,0,0))*8930+bytes((0,0,255))*140+bytes((255,0,0))*8930
+with open(sys.argv[1],"wb") as f:
+    f.write(struct.pack("<2sIHHIIiiHHIIiiII",b'BM',54+w*h*3,0,0,54,40,w,h,1,24,0,w*h*3,0,0,0,0))
+    f.write(row*h)
+PY
+"$binary" "$work/strip.bmp" &
+app=$!
+wait_for focused 'Viewer - strip.bmp (18000x100) [1/1]'
+preview=$(xdotool getwindowfocus)
+xdotool windowsize "$preview" 1200 800
+sleep 0.6
+measure() {
+    import -window "$preview" -crop 256x256+472+280 -depth 8 rgb:- | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+if len(data) != 256*256*3: sys.exit(1)
+def red(x,y):
+    i = 3*(y*256+x)
+    return data[i] > 220 and data[i+2] < 30
+w = sum(red(x,128) for x in range(256))
+h = sum(red(128,y) for y in range(256))
+if abs(w-int(sys.argv[1])) > 1 or abs(h-int(sys.argv[2])) > 1:
+    sys.exit(1)
+print(w,h)
+' "$1" "$2"
+}
+xdotool key ctrl+1
+wait_for measure 140 100
+xdotool key ctrl+r
+wait_for measure 100 140
+echo "全景图原始大小通过 $binary"
