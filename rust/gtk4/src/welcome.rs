@@ -46,7 +46,7 @@ impl Welcome {
         }
     }
 
-    pub fn update(&mut self, v: &Viewer, preview: bool, empty: bool, status: &str) {
+    pub fn update(&mut self, v: &Viewer, preview: bool, empty: bool) {
         self.root.set_visible(empty);
         if !empty {
             return;
@@ -65,7 +65,11 @@ impl Welcome {
                 self.dark = Some(v.dark());
             }
         } else {
-            self.title.set_text(status);
+            self.title.set_text(&if preview {
+                v.preview_message()
+            } else {
+                v.status(false)
+            });
         }
     }
 }

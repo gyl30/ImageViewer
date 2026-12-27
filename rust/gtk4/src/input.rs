@@ -1,20 +1,24 @@
 use super::{Event, Queue, Screen};
 use gtk4::{self as gtk, gdk, gio, glib::Propagation, prelude::*};
 use imageviewer_core::viewer::{Action, Menu};
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
-fn scroll_position(control: &gtk::EventControllerScroll) -> Option<[f32; 2]> {
-    let canvas = control.widget()?;
+pub(super) fn pointer_position(
+    canvas: &super::Canvas,
+    position: Option<(f64, f64)>,
+) -> Option<[f32; 2]> {
     let native = canvas.native()?;
-    let (x, y) = control.current_event()?.position().or_else(|| {
+    let (x, y) = position.or_else(|| {
         let pointer = canvas.display().default_seat()?.pointer()?;
         let (x, y, _) = native.surface()?.device_position(&pointer)?;
         Some((x, y))
     })?;
     let (dx, dy) = native.surface_transform();
     let point = gtk::graphene::Point::new((x + dx) as f32, (y + dy) as f32);
-    let local = native.compute_point(&canvas, &point)?;
-    Some([local.x(), local.y()])
+    let local = native.compute_point(canvas, &point)?;
+    canvas
+        .contains(local.x().into(), local.y().into())
+        .then_some([local.x(), local.y()])
 }
 
 pub fn connect(screen: &Screen, queue: &Queue) {
@@ -70,6 +74,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
     screen.window.add_controller(keys);
 
     let send = queue.clone();
+    let target = canvas.downgrade();
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     scroll.connect_scroll(move |control, _, dy| {
         use gdk::ModifierType as Mod;
@@ -79,7 +84,11 @@ pub fn connect(screen: &Screen, queue: &Queue) {
             Action::Scroll(dy * 70.)
         } else if mods.contains(Mod::CONTROL_MASK) {
             let factor = 1.2_f32.powf(-dy);
-            match scroll_position(control) {
+            let pointer = control.current_event().and_then(|event| event.position());
+            match target
+                .upgrade()
+                .and_then(|canvas| pointer_position(&canvas, pointer))
+            {
                 Some(point) => Action::ZoomAt(factor, point),
                 None => Action::Zoom(factor),
             }
@@ -107,6 +116,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         canvas.grab_focus();
         let button = gesture.current_button();
         match button {
+            1 if !preview && canvas.in_scrollbar(x) => {}
             1 if !preview => send.action(match canvas.hit(x, y) {
                 Some(i) if count == 2 => Action::Preview(i),
                 index => Action::Select(index),
@@ -132,7 +142,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
     if preview {
         let send = queue.clone();
         let drag = gtk::GestureDrag::new();
-        let last = std::rc::Rc::new(Cell::new((0., 0.)));
+        let last = Rc::new(Cell::new((0., 0.)));
         let start = last.clone();
         drag.connect_drag_update(move |_, x, y| {
             let (lx, ly) = last.replace((x, y));
@@ -142,18 +152,76 @@ pub fn connect(screen: &Screen, queue: &Queue) {
             start.set((0., 0.));
         });
         canvas.add_controller(drag);
+        let zoom = gtk::GestureZoom::new();
+        let scale = Rc::new(Cell::new(1.));
+        let start = scale.clone();
+        zoom.connect_begin(move |_, _| start.set(1.));
+        let send = queue.clone();
+        zoom.connect_scale_changed(move |gesture, value| {
+            if let Some((x, y)) = gesture.bounding_box_center() {
+                let factor = value / scale.replace(value);
+                send.action(Action::ZoomAt(factor as f32, [x as f32, y as f32]));
+            }
+        });
+        canvas.add_controller(zoom);
+
         let motion = gtk::EventControllerMotion::new();
         let send = queue.clone();
         motion.connect_motion(move |_, _, y| {
             send.send(Event::Motion(y as f32));
         });
         screen.window.add_controller(motion);
+    } else {
+        connect_gallery(screen, queue);
     }
+}
+
+fn connect_gallery(screen: &Screen, queue: &Queue) {
+    screen.canvas.set_has_tooltip(true);
+    let drag = gtk::GestureDrag::new();
+    let active = Rc::new(Cell::new(None));
+    let start = active.clone();
+    let send = queue.clone();
+    drag.connect_drag_begin(move |gesture, x, y| {
+        start.set(None);
+        let Some(canvas) = gesture.widget().and_downcast::<super::Canvas>() else {
+            return;
+        };
+        let Some(scroll) = canvas.scroll() else {
+            return;
+        };
+        let y = y as f32;
+        if canvas.in_scrollbar(x) {
+            let (drag, action) = scroll.press(y);
+            start.set(drag);
+            if let Some(action) = action {
+                send.action(action);
+            }
+        } else if canvas.hit(x, y.into()).is_none() {
+            start.set(Some(scroll.pan(y)));
+        }
+    });
+    let send = queue.clone();
+    drag.connect_drag_update(move |gesture, _, dy| {
+        if let (Some(drag), Some((_, y))) = (active.get(), gesture.start_point()) {
+            send.action(drag.action((y + dy) as f32));
+        }
+    });
+    screen.canvas.add_controller(drag);
 
     let send = queue.clone();
-    let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
+    let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+    drop.set_types(&[gdk::FileList::static_type(), gio::File::static_type()]);
     drop.connect_drop(move |_, value, _, _| {
-        if let Some(path) = value.get::<gio::File>().ok().and_then(|file| file.path()) {
+        let files = match value.get::<gdk::FileList>() {
+            Ok(list) => list.files(),
+            Err(_) => value.get::<gio::File>().into_iter().collect(),
+        };
+        let path = files
+            .into_iter()
+            .filter_map(|file| file.path())
+            .find(|path| path.is_dir() || path.is_file());
+        if let Some(path) = path {
             send.action(Action::Open(path));
             true
         } else {

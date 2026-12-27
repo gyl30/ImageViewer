@@ -43,6 +43,7 @@ struct Screen {
     toolbar: toolbar::Bar,
     queue: Queue,
     status: gtk::Label,
+    progress: gtk::ProgressBar,
     welcome: welcome::Welcome,
     footer: gtk::Box,
     detail: gtk::Label,
@@ -88,6 +89,14 @@ impl Screen {
         }
         footer.set_height_request(heights.status as i32);
         footer.append(&status);
+        let progress = gtk::ProgressBar::builder()
+            .width_request(130)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        if !preview {
+            footer.append(&progress);
+        }
         footer.append(&detail);
         let handle = gtk::WindowHandle::new();
         handle.set_child(Some(&toolbar.root));
@@ -110,6 +119,7 @@ impl Screen {
             preview,
             toolbar,
             status,
+            progress,
             welcome,
             footer,
             detail,
@@ -145,7 +155,7 @@ impl Screen {
                 if !self.full {
                     geometry::record(&self.window, v.geometry(true));
                 }
-                self.canvas.update(Vec::new(), v.dark());
+                self.canvas.update(Vec::new(), v.dark(), None);
                 self.window.hide();
                 if self.full {
                     // 复用全屏表面会让 GTK 把屏幕尺寸当成普通窗口尺寸。
@@ -188,13 +198,25 @@ impl Screen {
         self.detail.set_text(&detail);
         self.detail
             .set_tooltip_text((!detail.is_empty()).then_some(&detail));
-        self.status.set_tooltip_text(Some(&status));
-        self.welcome
-            .update(v, self.preview, cards.is_empty(), &status);
+        self.status
+            .set_tooltip_text(Some(&v.status_tip(self.preview)));
+        if !self.preview {
+            let progress = v.scan_progress();
+            self.progress.set_visible(progress.is_some());
+            if let Some(fraction) = progress {
+                if fraction == 0. {
+                    self.progress.pulse();
+                } else {
+                    self.progress.set_fraction(fraction.into());
+                }
+            }
+        }
+        self.welcome.update(v, self.preview, cards.is_empty());
         self.toolbar.update(v, self.preview, w, &self.queue);
-        self.canvas.update(cards, v.dark());
+        let scroll = v.gallery_scroll().filter(|_| !self.preview);
+        self.canvas.update(cards, v.dark(), scroll);
         if opening {
-            geometry::present(&self.window, *v.geometry(self.preview));
+            geometry::present(&self.window, *v.geometry(self.preview), self.preview);
             self.canvas.grab_focus();
         }
         if apply_mode {
@@ -250,6 +272,9 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                     Event::Copy(owner) => {
                         if let Some(path) = viewer.current(owner) {
                             gallery.window.clipboard().set_text(&path.to_string_lossy());
+                            if !owner {
+                                viewer.copied_path();
+                            }
                         }
                     }
                     Event::Action(action) => {
@@ -261,6 +286,12 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                         }
                     }
                     Event::Key(key, mods, in_preview) => {
+                        if in_preview {
+                            viewer.set_preview_pointer(input::pointer_position(
+                                &preview.canvas,
+                                None,
+                            ));
+                        }
                         if !viewer.key(
                             &key,
                             mods.intersects(ModifierType::CONTROL_MASK | ModifierType::META_MASK),

@@ -332,7 +332,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: settings
             .gallery_window
-            .builder([1200., 800.])
+            .builder([1024., 768.])
             .with_min_inner_size([420., 320.])
             .with_app_id("io.github.gyl30.ImageViewerRust")
             .with_icon(ui::app_icon()),

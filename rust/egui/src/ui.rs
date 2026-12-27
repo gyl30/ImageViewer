@@ -159,10 +159,10 @@ pub fn icon_button(ui: &mut Ui, svg: &'static [u8], tip: &str) -> Response {
 fn recent(ui: &mut Ui, settings: &Settings) -> Option<Action> {
     let mut result = None;
     ui.set_min_width(190.);
-    if settings.recent().next().is_none() {
+    if settings.available_recent().next().is_none() {
         ui.weak("暂无最近记录");
     }
-    for (i, path) in settings.recent().enumerate() {
+    for (i, path) in settings.available_recent().enumerate() {
         if i > 0 && i == settings.folders.len() {
             ui.separator();
         }
@@ -227,7 +227,7 @@ pub fn menu(
         ui.separator();
     }
     sort_menu(ui, settings, &mut result);
-    if settings.recent().next().is_some() {
+    if settings.available_recent().next().is_some() {
         ui.menu_button("最近打开", |ui| {
             result = recent(ui, settings);
         });
@@ -271,7 +271,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                 action = Some(Action::Help);
             }
             if (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::O) {
-                if i.modifiers.alt {
+                if i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift {
                     show_recent = true;
                 } else {
                     action = Some(if i.modifiers.shift {
@@ -281,7 +281,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                     });
                 }
             }
-            if i.modifiers.alt {
+            if i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift {
                 let digits = [
                     Key::Num1,
                     Key::Num2,
@@ -294,7 +294,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                     Key::Num9,
                 ];
                 if let Some(index) = digits.iter().position(|k| i.key_pressed(*k))
-                    && let Some(path) = settings.recent().nth(index)
+                    && let Some(path) = settings.available_recent().nth(index)
                 {
                     action = Some(Action::Open(path.clone()));
                 }

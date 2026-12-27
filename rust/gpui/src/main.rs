@@ -17,7 +17,7 @@ use imageviewer_core::{
 use controls::{Palette, Popup};
 #[cfg(target_os = "linux")]
 use imageviewer_core::platform::x11;
-use surface::Textures;
+use surface::{Drag, Textures};
 
 struct Session {
     platform: Rc<dyn gpui::Platform>,
@@ -35,7 +35,7 @@ struct PhotoWindow {
     cursor: Option<Command>,
     menu_scroll: gpui::ScrollHandle,
     icons: icons::Cache<std::sync::Arc<gpui::RenderImage>>,
-    drag: Option<Point<Pixels>>,
+    drag: Option<Drag>,
     hide_cursor: Option<gpui::Task<()>>,
     #[cfg(target_os = "linux")]
     hidden_cursor: Option<Box<x11::HiddenCursor>>,
@@ -50,7 +50,11 @@ async fn open(
     cx: &mut AsyncApp,
 ) -> Option<WindowHandle<PhotoWindow>> {
     let saved = session.update(cx, |app, _| *app.viewer.geometry(preview));
-    let [w, h] = saved.size.unwrap_or([1200., 800.]);
+    let [w, h] = saved.size.unwrap_or(if preview {
+        [1200., 800.]
+    } else {
+        [1024., 768.]
+    });
     let mut bounds = cx.update(|cx| Bounds::centered(None, size(px(w), px(h)), cx));
     if let Some([x, y]) = saved.position {
         bounds.origin = gpui::point(px(x), px(y));
@@ -245,6 +249,12 @@ impl PhotoWindow {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 path.to_string_lossy().into_owned(),
             ));
+            if !self.preview {
+                self.session.update(cx, |app, cx| {
+                    app.viewer.copied_path();
+                    cx.notify();
+                });
+            }
         }
         self.menu = None;
         self.cursor = None;
@@ -263,6 +273,11 @@ impl PhotoWindow {
             }
             cx.notify();
         });
+    }
+
+    fn bars(&self) -> Option<BarHeights> {
+        (!self.fullscreen || self.reveal || self.menu.is_some() || self.cursor.is_some())
+            .then(|| BarHeights::for_window(self.preview))
     }
 
     fn on_key(
@@ -341,6 +356,18 @@ impl PhotoWindow {
             return;
         }
         self.session.update(cx, |app, cx| {
+            if self.preview {
+                let mouse = window.mouse_position();
+                let size = window.viewport_size();
+                let bars = self.bars();
+                let y = f32::from(mouse.y) - bars.map_or(0., |bar| bar.toolbar);
+                let height = f32::from(size.height) - bars.map_or(0., BarHeights::total);
+                let over = window.is_window_hovered()
+                    && (0.0..height).contains(&y)
+                    && (px(0.)..size.width).contains(&mouse.x);
+                app.viewer
+                    .set_preview_pointer(over.then_some([mouse.x.into(), y]));
+            }
             if app
                 .viewer
                 .key(&key, ctrl, modifiers.shift, modifiers.alt, self.preview)
@@ -378,7 +405,8 @@ impl Render for PhotoWindow {
                 window.toggle_fullscreen();
             }
         }
-        let bar = !fullscreen || self.reveal || self.menu.is_some() || self.cursor.is_some();
+        let bars = self.bars();
+        let bar = bars.is_some();
         if bar || viewer.dialog().is_some() {
             self.hide_cursor = None;
             #[cfg(target_os = "linux")]
@@ -390,7 +418,6 @@ impl Render for PhotoWindow {
         }
         let size = window.viewport_size();
         let width = f32::from(size.width);
-        let bars = bar.then(|| BarHeights::for_window(self.preview));
         let surface = self.surface(size, bars, palette, window, cx);
         let dialog_scroll = self
             .session
@@ -424,14 +451,32 @@ impl Render for PhotoWindow {
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 this.on_key(event, window, cx, dialog_scroll.as_ref());
             }))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(path) = paths.paths().first() {
-                    this.dispatch(Action::Open(path.clone()), cx);
-                }
-            }))
+            .when(!self.preview, |root| {
+                root.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    if let Some(path) = paths
+                        .paths()
+                        .iter()
+                        .find(|path| path.is_dir() || path.is_file())
+                    {
+                        this.dispatch(Action::Open(path.clone()), cx);
+                    }
+                }))
+            })
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
             .on_mouse_move(
                 cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if !this.fullscreen || event.dragging() {
+                    if event.dragging() {
+                        if let Some(drag) = &mut this.drag {
+                            let action = drag.action(event.position);
+                            this.dispatch(action, cx);
+                        }
+                        return;
+                    }
+                    this.drag = None;
+                    if !this.fullscreen {
                         return;
                     }
                     this.reset_cursor_timer(window, cx);

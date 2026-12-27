@@ -12,6 +12,7 @@ pub(super) enum Command {
     First,
     Last,
     View(Change),
+    Scroll(Key),
     Fullscreen,
     Play,
     Theme,
@@ -43,6 +44,9 @@ pub(super) fn shortcut(input: &InputState, fullscreen: bool) -> Option<Command> 
             (Key::Escape, _, _) if fullscreen => Fullscreen,
             (Key::Escape, _, _) => Back,
             _ if modifiers.alt => return None,
+            (Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown, false, false) => {
+                Scroll(*key)
+            }
             (Key::H, true, true) => View(Change::Vertical),
             (Key::H, true, false) => View(Change::Horizontal),
             (Key::L, true, false) => View(Change::Left),

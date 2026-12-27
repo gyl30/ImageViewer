@@ -3,7 +3,6 @@ use iced::{
     keyboard::{Event as KeyEvent, Key, key::Named},
     window,
 };
-use imageviewer_core::viewer::Action;
 
 use crate::Message;
 
@@ -20,7 +19,8 @@ pub fn translate(event: Event, status: event::Status, id: window::Id) -> Option<
         Event::Window(Window::Opened { size, .. } | Window::Resized(size)) => {
             Some(Message::Resized(id, size))
         }
-        Event::Window(Window::FileDropped(path)) => Some(Message::Action(Action::Open(path))),
+        Event::Window(Window::FileHovered(_)) => Some(Message::DragEntered(id)),
+        Event::Window(Window::FileDropped(path)) => Some(Message::Dropped(id, path)),
         Event::Keyboard(KeyEvent::KeyPressed { key, modifiers, .. })
             if status == event::Status::Ignored =>
         {

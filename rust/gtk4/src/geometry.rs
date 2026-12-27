@@ -1,8 +1,12 @@
 use gtk4::{ApplicationWindow, prelude::*};
 use imageviewer_core::platform::Geometry;
 
-pub fn present(window: &ApplicationWindow, saved: Geometry) {
-    let [w, h] = saved.size.unwrap_or([1200., 800.]);
+pub fn present(window: &ApplicationWindow, saved: Geometry, preview: bool) {
+    let [w, h] = saved.size.unwrap_or(if preview {
+        [1200., 800.]
+    } else {
+        [1024., 768.]
+    });
     window.set_default_size(w as i32, h as i32);
     if saved.maximized {
         window.maximize();

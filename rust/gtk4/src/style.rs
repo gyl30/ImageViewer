@@ -50,6 +50,8 @@ pub fn apply(provider: &gtk::CssProvider, dark: bool) {
         dialog .dialog-action-area {{padding: 8px;}}
         .status {{border-top: 1px solid #{border:06x};}}
         .toolbar {{border-bottom: 1px solid #{border:06x};}}
+        progressbar trough {{background: #{raised:06x};}}
+        progressbar progress {{background: #{accent:06x};}}
         scrollbar slider {{background: #{scrollbar:06x};}}
         scrollbar slider:hover {{background: #{accent:06x};}}
     "));

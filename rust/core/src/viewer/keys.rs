@@ -8,7 +8,7 @@ impl Viewer {
             return true;
         }
         let action = match (key.as_str(), ctrl, shift) {
-            ("o", true, _) if alt => return false,
+            ("o", true, _) if alt || preview => return false,
             ("o", true, true) => File,
             ("o", true, false) => Folder,
             ("left" | "arrowleft" | "backspace", _, _) if preview => Previous,
@@ -17,6 +17,7 @@ impl Viewer {
             ("end", _, _) if preview => Last,
             ("escape" | "esc", _, _) if preview && self.fullscreen() => Fullscreen,
             ("escape" | "esc", _, _) if preview => Close,
+            (_, _, _) if alt && (preview || ctrl || shift) => return false,
             (k, _, _) if alt => match k.parse::<usize>() {
                 Ok(i @ 1..=9) => Recent(i - 1),
                 _ => return false,
@@ -30,6 +31,13 @@ impl Viewer {
                 }
             }
             input if preview => match input {
+                ("up" | "arrowup" | "down" | "arrowdown" | "pageup" | "pagedown", false, false) => {
+                    let Some(p) = &self.preview else {
+                        return false;
+                    };
+                    let direction = if key.ends_with("up") { 1. } else { -1. };
+                    p.scroll_key(direction, key.starts_with("page"))
+                }
                 ("h", false, false) => Previous,
                 ("l", false, false) => Next,
                 ("q", false, false) => Close,
@@ -73,6 +81,10 @@ impl Viewer {
                 return true;
             }
             _ => return false,
+        };
+        let action = match (action, self.preview.as_ref().and_then(|p| p.pointer)) {
+            (Zoom(factor), Some(point)) => ZoomAt(factor, point),
+            (action, _) => action,
         };
         self.dispatch(action);
         true

@@ -345,7 +345,7 @@ impl Preview {
         }
         let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
         let scale = self.view.scale(settings.mode, size, available);
-        let mut anchor = Vec2::ZERO;
+
         if !blocked {
             response.context_menu(|ui| {
                 controls::menu_area(ui, |ui| {
@@ -356,7 +356,6 @@ impl Preview {
         if interactive && command.is_none() {
             let overflow = self.view.size(size) * scale - available;
             command = self.pointer(&response, overflow);
-            anchor = response.hover_pos().unwrap_or(rect.center()) - rect.center();
         }
         let waiting =
             !interactive || matches!(self.content, Content::Loading(_)) || Popup::is_any_open(&ctx);
@@ -368,7 +367,21 @@ impl Preview {
         if let Some(command) = command {
             ctx.request_repaint();
             match command {
+                Command::Scroll(key) => {
+                    use egui::Key;
+                    let distance = if matches!(key, Key::PageUp | Key::PageDown) {
+                        available.y
+                    } else {
+                        imageviewer_core::layout::scroll_step(available.y)
+                    };
+                    self.view.offset.y += if matches!(key, Key::ArrowUp | Key::PageUp) {
+                        distance
+                    } else {
+                        -distance
+                    };
+                }
                 Command::View(change) => {
+                    let anchor = response.hover_pos().unwrap_or(rect.center()) - rect.center();
                     if matches!(change, Change::Mode(_))
                         || matches!(self.content, Content::Image { .. })
                     {

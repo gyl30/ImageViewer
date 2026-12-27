@@ -2,8 +2,8 @@ use crate::{Message, style};
 use iced::{
     Alignment, Element, Fill, FillPortion, Point, Size, Task,
     widget::{
-        button, column, container, image, mouse_area, opaque, pin, row, rule, scrollable, space,
-        stack, text, tooltip,
+        button, column, container, image, mouse_area, opaque, pin, progress_bar, row, rule,
+        scrollable, space, stack, text, tooltip,
     },
     window,
 };
@@ -150,12 +150,24 @@ pub fn bars(
             );
         }
     }
-    let status = row![
-        status_text(label, Fill, width),
-        status_text(viewer.status_detail(preview), iced::Shrink, width * 0.62)
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
+    let tip = if focus.is_none() && !preview {
+        viewer.status_tip(false)
+    } else {
+        label.clone()
+    };
+    let mut status = row![status_text(label, tip, Fill, width)]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    if !preview && let Some(progress) = viewer.scan_progress() {
+        status = status.push(progress_bar(0.0..=1., progress).length(130).girth(6));
+    }
+    let detail = viewer.status_detail(preview);
+    let status = status.push(status_text(
+        detail.clone(),
+        detail,
+        iced::Shrink,
+        width * 0.62,
+    ));
     let footer = column![
         rule::horizontal(1).style(|theme| rule::Style {
             color: style::color(style::palette(theme).border),
@@ -170,14 +182,19 @@ pub fn bars(
     (bar.into(), footer.into())
 }
 
-fn status_text(value: String, width: iced::Length, max: f32) -> Element<'static, Message> {
-    let label = container(text(value.clone()).size(13).wrapping(text::Wrapping::None))
+fn status_text(
+    value: String,
+    tip: String,
+    width: iced::Length,
+    max: f32,
+) -> Element<'static, Message> {
+    let label = container(text(value).size(13).wrapping(text::Wrapping::None))
         .width(width)
         .max_width(max)
         .clip(true);
     tooltip(
         label,
-        text(value).size(13).wrapping(text::Wrapping::WordOrGlyph),
+        text(tip).size(13).wrapping(text::Wrapping::WordOrGlyph),
         tooltip::Position::Top,
     )
     .style(style::panel)
@@ -210,8 +227,10 @@ pub fn welcome(
         .align_x(Alignment::Center)
         .spacing(8)
         .into()
+    } else if preview {
+        text(viewer.preview_message()).size(16).into()
     } else {
-        text(viewer.status(preview)).size(16).into()
+        text(viewer.status(false)).size(16).into()
     };
     iced::widget::center(area).into()
 }

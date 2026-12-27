@@ -1,17 +1,18 @@
 use std::{
+    cell::Cell,
     collections::HashMap,
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
 use iced::{
-    Event, Point, Rectangle, Renderer, Theme, keyboard, mouse,
-    widget::{canvas, image::Handle},
+    Element, Event, Fill, Point, Rectangle, Renderer, Size, Theme, alignment, keyboard, mouse,
+    widget::{canvas, image::Handle, pin, space, stack, text, tooltip},
     window,
 };
 use imageviewer_core::{
-    layout::CURSOR_HIDE_DELAY,
-    viewer::{Action, Card, Picture},
+    layout::{CURSOR_HIDE_DELAY, SCROLLBAR},
+    viewer::{Action, Card, GalleryDrag, GalleryScroll, Picture},
 };
 
 use crate::Message;
@@ -33,6 +34,8 @@ fn rect(card: &Card) -> Rectangle {
 pub struct Surface {
     pub auto_hide_cursor: bool,
     pub x11: bool,
+    pub scroll: Option<GalleryScroll>,
+    pub pointer: Cell<Option<[f32; 2]>>,
     preview: bool,
     cards: Vec<Card>,
     textures: HashMap<u64, Handle>,
@@ -44,6 +47,8 @@ impl Surface {
             preview,
             auto_hide_cursor: false,
             x11: false,
+            scroll: None,
+            pointer: Cell::default(),
             cards: Vec::new(),
             textures: HashMap::new(),
         }
@@ -66,8 +71,63 @@ impl Surface {
             .collect();
     }
 
-    pub fn empty(&self) -> bool {
-        self.cards.is_empty()
+    pub fn view(&self, empty: impl FnOnce() -> Element<'static, Message>) -> Element<'_, Message> {
+        let mut layers = stack![canvas(self).width(Fill).height(Fill)];
+        if self.cards.is_empty() {
+            layers = layers.push(empty());
+        } else if !self.preview {
+            for card in &self.cards {
+                let top = card.y.max(0.);
+                let height = card.y + card.h - top;
+                if height <= 0. {
+                    continue;
+                }
+                let tip = tooltip(
+                    space().width(card.w).height(height),
+                    text(card.path.as_str())
+                        .size(13)
+                        .wrapping(text::Wrapping::WordOrGlyph),
+                    tooltip::Position::FollowCursor,
+                )
+                .delay(Duration::from_millis(500))
+                .style(crate::style::panel)
+                .gap(6);
+                layers = layers.push(pin(tip).x(card.x).y(top));
+            }
+        }
+        layers.into()
+    }
+
+    fn press(&self, state: &mut Input, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Action> {
+        let point = cursor.position_in(bounds)?;
+        let hit = self.hit(point);
+        if !self.preview && hit.is_none() {
+            state.last_click = None;
+            if let Some(scroll) = self.scroll {
+                if point.x >= bounds.width - SCROLLBAR {
+                    let (drag, action) = scroll.press(point.y);
+                    state.drag = drag.map(Drag::Gallery);
+                    return action;
+                }
+                state.drag = Some(Drag::Gallery(scroll.pan(point.y)));
+            }
+            return Some(Action::Select(None));
+        }
+        let double = state.last_click.take().is_some_and(|(prev, t)| {
+            prev.distance(point) < 6. && t.elapsed() <= Duration::from_millis(350)
+        });
+        if !double {
+            state.last_click = Some((point, Instant::now()));
+        }
+        match (self.preview, double) {
+            (true, true) => Some(Action::ToggleFit([point.x, point.y])),
+            (true, false) => {
+                state.drag = cursor.position().map(Drag::Preview);
+                None
+            }
+            (false, true) => hit.map(Action::Preview),
+            (false, false) => Some(Action::Select(hit)),
+        }
     }
 
     fn hit(&self, point: Point) -> Option<usize> {
@@ -78,11 +138,16 @@ impl Surface {
     }
 }
 
+enum Drag {
+    Preview(Point),
+    Gallery(GalleryDrag),
+}
+
 #[derive(Default)]
 pub struct Input {
     hide_at: Option<Instant>,
     last_click: Option<(Point, Instant)>,
-    drag: Option<Point>,
+    drag: Option<Drag>,
     modifiers: keyboard::Modifiers,
     last_zoom_line: Option<(Point, f32, Instant)>,
 }
@@ -99,6 +164,10 @@ impl canvas::Program<Message> for Surface {
     ) -> Option<canvas::Action<Message>> {
         use mouse::{Button, Event as Mouse, ScrollDelta};
 
+        if self.preview {
+            self.pointer
+                .set(cursor.position_in(bounds).map(|p| [p.x, p.y]));
+        }
         if !self.auto_hide_cursor {
             state.hide_at = None;
         } else if state.drag.is_none() {
@@ -130,8 +199,14 @@ impl canvas::Program<Message> for Surface {
                 return None;
             }
             Event::Mouse(Mouse::CursorMoved { position }) if state.drag.is_some() => {
-                let delta = *position - state.drag.replace(*position)?;
-                Action::Pan(delta.x, delta.y)
+                match state.drag.as_mut()? {
+                    Drag::Preview(last) => {
+                        let delta = *position - *last;
+                        *last = *position;
+                        Action::Pan(delta.x, delta.y)
+                    }
+                    Drag::Gallery(drag) => drag.action(position.y - bounds.y),
+                }
             }
             Event::Mouse(event) if cursor.is_over(bounds) => match event {
                 Mouse::ButtonPressed(Button::Right) => {
@@ -147,22 +222,10 @@ impl canvas::Program<Message> for Surface {
                 Mouse::ButtonPressed(Button::Back) if self.preview => Action::Previous,
                 Mouse::ButtonPressed(Button::Forward) if self.preview => Action::Next,
                 Mouse::ButtonPressed(Button::Left) => {
-                    let point = cursor.position_in(bounds)?;
-                    let double = state.last_click.take().is_some_and(|(prev, t)| {
-                        prev.distance(point) < 6. && t.elapsed() <= Duration::from_millis(350)
-                    });
-                    if !double {
-                        state.last_click = Some((point, Instant::now()));
-                    }
-                    match (self.preview, double) {
-                        (true, true) => Action::ToggleFit([point.x, point.y]),
-                        (true, false) => {
-                            state.drag = cursor.position();
-                            return Some(canvas::Action::capture());
-                        }
-                        (false, true) => Action::Preview(self.hit(point)?),
-                        (false, false) => Action::Select(self.hit(point)),
-                    }
+                    let Some(action) = self.press(state, bounds, cursor) else {
+                        return Some(canvas::Action::capture());
+                    };
+                    action
                 }
                 Mouse::WheelScrolled { delta } => {
                     let down = match delta {
@@ -236,7 +299,25 @@ impl canvas::Program<Message> for Surface {
                     area.size(),
                     crate::style::color(palette.raised),
                 );
+                if card.w >= 80. && card.h >= 32. {
+                    frame.fill_text(canvas::Text {
+                        content: card.placeholder.into(),
+                        position: area.center(),
+                        size: 12.into(),
+                        align_x: text::Alignment::Center,
+                        align_y: alignment::Vertical::Center,
+                        color: crate::style::color(palette.text),
+                        ..Default::default()
+                    });
+                }
             }
+        }
+        if let Some(scroll) = self.scroll {
+            frame.fill_rectangle(
+                Point::new(bounds.width - SCROLLBAR, scroll.top),
+                Size::new(SCROLLBAR, scroll.length),
+                crate::style::color(palette.scrollbar),
+            );
         }
         vec![frame.into_geometry()]
     }

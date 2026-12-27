@@ -6,6 +6,8 @@ mod dialog;
 pub use dialog::Dialog;
 mod keys;
 mod preview;
+mod scroll;
+pub use scroll::{GalleryDrag, GalleryScroll};
 pub mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -44,6 +46,17 @@ impl AsRef<[u8]> for Picture {
 }
 
 impl Picture {
+    fn thumbnail(pixels: RgbaImage) -> Self {
+        let height = pixels
+            .width()
+            .saturating_mul(crate::layout::MAX_ASPECT as u32);
+        if pixels.height() > height {
+            Self::new(image::imageops::crop_imm(&pixels, 0, 0, pixels.width(), height).to_image())
+        } else {
+            Self::new(pixels)
+        }
+    }
+
     fn new(pixels: RgbaImage) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
@@ -62,6 +75,8 @@ pub struct Card {
     pub h: f32,
     pub selected: bool,
     pub name: String,
+    pub path: String,
+    pub placeholder: &'static str,
     pub image: Option<Picture>,
 }
 
@@ -75,6 +90,8 @@ impl Card {
             h: rect.height(),
             selected,
             name,
+            path: String::new(),
+            placeholder: "",
             image,
         }
     }
@@ -95,6 +112,7 @@ pub enum Action {
     Select(Option<usize>),
     Preview(usize),
     Scroll(f32),
+    ScrollTo(f32),
     Close,
     Next,
     Previous,
@@ -232,23 +250,56 @@ impl Viewer {
             return message.clone();
         }
         if preview && let Some(p) = &self.preview {
+            let status = p.status(&self.catalog);
             let s = &self.settings.preview;
             return if p.playing {
-                format!("播放中 · {} 秒   {}", s.seconds, p.status)
+                format!("播放中 · {} 秒   {status}", s.seconds)
             } else {
-                p.status.clone()
+                status
             };
         }
         let count = self.catalog.photos().len();
         let folder = name(&self.catalog.root);
         match &self.catalog.state {
             State::Welcome => "打开文件夹，或按 Ctrl+O 开始浏览".into(),
-            State::Scanning { expected, .. } => {
-                format!("{folder} · 正在扫描 · 已加载 {count} / {expected}")
-            }
+            State::Scanning { .. } => format!("{folder} · 正在读取图片信息… {count} 张"),
             State::Failed => "无法读取文件夹".into(),
             State::Ready(_) if count == 0 => format!("{folder} · 此文件夹没有可读取的图片"),
             State::Ready(_) => format!("{folder} · {count} 张图片"),
+        }
+    }
+
+    pub fn scan_progress(&self) -> Option<f32> {
+        match self.catalog.state {
+            State::Scanning { expected: 0, .. } => Some(0.),
+            State::Scanning { expected, .. } => {
+                Some((self.catalog.photos().len() as f32 / expected as f32).min(1.))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn status_tip(&self, preview: bool) -> String {
+        if !preview && let State::Ready(elapsed) = self.catalog.state {
+            let folder = name(&self.catalog.root);
+            return format!("{folder}\n扫描耗时 {:.2} 秒", elapsed.as_secs_f32());
+        }
+        self.status(preview)
+    }
+
+    pub fn copied_path(&mut self) {
+        self.notify("已复制图片路径");
+    }
+
+    pub fn preview_message(&self) -> String {
+        self.preview
+            .as_ref()
+            .map_or_else(String::new, Preview::message)
+    }
+
+    pub fn set_preview_pointer(&mut self, point: Option<[f32; 2]>) {
+        if let Some(p) = &mut self.preview {
+            p.pointer = point;
         }
     }
 
@@ -284,7 +335,7 @@ impl Viewer {
     fn tick_at(&mut self, now: Instant) -> Updates {
         let catalog = self.catalog.update();
         let mut changed = Updates {
-            gallery: catalog | self.thumbs.receive(Picture::new),
+            gallery: catalog | self.thumbs.receive(Picture::thumbnail),
             preview: catalog && self.has_preview(),
         };
         if self
@@ -357,15 +408,25 @@ impl Viewer {
             .into_iter()
             .map(|i| {
                 let photo = &photos[i];
-                let image = self.thumbs.tile(photo).and_then(|t| t.texture.clone());
+                let tile = self.thumbs.tile(photo);
+                let image = tile.and_then(|t| t.texture.clone());
                 let bounds = self.layout.cards[i].translate(vec2(crate::layout::FRAME, -scroll));
-                Card::new(
+                let mut card = Card::new(
                     i,
                     bounds,
                     self.selection == Some(i),
                     name(&photo.path).into_owned(),
                     image,
-                )
+                );
+                card.path = photo.path.to_string_lossy().into_owned();
+                if card.image.is_none() {
+                    card.placeholder = if tile.is_some() {
+                        "无法读取"
+                    } else {
+                        "正在加载…"
+                    };
+                }
+                card
             })
             .collect()
     }
@@ -506,6 +567,7 @@ impl Viewer {
                 }
             }
             Recent(i) => {
+                self.settings.prune();
                 let path = self.settings.recent().nth(i).cloned();
                 if let Some(p) = path {
                     self.open(p);
@@ -542,6 +604,10 @@ impl Viewer {
             }
             Preview(i) => self.show(Source::Gallery, i),
             Scroll(dy) => self.scroll_delta += dy,
+            ScrollTo(y) if y.is_finite() => {
+                self.selection_scroll = None;
+                self.scroll_delta = y - self.viewport.top();
+            }
             Fullscreen if self.has_preview() => {
                 let window = &mut self.settings.preview_window;
                 window.fullscreen = !window.fullscreen;

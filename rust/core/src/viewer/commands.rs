@@ -125,7 +125,7 @@ impl Viewer {
             Menu::Recent => {
                 let mut items: Vec<_> = self
                     .settings
-                    .recent()
+                    .available_recent()
                     .enumerate()
                     .map(|(i, path)| {
                         run(
@@ -173,7 +173,7 @@ impl Viewer {
                     ]);
                 }
                 items.push(show("排序", Menu::Sort));
-                if self.settings.recent().next().is_some() {
+                if self.settings.available_recent().next().is_some() {
                     items.push(show("最近打开", Menu::Recent));
                 }
                 items.push(run("清理缩略图缓存", ClearCache));

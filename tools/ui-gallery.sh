@@ -32,22 +32,57 @@ wait_for initial_size
 sleep 0.5
 xdotool windowsize "$gallery" 440 395 windowmove "$gallery" 40 60
 sleep 0.6
+xdotool key Home
+sleep 0.3
 drag() {
     xdotool mousemove --window "$gallery" "$1" "$2" sleep 0.3 mousedown 1 sleep 0.2 \
         mousemove --window "$gallery" "$1" "$3" sleep 0.25 mouseup 1
     sleep 0.5
 }
 open_tile() {
-    xdotool mousemove --window "$gallery" 145 188 click --repeat 2 --delay 120 1
+    xdotool mousemove --window "$gallery" 145 230 click --repeat 2 --delay 120 1
     wait_for focused "Viewer - $1.bmp (128x96) [$2/30]"
     xdotool key Escape
     wait_for focused ImageViewer
     sleep 0.3
 }
-drag 434 54 350
+drag 434 54 360
 open_tile 30 30
 xdotool key Home
 sleep 0.4
 drag 9 320 60
 open_tile 02 2
 echo "图库滚动通过 $binary"
+xdotool key alt+F4
+wait "$app"
+app=
+
+convert -size 1600x1800 gradient:red-blue "$work/grad.bmp"
+"$binary" "$work/grad.bmp" &
+app=$!
+wait_for focused 'Viewer - grad.bmp (1600x1800) [1/1]'
+preview=$(xdotool getwindowfocus)
+xdotool windowsize "$preview" 1200 800 windowmove "$preview" 30 40
+xdotool mousemove --window "$preview" 350 233
+center_color() {
+    import -window "$preview" -crop 1x1+600+408 -depth 8 rgb:- | python3 -c '
+import sys
+r, g, b = sys.stdin.buffer.read()
+if g != 0 or abs(r + b - 255) > 2 or abs(r - int(sys.argv[1])) > int(sys.argv[2]):
+    sys.exit(1)
+print(r, g, b)
+' "$1" "$2"
+}
+wait_for center_color 127 2
+check_key() {
+    xdotool key "$1"
+    wait_for center_color "$2" "$3"
+}
+check_key ctrl+1 127 2
+check_key Down 122 2
+check_key Up 127 2
+check_key Next 50 3
+check_key Prior 150 4
+check_key ctrl+0 127 2
+check_key equal 138 2
+echo "预览键盘滚动和缩放通过 $binary"

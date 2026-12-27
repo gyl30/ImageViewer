@@ -1,6 +1,6 @@
 use gpui::{
-    Context, Decorations, Div, MouseButton, Pixels, Point, Role, ScrollHandle, Size, Window,
-    anchored, div, img, point, prelude::*, px, relative, rgb,
+    Animation, AnimationExt, Context, Decorations, Div, MouseButton, Pixels, Point, Role,
+    ScrollHandle, Size, Window, anchored, div, img, point, prelude::*, px, relative, rgb,
 };
 use imageviewer_core::{
     icons,
@@ -16,7 +16,7 @@ pub(super) struct Popup {
     pub position: Point<Pixels>,
 }
 
-struct Tip(String, Palette);
+pub(super) struct Tip(pub String, pub Palette);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -207,10 +207,13 @@ impl PhotoWindow {
         let viewer = &self.session.read(cx).viewer;
         let status = viewer.status(self.preview);
         let detail = viewer.status_detail(self.preview);
+        let tip = viewer.status_tip(self.preview);
+        let progress = viewer.scan_progress().filter(|_| !self.preview);
         div()
             .id("status")
             .role(Role::Status)
             .aria_label(format!("{status} {detail}"))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), p)).into())
             .flex()
             .items_center()
             .h(px(BarHeights::for_window(self.preview).status))
@@ -226,6 +229,27 @@ impl PhotoWindow {
                     .text_ellipsis_middle()
                     .child(status),
             )
+            .when_some(progress, |bar, fraction| {
+                let track = div()
+                    .w(px(130.))
+                    .h(px(6.))
+                    .bg(rgb(p.raised))
+                    .rounded_full()
+                    .overflow_hidden();
+                let fill = div().h_full().bg(rgb(p.accent));
+                if fraction > 0. {
+                    bar.child(track.child(fill.w(relative(fraction))))
+                } else {
+                    let sweep = Animation::new(std::time::Duration::from_secs(1))
+                        .repeat()
+                        .with_max_fps(24.);
+                    bar.child(track.child(fill.w(relative(0.2)).with_animation(
+                        "scan",
+                        sweep,
+                        |fill, t| fill.left(relative(1.2 * t - 0.2)),
+                    )))
+                }
+            })
             .when(!detail.is_empty(), |bar| {
                 bar.child(
                     div()

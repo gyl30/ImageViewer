@@ -5,11 +5,11 @@ mod style;
 mod surface;
 mod toolbar;
 
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, path::PathBuf, time::Duration};
 
 use iced::{
-    Alignment, Element, Fill, Point, Size, Subscription, Task, event, keyboard, time,
-    widget::{canvas, column, container},
+    Alignment, Element, Point, Size, Subscription, Task, event, keyboard, time,
+    widget::{column, container},
     window,
 };
 use imageviewer_core::{
@@ -48,6 +48,8 @@ enum Message {
     Bounds(window::Id, Size, Option<Point>, bool),
     Close(window::Id),
     Drag(window::Id),
+    DragEntered(window::Id),
+    Dropped(window::Id, PathBuf),
     ToggleMaximize(window::Id),
     ShowControls(bool),
     Context {
@@ -74,7 +76,11 @@ struct Window {
 impl Window {
     fn open(viewer: &mut Viewer, preview: bool) -> (Self, Task<Message>) {
         let saved = viewer.geometry(preview);
-        let [w, h] = saved.size.unwrap_or([1200., 800.]);
+        let [w, h] = saved.size.unwrap_or(if preview {
+            [1200., 800.]
+        } else {
+            [1024., 768.]
+        });
         let size = Size::new(w, h);
         let (id, task) = window::open(window::Settings {
             size,
@@ -132,6 +138,7 @@ impl Window {
 struct App {
     viewer: Viewer,
     gallery: Window,
+    drop_handled: bool,
     preview: Option<Window>,
     reveal: bool,
     context: Option<Popup>,
@@ -146,6 +153,7 @@ impl App {
             Self {
                 viewer,
                 gallery,
+                drop_handled: false,
                 preview: None,
                 reveal: false,
                 context: None,
@@ -323,6 +331,19 @@ impl App {
                 return Task::none();
             }
             Message::Drag(id) => return window::drag(id),
+            Message::DragEntered(id) => {
+                if id == self.gallery.id {
+                    self.drop_handled = false;
+                }
+                return Task::none();
+            }
+            Message::Dropped(id, path) => {
+                if id != self.gallery.id || self.drop_handled || !path.exists() {
+                    return Task::none();
+                }
+                self.drop_handled = true;
+                return self.handle(Message::Action(Action::Open(path)));
+            }
             Message::ToggleMaximize(id) => return window::toggle_maximize(id),
             Message::Bounds(id, size, pos, maximized) => {
                 let preview = id != self.gallery.id;
@@ -351,12 +372,12 @@ impl App {
             Message::ShowMenu(popup) => self.context = Some(popup),
             Message::Dismiss => {}
             Message::CopyPath(preview) => {
-                effect = self
-                    .viewer
-                    .current(preview)
-                    .map_or_else(Task::none, |path| {
-                        iced::clipboard::write(path.to_string_lossy().into_owned())
-                    });
+                if let Some(path) = self.viewer.current(preview) {
+                    effect = iced::clipboard::write(path.to_string_lossy().into_owned());
+                    if !preview {
+                        self.viewer.copied_path();
+                    }
+                }
             }
             Message::Context {
                 preview,
@@ -395,6 +416,10 @@ impl App {
             }
             Message::Key(id, key, modifiers) => {
                 let preview = id != self.gallery.id;
+                if preview && let Some(window) = &self.preview {
+                    self.viewer
+                        .set_preview_pointer(window.surface.pointer.get());
+                }
                 let modal = self.viewer.dialog().is_some();
                 if !self.viewer.key(
                     &key,
@@ -478,6 +503,7 @@ impl App {
             self.gallery
                 .surface
                 .replace(self.viewer.gallery(size.width, size.height));
+            self.gallery.surface.scroll = self.viewer.gallery_scroll();
         }
         if refresh_preview {
             self.refresh_preview();
@@ -507,11 +533,9 @@ impl App {
             .as_ref()
             .filter(|(owner, _)| *owner == preview)
             .map(|(_, command)| command);
-        let picture: Element<'_, Message> = if window.surface.empty() {
-            toolbar::welcome(&self.viewer, &self.icons, preview)
-        } else {
-            canvas(&window.surface).width(Fill).height(Fill).into()
-        };
+        let picture = window
+            .surface
+            .view(|| toolbar::welcome(&self.viewer, &self.icons, preview));
         let fullscreen = preview && self.viewer.fullscreen();
         let mut content = column![];
         if !preview || self.preview_controls() {

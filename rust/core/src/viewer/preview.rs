@@ -18,12 +18,14 @@ pub(super) struct Preview {
     pub index: usize,
     pub playing: bool,
     pub last_page: Option<Instant>,
-    pub status: String,
+    status: String,
     pub notice: Option<(Instant, &'static str)>,
     frames: Option<Results<Result<Frame, String>>>,
     next_frame: Instant,
     slide_start: Option<Instant>,
     wheel_remainder: f32,
+    pub pointer: Option<[f32; 2]>,
+    hint_at: Option<Instant>,
     view: View,
     image: Option<Picture>,
     original: Vec2,
@@ -47,17 +49,37 @@ impl Preview {
             index,
             playing: false,
             last_page: None,
-            status: "正在加载…".into(),
+            status: String::new(),
             notice: None,
             frames: Some(frames),
             next_frame: Instant::now(),
             slide_start: None,
             wheel_remainder: 0.,
+            pointer: None,
+            hint_at: Some(Instant::now() + Duration::from_millis(200)),
             view: View::default(),
             image: None,
             original: Vec2::ZERO,
             area: Vec2::ZERO,
             scale: 1.,
+        }
+    }
+
+    pub fn status(&self, catalog: &Catalog) -> String {
+        if self.image.is_some() {
+            self.status.clone()
+        } else if self.frames.is_some() && self.hint_at.is_none() {
+            self.title(catalog)
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn message(&self) -> String {
+        if self.image.is_none() && self.frames.is_none() {
+            self.status.clone()
+        } else {
+            String::new()
         }
     }
 
@@ -94,7 +116,8 @@ impl Preview {
             .notice
             .take_if(|(start, _)| now.duration_since(*start) >= Duration::from_secs(2))
             .is_some();
-        self.receive_frame(now) || expired
+        let hint = self.image.is_none() && self.hint_at.take_if(|t| now >= *t).is_some();
+        self.receive_frame(now) || expired || hint
     }
 
     fn receive_frame(&mut self, now: Instant) -> bool {
@@ -190,6 +213,15 @@ impl Preview {
         } else {
             Action::Previous
         })
+    }
+
+    pub fn scroll_key(&self, direction: f32, page: bool) -> Action {
+        let distance = if page {
+            self.area.y
+        } else {
+            crate::layout::scroll_step(self.area.y)
+        };
+        Action::Pan(0., direction * distance)
     }
 
     pub fn input(&mut self, action: Action, settings: &mut PreviewSettings) -> Option<Action> {

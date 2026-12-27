@@ -3,9 +3,10 @@
 use crate::{Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
 use imageviewer_core::{
     icons,
-    layout::BarHeights,
+    layout::{BarHeights, SCROLLBAR},
     viewer::{
-        Action, Card, Command, Menu, Navigation, Tool, Viewer, focus_index, navigate_controls,
+        Action, Card, Command, GalleryDrag, Menu, Navigation, Tool, Viewer, focus_index,
+        navigate_controls,
     },
 };
 use slint::{
@@ -76,6 +77,7 @@ fn entries(items: &[Tool], icons: &icons::Cache<Image>, dark: bool) -> ModelRc<E
 #[derive(Default)]
 struct Controls {
     modifiers: Cell<ModifiersState>,
+    pointer: Cell<Option<[f32; 2]>>,
     tools: RefCell<Vec<Tool>>,
     options: RefCell<Vec<Tool>>,
     menu: Cell<Option<Menu>>,
@@ -83,6 +85,13 @@ struct Controls {
 }
 
 impl Controls {
+    fn preview_pointer(&self, ui: &Screen) -> Option<[f32; 2]> {
+        let [x, y] = self.pointer.get()?;
+        let y = y - ui.get_canvas_top();
+        ((0.0..ui.get_view_width()).contains(&x) && (0.0..ui.get_view_height()).contains(&y))
+            .then_some([x, y])
+    }
+
     fn command(&self) -> bool {
         let mods = self.modifiers.get();
         if cfg!(target_os = "macos") {
@@ -161,7 +170,7 @@ impl Controller {
     }
 
     fn copy_path(&self, preview: bool) -> Result<(), arboard::Error> {
-        let viewer = self.viewer.borrow();
+        let mut viewer = self.viewer.borrow_mut();
         let Some(path) = viewer.current(preview) else {
             return Ok(());
         };
@@ -170,7 +179,13 @@ impl Controller {
             Some(target) => target,
             None => clipboard.insert(arboard::Clipboard::new()?),
         };
-        target.set_text(path.to_string_lossy().into_owned())
+        target.set_text(path.to_string_lossy().into_owned())?;
+        if !preview {
+            viewer.copied_path();
+            self.dirty.set(true);
+            self.wake();
+        }
+        Ok(())
     }
 
     fn activate(&self, ui: &Screen, controls: &Controls, cmd: Command) {
@@ -188,6 +203,32 @@ impl Controller {
         }
     }
 
+    fn connect_gallery(self: &Rc<Self>, screen: &Screen) {
+        screen.set_track_width(SCROLLBAR);
+        let drag = Rc::new(Cell::new(None::<GalleryDrag>));
+        let start = drag.clone();
+        let app = self.clone();
+        screen.on_gallery_press(move |track, y| {
+            let scroll = app.viewer.borrow().gallery_scroll();
+            if track {
+                let (gesture, page) = scroll.map(|bar| bar.press(y)).unwrap_or_default();
+                start.set(gesture);
+                if let Some(action) = page {
+                    app.act(action);
+                }
+            } else {
+                start.set(scroll.map(|bar| bar.pan(y)));
+                app.act(Action::Select(None));
+            }
+        });
+        let app = self.clone();
+        screen.on_gallery_move(move |y| {
+            if let Some(gesture) = drag.get() {
+                app.act(gesture.action(y));
+            }
+        });
+    }
+
     fn connect(self: &Rc<Self>, screen: &Screen, preview: bool, controls: Rc<Controls>) {
         if preview {
             screen.set_cursor_hide_delay(
@@ -200,6 +241,8 @@ impl Controller {
                         .with_winit_window(|native| native.set_cursor_visible(visible));
                 }
             });
+        } else {
+            self.connect_gallery(screen);
         }
         let app = self.clone();
         screen.on_resize(move || app.wake());
@@ -253,8 +296,6 @@ impl Controller {
                 buttons.show(&ui, &app.viewer.borrow(), menu);
             }
         });
-        let app = self.clone();
-        screen.on_clear_selection(move || app.act(Action::Select(None)));
         let app = self.clone();
         screen.on_select(move |i, open| {
             app.act(if open {
@@ -332,11 +373,15 @@ impl Controller {
                     Navigation::Pass => ui.set_cursor_index(-1),
                 }
             }
-            if ctrl && key == "c" {
+            if ctrl && !shift && !alt && key == "c" {
                 app.activate(&ui, &controls, Command::Copy);
                 return true;
             }
-            let handled = app.viewer.borrow_mut().key(&key, ctrl, shift, alt, preview);
+            let mut viewer = app.viewer.borrow_mut();
+            if preview {
+                viewer.set_preview_pointer(controls.preview_pointer(&ui));
+            }
+            let handled = viewer.key(&key, ctrl, shift, alt, preview);
             if handled {
                 app.dirty.set(true);
                 app.wake();
@@ -347,16 +392,22 @@ impl Controller {
         let weak = screen.as_weak();
         #[cfg(target_os = "linux")]
         let restore_position = Cell::new(None);
+        let drop_handled = Cell::new(false);
         screen.window().on_winit_window_event(move |window, event| {
+            if !matches!(event, WindowEvent::DroppedFile(_)) {
+                drop_handled.set(false);
+            }
             if preview
                 && let WindowEvent::CursorMoved { position, .. } = event
                 && let Some(ui) = weak.upgrade()
-                && ui.get_immersive()
             {
-                ui.invoke_pointer_moved();
-                let y = position.y / f64::from(window.scale_factor());
-                if let Some(show) = imageviewer_core::layout::reveal_bars(y as f32) {
-                    ui.set_reveal(show);
+                let pos = position.to_logical::<f32>(window.scale_factor().into());
+                native.pointer.set(Some([pos.x, pos.y]));
+                if ui.get_immersive() {
+                    ui.invoke_pointer_moved();
+                    if let Some(show) = imageviewer_core::layout::reveal_bars(pos.y) {
+                        ui.set_reveal(show);
+                    }
                 }
             }
             if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_))
@@ -404,7 +455,25 @@ impl Controller {
                     app.wake();
                     return EventResult::Propagate;
                 }
-                WindowEvent::DroppedFile(path) => Action::Open(path.clone()),
+                WindowEvent::DroppedFile(path)
+                    if !preview && !drop_handled.get() && (path.is_file() || path.is_dir()) =>
+                {
+                    drop_handled.set(true);
+                    Action::Open(path.clone())
+                }
+                WindowEvent::CursorLeft { .. } if preview => {
+                    native.pointer.set(None);
+                    return EventResult::Propagate;
+                }
+                WindowEvent::PinchGesture { delta, .. }
+                    if preview && delta.is_finite() && *delta != 0. =>
+                {
+                    let factor = 1. + (*delta as f32).max(-0.5);
+                    match weak.upgrade().and_then(|ui| native.preview_pointer(&ui)) {
+                        Some(point) => Action::ZoomAt(factor, point),
+                        None => Action::Zoom(factor),
+                    }
+                }
                 WindowEvent::MouseInput {
                     state: ElementState::Pressed,
                     button: MouseButton::Back,
@@ -475,6 +544,8 @@ impl Window {
                     h: c.h,
                     selected: c.selected && !self.preview,
                     label: c.name.into(),
+                    path: c.path.into(),
+                    placeholder: c.placeholder.into(),
                     pixels: Image::default(),
                 };
                 if let Some(picture) = c.image {
@@ -596,13 +667,26 @@ impl Window {
             let cards = if self.preview {
                 viewer.preview(w, h).into_iter().collect()
             } else {
-                viewer.gallery(w, h)
+                let cards = viewer.gallery(w, h);
+                let scroll = viewer.gallery_scroll();
+                self.screen.set_thumb_top(scroll.map_or(0., |bar| bar.top));
+                self.screen
+                    .set_thumb_length(scroll.map_or(0., |bar| bar.length));
+                self.screen
+                    .set_scan_progress(viewer.scan_progress().unwrap_or(-1.));
+                cards
             };
             self.set_tiles(cards);
         }
         self.screen
             .set_detail(viewer.status_detail(self.preview).into());
         self.screen.set_status(viewer.status(self.preview).into());
+        self.screen
+            .set_status_tip(viewer.status_tip(self.preview).into());
+        if self.preview {
+            self.screen
+                .set_preview_message(viewer.preview_message().into());
+        }
         Ok(())
     }
 }

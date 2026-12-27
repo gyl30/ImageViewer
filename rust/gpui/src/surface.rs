@@ -4,10 +4,27 @@ use gpui::{
     Context, MouseButton, MouseDownEvent, NavigationDirection, ObjectFit, Pixels, Point,
     RenderImage, ScrollEvent, Size, Window, div, img, prelude::*, px, rgb,
 };
-use imageviewer_core::layout::BarHeights;
-use imageviewer_core::viewer::{Action, Card, Menu, Picture};
+use imageviewer_core::layout::{BarHeights, SCROLLBAR};
+use imageviewer_core::viewer::{Action, Card, GalleryDrag, Menu, Picture};
 
-use super::{Palette, PhotoWindow};
+use super::{Palette, PhotoWindow, controls::Tip};
+
+pub(super) enum Drag {
+    Preview(Point<Pixels>),
+    Gallery(GalleryDrag),
+}
+
+impl Drag {
+    pub fn action(&mut self, position: Point<Pixels>) -> Action {
+        match self {
+            Self::Preview(previous) => {
+                let delta = position - std::mem::replace(previous, position);
+                Action::Pan(delta.x.into(), delta.y.into())
+            }
+            Self::Gallery(drag) => drag.action(f32::from(position.y) - BarHeights::GALLERY.toolbar),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Textures(HashMap<u64, Arc<RenderImage>>);
@@ -54,6 +71,7 @@ impl PhotoWindow {
             .overflow_hidden()
             .when(!self.preview, |tile| {
                 tile.cursor_pointer()
+                    .tooltip(move |_, cx| cx.new(|_| Tip(card.path.clone(), palette)).into())
                     .bg(rgb(palette.raised))
                     .rounded_md()
                     .on_mouse_down(
@@ -79,6 +97,16 @@ impl PhotoWindow {
                         }),
                     )
             })
+            .when(
+                card.image.is_none() && card.h >= 24. && !card.placeholder.is_empty(),
+                |tile| {
+                    tile.flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(palette.muted))
+                        .child(card.placeholder)
+                },
+            )
             .when_some(card.image, |tile, picture| {
                 let texture = self.textures.0[&picture.id].clone();
                 tile.child(img(texture).size_full().object_fit(ObjectFit::Fill))
@@ -118,6 +146,11 @@ impl PhotoWindow {
                 cards
             }
         });
+        let scroll = if self.preview {
+            None
+        } else {
+            self.session.read(cx).viewer.gallery_scroll()
+        };
         self.textures.visible(&cards, window);
         let empty = cards.is_empty() || self.preview && cards[0].image.is_none();
         div()
@@ -151,7 +184,19 @@ impl PhotoWindow {
             .when(!self.preview, |canvas| {
                 canvas.on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let [x, y] = local(event.position);
+                        if let Some(scroll) = scroll {
+                            if x >= width - SCROLLBAR {
+                                let (drag, action) = scroll.press(y);
+                                this.drag = drag.map(Drag::Gallery);
+                                if let Some(action) = action {
+                                    this.dispatch(action, cx);
+                                }
+                                return;
+                            }
+                            this.drag = Some(Drag::Gallery(scroll.pan(y)));
+                        }
                         this.dispatch(Action::Select(None), cx);
                     }),
                 )
@@ -161,20 +206,12 @@ impl PhotoWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.drag = Some(event.position);
+                            this.drag = Some(Drag::Preview(event.position));
                             if event.click_count == 2 {
                                 this.dispatch(Action::ToggleFit(local(event.position)), cx);
                             }
                         }),
                     )
-                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if !event.dragging() {
-                            this.drag = None;
-                        } else if let Some(last) = this.drag.replace(event.position) {
-                            let delta = event.position - last;
-                            this.dispatch(Action::Pan(delta.x.into(), delta.y.into()), cx);
-                        }
-                    }))
                     .on_pinch(cx.listener(move |this, event: &gpui::PinchEvent, _, cx| {
                         let factor = (1.0_f32 + event.delta).clamp(0.5, 2.);
                         this.dispatch(Action::ZoomAt(factor, local(event.position)), cx);
@@ -193,6 +230,19 @@ impl PhotoWindow {
                     )
             })
             .children(cards.into_iter().map(|card| self.tile(card, palette, cx)))
+            .when_some(scroll, |canvas, scroll| {
+                canvas.child(
+                    div()
+                        .absolute()
+                        .right(px(2.))
+                        .top(px(scroll.top))
+                        .w(px(SCROLLBAR - 4.))
+                        .h(px(scroll.length))
+                        .rounded_full()
+                        .bg(rgb(palette.scrollbar))
+                        .hover(move |style| style.bg(rgb(palette.accent))),
+                )
+            })
             .when(empty, |canvas| {
                 let v = &self.session.read(cx).viewer;
                 let area = div()
@@ -240,7 +290,11 @@ impl PhotoWindow {
                                 .child(button),
                         )
                     } else {
-                        area.child(v.status(self.preview))
+                        area.child(if self.preview {
+                            v.preview_message()
+                        } else {
+                            v.status(false)
+                        })
                     },
                 )
             })

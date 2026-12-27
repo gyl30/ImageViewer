@@ -115,6 +115,13 @@ impl Settings {
         list.truncate(10);
     }
 
+    pub fn available_recent(&self) -> impl Iterator<Item = &PathBuf> {
+        self.folders
+            .iter()
+            .filter(|path| path.is_dir())
+            .chain(self.images.iter().filter(|path| path.is_file()))
+    }
+
     pub fn recent(&self) -> impl Iterator<Item = &PathBuf> {
         self.folders.iter().chain(&self.images)
     }

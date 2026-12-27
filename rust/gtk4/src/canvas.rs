@@ -1,6 +1,12 @@
 use gtk4::{gdk, glib, graphene::Rect, prelude::*, subclass::prelude::*};
-use imageviewer_core::viewer::Card;
-use std::{cell::RefCell, collections::HashMap};
+use imageviewer_core::{
+    layout::SCROLLBAR,
+    viewer::{Card, GalleryScroll},
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 mod imp {
     use super::*;
@@ -9,7 +15,8 @@ mod imp {
     pub struct Canvas {
         pub(super) queue: std::cell::OnceCell<super::super::Queue>,
         pub cards: RefCell<Vec<Card>>,
-        pub dark: std::cell::Cell<bool>,
+        pub dark: Cell<bool>,
+        pub scroll: Cell<Option<GalleryScroll>>,
         pub textures: RefCell<HashMap<u64, gdk::MemoryTexture>>,
     }
 
@@ -27,6 +34,27 @@ mod imp {
             if let Some(queue) = self.queue.get() {
                 queue.send(super::super::Event::Resize);
             }
+        }
+
+        fn query_tooltip(&self, x: i32, y: i32, keyboard: bool, tip: &gtk4::Tooltip) -> bool {
+            if keyboard {
+                return false;
+            }
+            let canvas = self.obj();
+            let Some(card) = canvas
+                .card_at(x as f64, y as f64)
+                .filter(|c| !c.path.is_empty())
+            else {
+                return false;
+            };
+            tip.set_text(Some(&card.path));
+            tip.set_tip_area(&gdk::Rectangle::new(
+                card.x as i32,
+                card.y as i32,
+                card.w as i32,
+                card.h as i32,
+            ));
+            true
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
@@ -47,7 +75,31 @@ mod imp {
                     snapshot.append_texture(&textures[&pic.id], &bounds);
                 } else {
                     snapshot.append_color(&color(p.raised), &bounds);
+                    if !card.placeholder.is_empty() {
+                        let layout = self.obj().create_pango_layout(Some(card.placeholder));
+                        let (tw, th) = layout.pixel_size();
+                        if tw as f32 <= w && th as f32 <= h {
+                            snapshot.save();
+                            snapshot.translate(&gtk4::graphene::Point::new(
+                                x + (w - tw as f32) * 0.5,
+                                y + (h - th as f32) * 0.5,
+                            ));
+                            snapshot.append_layout(&layout, &color(p.muted));
+                            snapshot.restore();
+                        }
+                    }
                 }
+            }
+            if let Some(scroll) = self.scroll.get() {
+                let bounds = Rect::new(
+                    self.obj().width() as f32 - SCROLLBAR + 2.,
+                    scroll.top,
+                    SCROLLBAR - 4.,
+                    scroll.length,
+                );
+                snapshot.push_rounded_clip(&gtk4::gsk::RoundedRect::from_rect(bounds, 3.));
+                snapshot.append_color(&color(p.scrollbar), &bounds);
+                snapshot.pop();
             }
         }
     }
@@ -69,18 +121,31 @@ impl Canvas {
         canvas
     }
 
-    pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
+    fn card_at(&self, x: f64, y: f64) -> Option<std::cell::Ref<'_, Card>> {
         let (x, y) = (x as f32, y as f32);
-        self.imp()
-            .cards
-            .borrow()
-            .iter()
-            .find(|c| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h)
-            .map(|c| c.index)
+        std::cell::Ref::filter_map(self.imp().cards.borrow(), |cards| {
+            cards
+                .iter()
+                .find(|c| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h)
+        })
+        .ok()
     }
 
-    pub fn update(&self, cards: Vec<Card>, dark: bool) {
+    pub fn hit(&self, x: f64, y: f64) -> Option<usize> {
+        self.card_at(x, y).map(|c| c.index)
+    }
+
+    pub fn scroll(&self) -> Option<GalleryScroll> {
+        self.imp().scroll.get()
+    }
+
+    pub fn in_scrollbar(&self, x: f64) -> bool {
+        self.scroll().is_some() && x as f32 >= self.width() as f32 - SCROLLBAR
+    }
+
+    pub fn update(&self, cards: Vec<Card>, dark: bool, scroll: Option<GalleryScroll>) {
         self.imp().dark.set(dark);
+        self.imp().scroll.set(scroll);
         let mut textures = self.imp().textures.borrow_mut();
         *textures = cards
             .iter()
