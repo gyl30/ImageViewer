@@ -64,6 +64,12 @@ pub struct Settings {
     pub preview_window: Geometry,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecentGroup {
+    Folders,
+    Images,
+}
+
 impl Settings {
     fn path() -> Option<PathBuf> {
         Some(dirs()?.config_dir().join("settings.json"))
@@ -115,11 +121,24 @@ impl Settings {
         list.truncate(10);
     }
 
-    pub fn available_recent(&self) -> impl Iterator<Item = &PathBuf> {
+    pub fn recent_groups(&self) -> impl Iterator<Item = (&'static str, RecentGroup)> {
+        [
+            ("最近文件夹", RecentGroup::Folders),
+            ("最近图片", RecentGroup::Images),
+        ]
+        .into_iter()
+        .filter(|&(_, group)| self.available_recent(Some(group)).next().is_some())
+    }
+
+    pub fn available_recent(&self, group: Option<RecentGroup>) -> impl Iterator<Item = &PathBuf> {
         self.folders
             .iter()
-            .filter(|path| path.is_dir())
-            .chain(self.images.iter().filter(|path| path.is_file()))
+            .filter(move |path| group != Some(RecentGroup::Images) && path.is_dir())
+            .chain(
+                self.images
+                    .iter()
+                    .filter(move |path| group != Some(RecentGroup::Folders) && path.is_file()),
+            )
     }
 
     pub fn recent(&self) -> impl Iterator<Item = &PathBuf> {

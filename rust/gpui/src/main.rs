@@ -249,12 +249,10 @@ impl PhotoWindow {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 path.to_string_lossy().into_owned(),
             ));
-            if !self.preview {
-                self.session.update(cx, |app, cx| {
-                    app.viewer.copied_path();
-                    cx.notify();
-                });
-            }
+            self.session.update(cx, |app, cx| {
+                app.viewer.copied_path(self.preview);
+                cx.notify();
+            });
         }
         self.menu = None;
         self.cursor = None;

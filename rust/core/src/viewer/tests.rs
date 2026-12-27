@@ -1004,3 +1004,44 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
     let fitted = v.preview(300., 80.).unwrap();
     assert_eq!(fitted.image.unwrap().pixels.width(), 8192);
 }
+
+#[test]
+fn recent_context_groups_only_list_existing_paths_and_restart_numbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.png");
+    std::fs::File::create(&file).unwrap();
+    let mut viewer = gallery();
+    viewer.settings.remember(&file, false);
+    let groups = || viewer.menu(Menu::RecentGroups, false, 500.);
+    let items = groups();
+    assert_eq!(items.len(), 2);
+    for (item, label, path) in [
+        (&items[0], "最近文件夹", fixtures()),
+        (&items[1], "最近图片", file.clone()),
+    ] {
+        assert_eq!(item.label, label);
+        let Command::Show(menu) = item.command else {
+            panic!()
+        };
+        let entries = viewer.menu(menu, false, 500.);
+        assert!(entries[0].label.contains(&path.display().to_string()));
+        assert_eq!(menu.numbered("1", &entries), Some(Command::Run(Open(path))));
+    }
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(groups(), items[..1]);
+}
+
+#[test]
+fn copy_feedback_stays_in_the_originating_window() {
+    let mut viewer = gallery();
+    viewer.dispatch(Preview(0));
+    wait_for(&mut viewer, |v| v.preview(300., 80.).is_some());
+    let preview_status = viewer.status(true);
+    viewer.copied_path(false);
+    assert_eq!(viewer.status(false), "已复制图片路径");
+    assert_eq!(viewer.status(true), preview_status);
+    viewer.dispatch(Loop);
+    assert_eq!(viewer.status(false), "已复制图片路径");
+    viewer.copied_path(true);
+    assert_eq!(viewer.status(true), "已复制图片路径");
+}

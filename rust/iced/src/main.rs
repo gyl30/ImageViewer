@@ -389,9 +389,7 @@ impl App {
             Message::CopyPath(preview) => {
                 if let Some(path) = self.viewer.current(preview) {
                     effect = iced::clipboard::write(path.to_string_lossy().into_owned());
-                    if !preview {
-                        self.viewer.copied_path();
-                    }
+                    self.viewer.copied_path(preview);
                 }
             }
             Message::Context {

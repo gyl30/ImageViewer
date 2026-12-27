@@ -1,10 +1,12 @@
 //! 共享操作及其可用状态。窗口负责菜单的定位、焦点和剪贴板。
 use super::{Action, Viewer};
-use crate::{catalog::SortKey, icons, view::Mode};
+use crate::{catalog::SortKey, icons, platform::RecentGroup, view::Mode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Menu {
     Recent,
+    RecentGroups,
+    RecentGroup(RecentGroup),
     Sort,
     Display,
     Interval,
@@ -122,14 +124,33 @@ impl Viewer {
         let settings = &self.settings.preview;
         let context = menu == Menu::Context;
         match menu {
-            Menu::Recent => {
+            Menu::RecentGroups => {
+                return self
+                    .settings
+                    .recent_groups()
+                    .map(|(label, group)| show(label, Menu::RecentGroup(group)))
+                    .collect();
+            }
+            Menu::Recent | Menu::RecentGroup(_) => {
+                let group = match menu {
+                    Menu::RecentGroup(group) => Some(group),
+                    _ => None,
+                };
                 let mut items: Vec<_> = self
                     .settings
-                    .available_recent()
+                    .available_recent(group)
                     .enumerate()
                     .map(|(i, path)| {
                         run(
-                            format!("{}   {}", i + 1, super::name(path)),
+                            format!(
+                                "{}   {}",
+                                i + 1,
+                                if group.is_some() {
+                                    path.to_string_lossy()
+                                } else {
+                                    super::name(path)
+                                }
+                            ),
                             Open(path.clone()),
                         )
                     })
@@ -173,8 +194,8 @@ impl Viewer {
                     ]);
                 }
                 items.push(show("排序", Menu::Sort));
-                if self.settings.available_recent().next().is_some() {
-                    items.push(show("最近打开", Menu::Recent));
+                if self.settings.available_recent(None).next().is_some() {
+                    items.push(show("最近打开", Menu::RecentGroups));
                 }
                 items.push(run("清理缩略图缓存", ClearCache));
                 items.push(run("打开新文件夹", Folder));
@@ -254,7 +275,7 @@ impl Menu {
     }
 
     pub fn numbered(self, key: &str, items: &[Tool]) -> Option<Command> {
-        if self != Self::Recent {
+        if !matches!(self, Self::Recent | Self::RecentGroup(_)) {
             return None;
         }
         let i = key.parse::<usize>().ok()?.checked_sub(1)?;

@@ -3,7 +3,7 @@ pub mod window;
 use crate::{
     Action,
     catalog::{Catalog, SortKey, State, name},
-    platform::Settings,
+    platform::{RecentGroup, Settings},
 };
 use eframe::egui::{
     self, Align, Button, Color32, Context, FontData, FontDefinitions, FontId, Id, Key, Layout,
@@ -156,17 +156,57 @@ pub fn icon_button(ui: &mut Ui, svg: &'static [u8], tip: &str) -> Response {
     button
 }
 
-fn recent(ui: &mut Ui, settings: &Settings) -> Option<Action> {
+fn recent_shortcut(input: &egui::InputState, in_menu: bool) -> Option<usize> {
+    const DIGITS: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    input.events.iter().find_map(|event| match event {
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if (in_menu || modifiers.alt)
+            && !modifiers.ctrl
+            && !modifiers.shift
+            && !modifiers.command =>
+        {
+            DIGITS.iter().position(|k| k == key)
+        }
+        _ => None,
+    })
+}
+
+fn recent(ui: &mut Ui, settings: &Settings, group: Option<RecentGroup>) -> Option<Action> {
     let mut result = None;
     ui.set_min_width(190.);
-    if settings.available_recent().next().is_none() {
+    let mut entries = settings.available_recent(group).peekable();
+    if entries.peek().is_none() {
         ui.weak("暂无最近记录");
     }
-    for (i, path) in settings.available_recent().enumerate() {
-        if i > 0 && i == settings.folders.len() {
-            ui.separator();
+    let shortcut = ui.input(|i| recent_shortcut(i, true));
+    let mut folders = true;
+    for (i, path) in entries.enumerate() {
+        if group.is_none() && folders && settings.images.contains(path) {
+            folders = false;
+            if i > 0 {
+                ui.separator();
+            }
         }
-        let mut button = Button::new(name(path)).truncate();
+        let label = if group.is_some() {
+            path.to_string_lossy()
+        } else {
+            name(path)
+        };
+        let mut button = Button::new(label).truncate();
         if i < 9 {
             button = button.shortcut_text(format!("Alt+{}", i + 1));
         }
@@ -174,6 +214,7 @@ fn recent(ui: &mut Ui, settings: &Settings) -> Option<Action> {
             .add(button)
             .on_hover_text(path.display().to_string())
             .clicked()
+            || shortcut == Some(i)
         {
             result = Some(Action::Open(path.clone()));
             ui.close();
@@ -227,9 +268,13 @@ pub fn menu(
         ui.separator();
     }
     sort_menu(ui, settings, &mut result);
-    if settings.available_recent().next().is_some() {
+    if settings.available_recent(None).next().is_some() {
         ui.menu_button("最近打开", |ui| {
-            result = recent(ui, settings);
+            for (label, group) in settings.recent_groups() {
+                ui.menu_button(label, |ui| {
+                    result = recent(ui, settings, Some(group));
+                });
+            }
         });
     }
     ui.separator();
@@ -249,6 +294,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
     let mut action = None;
     let mut show_recent = false;
     if !blocked {
+        let popup_open = Popup::is_any_open(ui.ctx());
         ui.input(|i| {
             if let Some(path) = i
                 .raw
@@ -270,34 +316,27 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
             }) {
                 action = Some(Action::Help);
             }
-            if (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(Key::O) {
-                if i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift {
-                    show_recent = true;
-                } else {
-                    action = Some(if i.modifiers.shift {
-                        Action::File
-                    } else {
-                        Action::Folder
-                    });
+            if let Some(modifiers) = i.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key: Key::O,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.ctrl || modifiers.command => Some(modifiers),
+                _ => None,
+            }) {
+                match (modifiers.alt, modifiers.shift) {
+                    (true, false) => show_recent = true,
+                    (false, true) => action = Some(Action::File),
+                    (false, false) => action = Some(Action::Folder),
+                    _ => {}
                 }
             }
-            if i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift {
-                let digits = [
-                    Key::Num1,
-                    Key::Num2,
-                    Key::Num3,
-                    Key::Num4,
-                    Key::Num5,
-                    Key::Num6,
-                    Key::Num7,
-                    Key::Num8,
-                    Key::Num9,
-                ];
-                if let Some(index) = digits.iter().position(|k| i.key_pressed(*k))
-                    && let Some(path) = settings.available_recent().nth(index)
-                {
-                    action = Some(Action::Open(path.clone()));
-                }
+            if !popup_open
+                && let Some(index) = recent_shortcut(i, false)
+                && let Some(path) = settings.available_recent(None).nth(index)
+            {
+                action = Some(Action::Open(path.clone()));
             }
         });
     }
@@ -319,7 +358,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                 Popup::open_id(ui.ctx(), Popup::default_response_id(&button));
             }
             Popup::menu(&button).show(|ui| {
-                if let Some(open) = recent(ui, settings) {
+                if let Some(open) = recent(ui, settings, None) {
                     action = Some(open);
                 }
             });
@@ -436,6 +475,28 @@ pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ctrl_alt_o_opens_recent_without_starting_a_folder_picker() {
+        let ctx = Context::default();
+        let mut settings = Settings::default();
+        let modifiers = egui::Modifiers::CTRL | egui::Modifiers::ALT;
+        let input = egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key {
+                key: Key::O,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            assert!(toolbar(ui, &mut settings, false).is_none());
+        });
+        assert!(Popup::is_any_open(&ctx));
+    }
+
     #[test]
     fn inactive_gallery_accepts_the_first_local_item_in_a_drop() {
         let ctx = Context::default();

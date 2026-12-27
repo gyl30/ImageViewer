@@ -272,9 +272,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                     Event::Copy(owner) => {
                         if let Some(path) = viewer.current(owner) {
                             gallery.window.clipboard().set_text(&path.to_string_lossy());
-                            if !owner {
-                                viewer.copied_path();
-                            }
+                            viewer.copied_path(owner);
                         }
                     }
                     Event::Action(action) => {

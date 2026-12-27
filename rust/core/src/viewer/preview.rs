@@ -19,7 +19,7 @@ pub(super) struct Preview {
     pub playing: bool,
     pub last_page: Option<Instant>,
     status: String,
-    pub notice: Option<(Instant, &'static str)>,
+    pub notice: Option<(Instant, String)>,
     frames: Option<Results<Result<Frame, String>>>,
     next_frame: Instant,
     slide_start: Option<Instant>,

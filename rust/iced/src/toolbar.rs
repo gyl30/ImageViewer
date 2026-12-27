@@ -40,7 +40,7 @@ impl Popup {
         let items = viewer.menu(self.menu, self.preview, size.width);
         let focus = focus.and_then(|cmd| focus_index(&items, cmd));
         let height = (8. + items.len() as f32 * 32.).min(size.height - 12.);
-        let width = if self.menu == Menu::Recent {
+        let width = if matches!(self.menu, Menu::Recent | Menu::RecentGroup(_)) {
             340.
         } else {
             224.

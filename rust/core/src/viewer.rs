@@ -243,10 +243,11 @@ impl Viewer {
     }
 
     pub fn status(&self, preview: bool) -> String {
-        if preview && let Some((_, message)) = self.preview.as_ref().and_then(|p| p.notice) {
+        if preview && let Some((_, message)) = self.preview.as_ref().and_then(|p| p.notice.as_ref())
+        {
             return message.into();
         }
-        if let Some((_, message)) = &self.notice {
+        if !preview && let Some((_, message)) = &self.notice {
             return message.clone();
         }
         if preview && let Some(p) = &self.preview {
@@ -287,8 +288,8 @@ impl Viewer {
         self.status(preview)
     }
 
-    pub fn copied_path(&mut self) {
-        self.notify("已复制图片路径");
+    pub fn copied_path(&mut self, preview: bool) {
+        self.notify(preview, "已复制图片路径");
     }
 
     pub fn preview_message(&self) -> String {
@@ -458,7 +459,7 @@ impl Viewer {
                 self.show(Source::Single(path), 0);
             }
         } else {
-            self.notify("路径不存在，请检查后重试");
+            self.notify(false, "路径不存在，请检查后重试");
         }
     }
 
@@ -519,8 +520,13 @@ impl Viewer {
         }
     }
 
-    fn notify(&mut self, message: impl Into<String>) {
-        self.notice = Some((Instant::now(), message.into()));
+    fn notify(&mut self, preview: bool, message: impl Into<String>) {
+        let notice = Some((Instant::now(), message.into()));
+        if preview && let Some(p) = &mut self.preview {
+            p.notice = notice;
+        } else {
+            self.notice = notice;
+        }
     }
 
     pub fn current(&self, preview: bool) -> Option<&Path> {
@@ -561,7 +567,7 @@ impl Viewer {
                 if let Some(p) = path {
                     self.open(p);
                 } else {
-                    self.notify("没有最近打开的记录");
+                    self.notify(false, "没有最近打开的记录");
                 }
             }
             Sort(_) | Reverse => {
@@ -581,7 +587,7 @@ impl Viewer {
             Theme => self.settings.dark = Some(!self.dark()),
             ClearCache => {
                 self.thumbs.clear();
-                self.notify("已清理缩略图缓存");
+                self.notify(false, "已清理缩略图缓存");
             }
             Help(preview) => self.dialog = Some(Dialog::help(preview)),
             Respond(alternate) => self.respond(alternate),
@@ -612,8 +618,8 @@ impl Viewer {
                     let i = p.index;
                     let last = p.source.count(&self.catalog) - 1;
                     match action {
-                        Next if i == last => p.notice = Some((Instant::now(), "已经是最后一张")),
-                        Previous if i == 0 => p.notice = Some((Instant::now(), "已经是第一张")),
+                        Next if i == last => self.notify(true, "已经是最后一张"),
+                        Previous if i == 0 => self.notify(true, "已经是第一张"),
                         Next => self.navigate(i + 1),
                         Previous => self.navigate(i - 1),
                         First => self.navigate(0),
@@ -623,18 +629,24 @@ impl Viewer {
             }
             Loop => {
                 self.settings.preview.looping = !self.settings.preview.looping;
-                self.notify(if self.settings.preview.looping {
-                    "循环播放"
-                } else {
-                    "播放到末张停止"
-                });
+                self.notify(
+                    true,
+                    if self.settings.preview.looping {
+                        "循环播放"
+                    } else {
+                        "播放到末张停止"
+                    },
+                );
             }
             Interval(seconds) => {
                 self.settings.preview.seconds = seconds.clamp(1, 60);
                 if let Some(p) = &mut self.preview {
                     p.restart_slide(Instant::now());
                 }
-                self.notify(format!("播放间隔 {} 秒", self.settings.preview.seconds));
+                self.notify(
+                    true,
+                    format!("播放间隔 {} 秒", self.settings.preview.seconds),
+                );
             }
             Reveal | RevealSelection => {
                 if let Some(path) = self.current(matches!(action, Reveal)) {

@@ -180,11 +180,9 @@ impl Controller {
             None => clipboard.insert(arboard::Clipboard::new()?),
         };
         target.set_text(path.to_string_lossy().into_owned())?;
-        if !preview {
-            viewer.copied_path();
-            self.dirty.set(true);
-            self.wake();
-        }
+        viewer.copied_path(preview);
+        self.dirty.set(true);
+        self.wake();
         Ok(())
     }
 

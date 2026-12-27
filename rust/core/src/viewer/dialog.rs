@@ -115,7 +115,7 @@ impl Viewer {
             Content::TrashFailed(_) => {}
             Content::Trash(path) => {
                 if self.current(dialog.preview) != Some(path.as_path()) {
-                    self.notify("选中图片已改变，已取消操作");
+                    self.notify(dialog.preview, "选中图片已改变，已取消操作");
                     return;
                 }
                 match platform::trash(path) {

@@ -45,18 +45,7 @@ fn popover(
     parent: Option<glib::WeakRef<gtk::Popover>>,
 ) -> gtk::Popover {
     let popup = gtk::Popover::new();
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(|controller, key, _, _| {
-        if key == gdk::Key::Escape
-            && let Some(menu) = controller.widget()
-        {
-            menu.set_visible(false);
-            return glib::Propagation::Stop;
-        }
-        glib::Propagation::Proceed
-    });
-    popup.add_controller(keys);
+    let mut recent = Vec::new();
     let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
     for tool in items {
         let command = tool.command.clone();
@@ -71,7 +60,7 @@ fn popover(
                 viewer,
                 preview,
                 queue,
-                Some(popup.downgrade()),
+                parent.clone().or_else(|| Some(popup.downgrade())),
             )));
             list.append(&sub);
             continue;
@@ -79,6 +68,9 @@ fn popover(
         let button = gtk::Button::with_label(&tool.label);
         button.add_css_class("flat");
         button.set_sensitive(tool.enabled);
+        if matches!(command, Command::Run(Action::Open(_))) {
+            recent.push(button.downgrade());
+        }
         if let Some(label) = button.child().and_downcast::<gtk::Label>() {
             label.set_xalign(0.);
             label.set_max_width_chars(40);
@@ -102,6 +94,28 @@ fn popover(
         });
         list.append(&button);
     }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |controller, key, _, mods| {
+        if key == gdk::Key::Escape
+            && let Some(menu) = controller.widget()
+        {
+            menu.set_visible(false);
+            return glib::Propagation::Stop;
+        }
+        if !mods.intersects(
+            gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::SHIFT_MASK
+                | gdk::ModifierType::META_MASK,
+        ) && let Some(digit @ 1..=9) = key.to_unicode().and_then(|c| c.to_digit(10))
+            && let Some(button) = recent.get(digit as usize - 1).and_then(|b| b.upgrade())
+        {
+            button.emit_clicked();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    popup.add_controller(keys);
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
         .hscrollbar_policy(gtk::PolicyType::Never)

@@ -17,6 +17,24 @@ binary=$(realpath "$2")
 wait_for wm_ready
 "$binary" --help-all | grep -q '用法'
 "$binary" --version | grep '^ImageViewer '
+"$binary" "$work/photos/color.jpg" &
+app=$!
+single='Viewer - color.jpg (128x96) [1/1]'
+wait_for focused "$single"
+xdotool key Escape
+wait_for focused ImageViewer
+sleep 0.5
+xdotool key --delay 80 ctrl+alt+o
+sleep 0.6
+xdotool key 2
+wait_for focused "$single"
+echo "最近图片键盘重开通过 $binary"
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+
 mkdir "$work/-album"
 for n in $(seq -w 1 30); do
     cp "$work/photos/color.bmp" "$work/-album/$n.bmp"
