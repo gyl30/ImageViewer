@@ -8,14 +8,13 @@ use eframe::egui::{
 };
 
 use crate::{Action, catalog::Photo};
-use layout::{Anchor, Layout, SelectionScroll};
+use layout::{Layout, SelectionScroll};
 use thumbnails::{Thumbnails, Tile};
 
 pub struct Gallery {
     layout: Layout,
     thumbnails: Thumbnails<egui::TextureHandle>,
     viewport: Rect,
-    anchor: Option<Anchor>,
     selection: Option<usize>,
     selection_scroll: Option<SelectionScroll>,
     menu_target: Option<usize>,
@@ -27,7 +26,6 @@ impl Gallery {
             layout: Layout::default(),
             thumbnails: Thumbnails::new(cache_dir)?,
             viewport: Rect::ZERO,
-            anchor: None,
             selection: None,
             selection_scroll: None,
             menu_target: None,
@@ -41,7 +39,6 @@ impl Gallery {
         self.selection = None;
         self.menu_target = None;
         self.selection_scroll = None;
-        self.anchor = None;
     }
 
     pub fn clear_cache(&mut self) {
@@ -58,17 +55,7 @@ impl Gallery {
     }
 
     pub fn removed(&mut self, index: usize, len: usize) {
-        if self.anchor.is_none() {
-            self.anchor = self.layout.anchor(self.viewport, self.selection);
-        }
-        self.layout = Layout::default();
-        if let Some(anchor) = &mut self.anchor {
-            if anchor.index == index {
-                self.anchor = None;
-            } else if anchor.index > index {
-                anchor.index -= 1;
-            }
-        }
+        self.layout.removed(index, self.viewport, self.selection);
         self.menu_target = None;
         if let Some(selected) = self.selection {
             if index == selected {
@@ -93,15 +80,10 @@ impl Gallery {
             return None;
         }
         let previous = self.selection;
+        self.viewport = self
+            .layout
+            .reflow(photos, self.viewport, size, self.selection);
         let mut offset = self.viewport.top();
-        if self.viewport.width() != size.x && self.anchor.is_none() {
-            self.anchor = self.layout.anchor(self.viewport, self.selection);
-        }
-        self.layout.update(photos, size.x);
-        if let Some(anchor) = self.anchor.take() {
-            offset = anchor.offset(&self.layout, size.y);
-        }
-        self.viewport = Rect::from_min_size(pos2(0.0, offset), size);
         if let (Some(mode), Some(i)) = (self.selection_scroll.take(), self.selection) {
             offset = mode.offset(&self.layout, i, self.viewport);
         }
@@ -196,32 +178,31 @@ impl Gallery {
     }
 
     fn keyboard(&mut self, ui: &Ui, photos: &[Photo], offset: &mut f32) -> Option<Action> {
-        let (key, shift) = ui.input(|input| {
-            let modifiers = input.modifiers;
-            if !input.focused || modifiers.alt || modifiers.command || modifiers.ctrl {
-                return (None, false);
+        ui.input(|input| {
+            if !input.focused {
+                return None;
             }
-            let key = [
-                Key::ArrowUp,
-                Key::ArrowDown,
-                Key::ArrowLeft,
-                Key::ArrowRight,
-                Key::Home,
-                Key::End,
-                Key::PageUp,
-                Key::PageDown,
-                Key::J,
-                Key::K,
-                Key::G,
-                Key::Enter,
-                Key::Space,
-                Key::Delete,
-            ]
-            .into_iter()
-            .find(|&key| input.key_pressed(key));
-            (key, modifiers.shift)
-        });
-        match key? {
+            input.events.iter().find_map(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return None;
+                };
+                if modifiers.alt || modifiers.command || modifiers.ctrl {
+                    return None;
+                }
+                self.key(*key, modifiers.shift, photos, offset)
+            })
+        })
+    }
+
+    fn key(&mut self, key: Key, shift: bool, photos: &[Photo], offset: &mut f32) -> Option<Action> {
+        let viewport = Rect::from_min_size(pos2(0., *offset), self.viewport.size());
+        match key {
             Key::G => *offset = if shift { self.layout.height } else { 0.0 },
             _ if shift => {}
             Key::J => *offset += layout::scroll_step(self.viewport.height()),
@@ -240,10 +221,17 @@ impl Gallery {
                     Key::End => layout::Key::End,
                     _ => return None,
                 };
-                let target = self.layout.neighbor(self.selection, key, self.viewport)?;
+                let target = self.layout.neighbor(self.selection, key, viewport)?;
                 self.selection = Some(target);
-                *offset = self.layout.reveal(target, self.viewport);
+                *offset = self.layout.reveal(target, viewport);
             }
+        }
+        *offset = offset.clamp(0., (self.layout.height - viewport.height()).max(0.));
+        if self.selection.is_some_and(|i| {
+            let visible = Rect::from_min_size(pos2(0., *offset), viewport.size());
+            !self.layout.cards[i].intersect(visible).is_positive()
+        }) {
+            self.selection = None;
         }
         None
     }
@@ -333,38 +321,95 @@ mod tests {
         assert_eq!(layout.cards, fresh.cards);
     }
 
+    fn press(
+        gallery: &mut Gallery,
+        photos: &[Photo],
+        ctx: &egui::Context,
+        size: egui::Vec2,
+        keys: &[(Key, egui::Modifiers)],
+    ) -> Option<Action> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events: keys
+                .iter()
+                .map(|&(key, modifiers)| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut action = None;
+        let _ = ctx.run_ui(input, |ui| {
+            action = gallery.ui(ui, photos, false, |_, _| None);
+        });
+        action
+    }
+
+    #[test]
+    fn gallery_deletion_preserves_the_closest_surviving_visible_photo() {
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(None).unwrap();
+        let mut photos = photos(12);
+        let size = vec2(250., 820.);
+        gallery.focus(5);
+        press(&mut gallery, &photos, &ctx, size, &[]);
+        // 略向下滚动，让下一张成为离视口中心最近的幸存卡片。
+        press(
+            &mut gallery,
+            &photos,
+            &ctx,
+            size,
+            &[(Key::J, egui::Modifiers::NONE)],
+        );
+        let y = gallery.layout.cards[6].top() - gallery.viewport.top();
+        photos.remove(5);
+        gallery.removed(5, photos.len());
+        press(&mut gallery, &photos, &ctx, size, &[]);
+        assert_eq!(gallery.layout.cards[5].top() - gallery.viewport.top(), y);
+    }
+
+    #[test]
+    fn gallery_keys_use_press_order_and_modifiers_even_when_released_before_redraw() {
+        use egui::Modifiers;
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(None).unwrap();
+        let photos = photos(12);
+        let size = vec2(510., 550.);
+        let open = [(Key::End, Modifiers::NONE), (Key::Enter, Modifiers::NONE)];
+        assert!(matches!(
+            press(&mut gallery, &photos, &ctx, size, &open),
+            Some(Action::Preview(11))
+        ));
+        let ctrl_delete = [(Key::Delete, Modifiers::CTRL)];
+        assert!(press(&mut gallery, &photos, &ctx, size, &ctrl_delete).is_none());
+    }
+
     #[test]
     fn arrow_keys_open_and_delete_the_visible_selection() {
         let ctx = egui::Context::default();
         let mut gallery = Gallery::new(None).unwrap();
         let photos = photos(100);
-        let mut press = |key| {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(510.0, 550.0))),
-                events: vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                }],
-                ..Default::default()
-            };
-            let mut action = None;
-            let _ = ctx.run_ui(input, |ui| {
-                action = gallery.ui(ui, &photos, false, |_, _| None);
-            });
+        let mut key = |key| {
+            let action = press(
+                &mut gallery,
+                &photos,
+                &ctx,
+                vec2(510., 550.),
+                &[(key, egui::Modifiers::NONE)],
+            );
             (gallery.selected(), action)
         };
-        assert_eq!(press(Key::ArrowDown).0, Some(0));
-        assert_eq!(press(Key::ArrowRight).0, Some(1));
-        assert_eq!(press(Key::ArrowDown).0, Some(3));
-        assert_eq!(press(Key::ArrowLeft).0, Some(2));
-        assert!(matches!(press(Key::Enter).1, Some(Action::Preview(2))));
-        assert_eq!(press(Key::End).0, Some(99));
-        assert!(
-            matches!(press(Key::Delete).1,Some(Action::Trash(path)) if path == photos[99].path)
-        );
+        assert_eq!(key(Key::ArrowDown).0, Some(0));
+        assert_eq!(key(Key::ArrowRight).0, Some(1));
+        assert_eq!(key(Key::ArrowDown).0, Some(3));
+        assert_eq!(key(Key::ArrowLeft).0, Some(2));
+        assert!(matches!(key(Key::Enter).1, Some(Action::Preview(2))));
+        assert_eq!(key(Key::End).0, Some(99));
+        assert!(matches!(key(Key::Delete).1,Some(Action::Trash(path)) if path == photos[99].path));
         gallery.removed(99, 99);
         assert_eq!(gallery.selected(), Some(98));
         gallery.removed(12, 98);

@@ -137,8 +137,11 @@ pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Bat
     if !send(Batch::Prepared(files.len())) {
         return;
     }
+    // 每检查一批候选文件就交付可读图片，避免损坏文件拖延首屏。
+    const BATCH_SIZE: usize = 500;
     let mut batch = Vec::new();
-    for file in files {
+    let count = files.len();
+    for (i, file) in files.into_iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             return;
         }
@@ -149,13 +152,13 @@ pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Bat
                 height,
                 bytes: file.bytes,
             });
-            if batch.len() == 500 && !send(Batch::Images(std::mem::take(&mut batch))) {
-                return;
-            }
         }
-    }
-    if !batch.is_empty() {
-        send(Batch::Images(batch));
+        if ((i + 1).is_multiple_of(BATCH_SIZE) || i + 1 == count)
+            && !batch.is_empty()
+            && !send(Batch::Images(std::mem::take(&mut batch)))
+        {
+            return;
+        }
     }
     send(Batch::Finished(start.elapsed()));
 }
@@ -397,6 +400,48 @@ mod tests {
         for key in [SortKey::Modified, SortKey::Size] {
             assert_order(root, key, ["A10.png", "nested/a2.BMP"]);
         }
+    }
+
+    #[test]
+    fn gallery_scan_displays_each_group_of_candidates_even_with_unreadable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..501 {
+            let path = dir.path().join(format!("{i:03}.bmp"));
+            if matches!(i, 0 | 500) {
+                fs::copy("../../tools/release/fixtures/color.bmp", path).unwrap();
+            } else {
+                fs::write(path, []).unwrap();
+            }
+        }
+        let mut batches = Vec::new();
+        let mut finished = false;
+        scan(
+            dir.path(),
+            Sort::default(),
+            &AtomicBool::new(false),
+            &mut |batch| {
+                match batch {
+                    Batch::Prepared(n) => assert_eq!(n, 501),
+                    Batch::Images(photos) => {
+                        batches.push(
+                            photos
+                                .into_iter()
+                                .map(|photo| photo.path)
+                                .collect::<Vec<_>>(),
+                        );
+                        return batches.len() < 2;
+                    }
+                    Batch::Finished(_) => finished = true,
+                    Batch::Failed => panic!("文件夹可读"),
+                }
+                true
+            },
+        );
+        assert_eq!(
+            batches,
+            [[dir.path().join("000.bmp")], [dir.path().join("500.bmp")]]
+        );
+        assert!(!finished);
     }
 
     #[test]

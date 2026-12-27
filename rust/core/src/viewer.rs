@@ -381,18 +381,12 @@ impl Viewer {
             (width - 2. * crate::layout::FRAME - crate::layout::SCROLLBAR).max(1.),
             height.max(1.),
         );
-        let viewport = Rect::from_min_size(self.viewport.min, size);
-        let anchor = (self.selection_scroll.is_none()
-            && self.viewport.is_positive()
-            && self.viewport != viewport)
-            .then(|| self.layout.anchor(self.viewport, self.selection))
-            .flatten();
-        self.layout.update(photos, size.x);
-        let mut scroll = self.viewport.top();
+        let viewport = self
+            .layout
+            .reflow(photos, self.viewport, size, self.selection);
+        let mut scroll = viewport.top();
         if let (Some(mode), Some(i)) = (self.selection_scroll.take(), self.selection) {
             scroll = mode.offset(&self.layout, i, viewport);
-        } else if let Some(a) = anchor {
-            scroll = a.offset(&self.layout, size.y);
         }
         scroll += std::mem::take(&mut self.scroll_delta);
         scroll = scroll.clamp(0., (self.layout.height - size.y).max(0.));
@@ -515,7 +509,7 @@ impl Viewer {
         let removed = self.catalog.remove(path);
         if let Some(i) = removed {
             self.menu_target = None;
-            self.layout = Layout::default();
+            self.layout.removed(i, self.viewport, self.selection);
             if self.selection == Some(i) {
                 self.selection = None;
                 if let Some(last) = self.catalog.photos().len().checked_sub(1) {

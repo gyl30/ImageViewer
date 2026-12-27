@@ -84,6 +84,30 @@ fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
 }
 
 #[test]
+fn gallery_deletion_above_viewport_keeps_the_visible_photo_in_place() {
+    for selected in [true, false] {
+        let mut v = gallery();
+        v.dispatch(Preview(3));
+        let before = v
+            .gallery(440., 220.)
+            .into_iter()
+            .find(|c| c.selected)
+            .unwrap();
+        if !selected {
+            v.dispatch(Select(None));
+        }
+        v.remove(&fixtures().join("color.bmp"));
+        let after = v
+            .gallery(440., 220.)
+            .into_iter()
+            .find(|c| c.name == before.name)
+            .unwrap();
+        assert_eq!((after.y, after.selected), (before.y, selected));
+        assert!(v.current(true).unwrap().ends_with("color.png"));
+    }
+}
+
+#[test]
 fn gallery_deletion_selects_successor_then_previous_until_empty() {
     let mut v = gallery();
     v.dispatch(Select(Some(2)));

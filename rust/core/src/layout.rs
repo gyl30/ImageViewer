@@ -1,5 +1,5 @@
 use crate::catalog::Photo;
-use emath::{Rect, pos2};
+use emath::{Rect, Vec2, pos2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -85,11 +85,43 @@ pub fn reveal_bars(y: f32) -> Option<bool> {
 pub struct Layout {
     pub cards: Vec<Rect>,
     columns: Vec<Vec<usize>>,
+    pending_anchor: Option<Anchor>,
     pub(crate) width: f32,
     pub height: f32,
 }
 
 impl Layout {
+    /// 重排前优先保留可见的选中图片，否则保留最靠近视口中心的图片。
+    pub fn reflow(
+        &mut self,
+        photos: &[Photo],
+        viewport: Rect,
+        size: Vec2,
+        selected: Option<usize>,
+    ) -> Rect {
+        let anchor = self.pending_anchor.take().or_else(|| {
+            (viewport.size() != size)
+                .then(|| self.anchor(viewport, selected))
+                .flatten()
+        });
+        self.update(photos, size.x);
+        let top = anchor.map_or(viewport.top(), |a| a.offset(self, size.y));
+        Rect::from_min_size(pos2(0., top), size)
+    }
+
+    pub fn removed(&mut self, index: usize, viewport: Rect, selected: Option<usize>) {
+        // 删除的卡片不能作为锚点。连续删除时按剩余图片的索引跟踪同一张图。
+        let anchor = self
+            .pending_anchor
+            .take()
+            .or_else(|| self.visible_anchor(viewport, selected, Some(index)));
+        *self = Self::default();
+        self.pending_anchor = anchor.filter(|a| a.index != index).map(|mut a| {
+            a.index -= usize::from(a.index > index);
+            a
+        });
+    }
+
     pub fn update(&mut self, photos: &[Photo], width: f32) {
         let available = (width - 2.0 * GAP).max(1.0);
         let count = ((available / (MIN_WIDTH + GAP)) as usize).max(1);
@@ -193,11 +225,23 @@ impl Layout {
     }
 
     pub fn anchor(&self, viewport: Rect, selected: Option<usize>) -> Option<Anchor> {
+        self.visible_anchor(viewport, selected, None)
+    }
+
+    fn visible_anchor(
+        &self,
+        viewport: Rect,
+        selected: Option<usize>,
+        removed: Option<usize>,
+    ) -> Option<Anchor> {
         let y = viewport.center().y;
-        let i = self.visible(viewport).min_by_key(|&i| {
-            let delta = (self.cards[i].center() - viewport.center()).abs();
-            (Some(i) != selected, delta.y as i32, delta.x as i32, i)
-        })?;
+        let i = self
+            .visible(viewport)
+            .filter(|&i| Some(i) != removed)
+            .min_by_key(|&i| {
+                let delta = (self.cards[i].center() - viewport.center()).abs();
+                (Some(i) != selected, delta.y as i32, delta.x as i32, i)
+            })?;
         let card = self.cards[i];
         let point = y.clamp(card.top(), card.bottom());
         Some(Anchor {
