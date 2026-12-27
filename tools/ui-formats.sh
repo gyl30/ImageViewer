@@ -75,11 +75,15 @@ red_center() {
 rgb = sys.stdin.buffer.read()
 sys.exit(0 if len(rgb) == 3 and rgb[0] > 240 and max(rgb[1:]) < 15 else 1)'
 }
-for ext in tiff ico pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
+for ext in tiff ico multi.ico pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
     size=120x80
     path="$work/direct.$ext"
     case $ext in
         svg|svgz|unknown) ;;
+        multi.ico)
+            size=16x16
+            cp tests/fixtures/first-layer.ico "$path"
+            ;;
         wbmp) convert -size "$size" xc:black "$path" ;;
         icns)
             size=128x128
@@ -100,7 +104,7 @@ sys.stdout.buffer.write(struct.pack(">4sI4sI", b"icns", 16 + len(png), b"ic07", 
     app=$!
     wait_for focused "Viewer - direct.$ext ($size) [1/1]"
     case $ext in
-        svg|svgz|unknown|icns|xpm)
+        svg|svgz|unknown|icns|xpm|multi.ico)
             preview=$(xdotool getwindowfocus)
             xdotool windowsize "$preview" 800 600
             wait_for red_center
