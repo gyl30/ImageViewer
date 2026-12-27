@@ -92,7 +92,7 @@ impl PhotoWindow {
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.dispatch(Action::Select(Some(index)), cx);
+                            this.dispatch(Action::SelectContext(index), cx);
                             this.context_menu(Menu::Context, event.position, cx);
                         }),
                     )

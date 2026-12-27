@@ -154,7 +154,7 @@ export component Screen inherits Window {
     out property <length> view-height: canvas.height;
     out property <length> canvas-top: canvas.y;
     callback tool(int, bool);
-    callback context-menu(bool);
+    callback context-menu(int);
     callback gallery-press(bool, float);
     callback gallery-move(float);
     callback key(string) -> bool;
@@ -289,7 +289,7 @@ export component Screen inherits Window {
                         if event.button == PointerEventButton.left {
                             root.gallery-press(self.over-track, self.mouse-y / 1px);
                         } else if event.button == PointerEventButton.right {
-                            root.context-menu(true);
+                            root.context-menu(-1);
                         }
                     }
                 }
@@ -347,8 +347,7 @@ export component Screen inherits Window {
                         double-clicked => { root.select(tile.index, true); }
                         pointer-event(event) => {
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
-                                root.select(tile.index, false);
-                                root.context-menu(false);
+                                root.context-menu(tile.index);
                             }
                         }
                     }
@@ -366,7 +365,7 @@ export component Screen inherits Window {
                     if event.kind == PointerEventKind.down {
                         self.last-x = self.mouse-x;
                         self.last-y = self.mouse-y;
-                        if event.button == PointerEventButton.right { root.context-menu(false); }
+                        if event.button == PointerEventButton.right { root.context-menu(-1); }
                     }
                 }
                 moved => {

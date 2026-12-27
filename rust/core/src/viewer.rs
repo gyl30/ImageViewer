@@ -110,6 +110,10 @@ pub enum Action {
     Help(bool),
     Respond(bool),
     Select(Option<usize>),
+    SelectContext(usize),
+    PreviewPath(PathBuf),
+    RevealPath(PathBuf),
+    TrashPath(PathBuf),
     Preview(usize),
     Scroll(f32),
     ScrollTo(f32),
@@ -153,6 +157,7 @@ pub struct Viewer {
     layout: Layout,
     viewport: Rect,
     selection: Option<usize>,
+    menu_target: Option<usize>,
     selection_scroll: Option<SelectionScroll>,
     scroll_delta: f32,
     notice: Option<(Instant, String)>,
@@ -180,6 +185,7 @@ impl Viewer {
             layout: Layout::default(),
             viewport: Rect::ZERO,
             selection: None,
+            menu_target: None,
             selection_scroll: None,
             scroll_delta: 0.,
             notice: None,
@@ -439,6 +445,7 @@ impl Viewer {
             p.source.detach(std::mem::take(&mut self.catalog));
         }
         self.selection = None;
+        self.menu_target = None;
         self.viewport = Rect::ZERO;
         self.selection_scroll = None;
         self.scroll_delta = 0.;
@@ -507,6 +514,7 @@ impl Viewer {
         self.settings.images.retain(|p| p != path);
         let removed = self.catalog.remove(path);
         if let Some(i) = removed {
+            self.menu_target = None;
             self.layout = Layout::default();
             if self.selection == Some(i) {
                 self.selection = None;
@@ -588,7 +596,10 @@ impl Viewer {
                     sort.descending = !sort.descending;
                 }
                 if !self.catalog.root.as_os_str().is_empty() {
-                    self.scan(self.catalog.root.clone());
+                    match self.settings.rescan_folder(&self.catalog.root) {
+                        Ok(()) => self.scan(self.catalog.root.clone()),
+                        Err(message) => self.notify(false, message),
+                    }
                 }
             }
             Theme => self.settings.dark = Some(!self.dark()),
@@ -605,6 +616,22 @@ impl Viewer {
                 }
             }
             Preview(i) => self.show(Source::Gallery, i, true),
+            SelectContext(i) => {
+                self.menu_target = (i < self.catalog.photos().len()).then_some(i);
+                self.dispatch(Select(self.menu_target));
+            }
+            PreviewPath(path) => {
+                if let Some(i) = self.catalog.index(&path) {
+                    self.dispatch(Preview(i));
+                }
+            }
+            RevealPath(path) => platform::reveal(path),
+            TrashPath(path) => {
+                if let Some(i) = self.catalog.index(&path) {
+                    self.select(i, SelectionScroll::Reveal);
+                    self.dialog = Some(Dialog::trash(false, path));
+                }
+            }
             Scroll(dy) => self.scroll_delta += dy,
             ScrollTo(y) if y.is_finite() => {
                 self.selection_scroll = None;

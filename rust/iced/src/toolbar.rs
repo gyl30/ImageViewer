@@ -25,7 +25,7 @@ impl Popup {
         match command {
             Command::Show(menu) => Some(Message::ShowMenu(Self { menu, ..self })),
             Command::Run(action) => Some(Message::Action(action)),
-            Command::Copy => Some(Message::CopyPath(self.preview)),
+            Command::Copy(path) => Some(Message::CopyPath(self.preview, path)),
             Command::Label => None,
         }
     }

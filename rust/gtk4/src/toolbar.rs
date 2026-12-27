@@ -88,7 +88,7 @@ fn popover(
             }
             match &command {
                 Command::Run(action) => send.action(action.clone()),
-                Command::Copy => send.send(Event::Copy(preview)),
+                Command::Copy(path) => send.send(Event::Copy(preview, path.clone())),
                 _ => {}
             }
         });
@@ -238,7 +238,7 @@ impl Bar {
                         menu.add_css_class("flat");
                         menu.upcast()
                     }
-                    Command::Copy => unreachable!(),
+                    Command::Copy(_) => unreachable!(),
                 };
                 self.root.append(&widget);
                 self.tools.push((tool, widget));

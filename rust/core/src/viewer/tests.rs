@@ -50,13 +50,14 @@ fn gallery_and_preview_keep_separate_file_targets() {
 #[test]
 fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
     let mut v = gallery();
-    v.dispatch(Select(Some(4)));
+    v.dispatch(SelectContext(4));
+    let target = fixtures().join("color.webp");
     let background = v.menu(Menu::Background, false, 800.);
     let photo = v.menu(Menu::Context, false, 800.);
     assert_eq!(background[0].command, Command::Show(Menu::Sort));
     assert!(!background.iter().any(|t| matches!(
         t.command,
-        Command::Copy | Command::Run(Preview(_) | TrashSelection | RevealSelection)
+        Command::Copy(_) | Command::Run(PreviewPath(_) | TrashPath(_) | RevealPath(_))
     )));
     assert!(v.current(false).unwrap().ends_with("color.webp"));
     assert_eq!(
@@ -67,10 +68,10 @@ fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
             .map(|t| &t.command)
             .collect::<Vec<_>>(),
         [
-            &Command::Run(Preview(4)),
-            &Command::Copy,
-            &Command::Run(RevealSelection),
-            &Command::Run(TrashSelection)
+            &Command::Run(PreviewPath(target.clone())),
+            &Command::Copy(Some(target.clone())),
+            &Command::Run(RevealPath(target.clone())),
+            &Command::Run(TrashPath(target))
         ]
     );
     assert_eq!(photo[4..], background);
@@ -1066,4 +1067,61 @@ fn only_opening_an_image_reactivates_an_existing_preview() {
     assert!(v.take_preview_focus());
     v.dispatch(Close);
     assert!(!v.take_preview_focus());
+}
+
+#[test]
+fn gallery_menu_keeps_the_clicked_file_when_preview_advances() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    v.dispatch(SelectContext(2));
+    let items = v.menu(Menu::Context, false, 800.);
+    v.dispatch(Next);
+    assert!(v.current(false).unwrap().ends_with("color.gif"));
+    let refreshed = v.menu(Menu::Context, false, 800.);
+    assert_eq!(items, refreshed);
+    let Command::Run(trash) = items[3].command.clone() else {
+        panic!()
+    };
+    v.dispatch(trash.clone());
+    assert!(v.dialog().unwrap().body().contains("color.jpg"));
+    v.dispatch(Respond(false));
+    let Command::Run(open) = items[0].command.clone() else {
+        panic!()
+    };
+    v.dispatch(open);
+    assert!(v.current(true).unwrap().ends_with("color.jpg"));
+    v.remove(&fixtures().join("color.jpg"));
+    v.dispatch(trash);
+    assert!(v.dialog().is_none());
+}
+
+#[test]
+fn sorting_a_missing_directory_preserves_the_gallery_and_selection() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("first.png");
+    std::fs::copy(fixtures().join("color.png"), &path).unwrap();
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(folder.path().into()));
+    wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+    v.dispatch(Select(Some(0)));
+    folder.close().unwrap();
+    v.dispatch(Reverse);
+    assert_eq!(v.current(false), Some(path.as_path()));
+    assert!(v.status(false).contains("路径不存在"));
+    assert_eq!(v.gallery(400., 400.).len(), 1);
+}
+
+#[test]
+fn resort_uses_gallery_folder_without_reordering_history() {
+    let mut v = gallery();
+    let other = tempfile::tempdir().unwrap();
+    let path = other.path().join("second.png");
+    std::fs::copy(fixtures().join("color.png"), &path).unwrap();
+    v.dispatch(Open(path));
+    assert_eq!(v.settings.last_dir, other.path());
+    let before: Vec<_> = v.settings.recent().cloned().collect();
+    v.dispatch(Reverse);
+    wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+    assert_eq!(v.settings.last_dir, fixtures());
+    assert!(v.settings.recent().eq(&before));
 }

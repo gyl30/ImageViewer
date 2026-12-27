@@ -249,8 +249,8 @@ impl PhotoWindow {
         cx.notify();
     }
 
-    fn copy_path(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = self.session.read(cx).viewer.current(self.preview) {
+    fn copy_path(&mut self, path: Option<&std::path::Path>, cx: &mut Context<Self>) {
+        if let Some(path) = path.or_else(|| self.session.read(cx).viewer.current(self.preview)) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 path.to_string_lossy().into_owned(),
             ));
@@ -349,7 +349,7 @@ impl PhotoWindow {
             }
         }
         if ctrl && key == "c" && !modifiers.alt && !modifiers.shift {
-            self.copy_path(cx);
+            self.copy_path(None, cx);
             cx.stop_propagation();
             return;
         }

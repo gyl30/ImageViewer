@@ -121,6 +121,14 @@ impl Settings {
         list.truncate(10);
     }
 
+    pub fn rescan_folder(&mut self, root: &Path) -> Result<(), &'static str> {
+        if !root.is_dir() {
+            return Err("路径不存在，请检查后重试");
+        }
+        self.last_dir = root.to_owned();
+        Ok(())
+    }
+
     pub fn recent_groups(&self) -> impl Iterator<Item = (&'static str, RecentGroup)> {
         [
             ("最近文件夹", RecentGroup::Folders),
@@ -189,6 +197,9 @@ pub fn trash(path: &Path) -> io::Result<()> {
 }
 
 pub fn reveal(path: PathBuf) {
+    if !path.exists() {
+        return;
+    }
     std::thread::spawn(move || {
         #[cfg(windows)]
         let _ = Command::new("explorer.exe")

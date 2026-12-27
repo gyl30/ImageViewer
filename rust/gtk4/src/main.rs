@@ -18,7 +18,7 @@ enum Event {
     Action(Action),
     Key(String, ModifierType, bool),
     Motion(f32),
-    Copy(bool),
+    Copy(bool, Option<std::path::PathBuf>),
     Context(bool, Menu, i32, i32),
     Resize,
     Quit,
@@ -269,8 +269,8 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                         toolbar::context(&screen.canvas, x, y, &viewer, owner, menu, &queue);
                         continue;
                     }
-                    Event::Copy(owner) => {
-                        if let Some(path) = viewer.current(owner) {
+                    Event::Copy(owner, path) => {
+                        if let Some(path) = path.as_deref().or_else(|| viewer.current(owner)) {
                             gallery.window.clipboard().set_text(&path.to_string_lossy());
                             viewer.copied_path(owner);
                         }

@@ -60,7 +60,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
             canvas.grab_focus();
         }
         if name == "c" && ctrl {
-            send.send(Event::Copy(preview));
+            send.send(Event::Copy(preview, None));
         } else {
             let key = match name.as_str() {
                 "Page_Up" => "pageup",
@@ -126,7 +126,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
                 let menu = if preview {
                     Menu::Context
                 } else if let Some(i) = canvas.hit(x, y) {
-                    send.action(Action::Select(Some(i)));
+                    send.action(Action::SelectContext(i));
                     Menu::Context
                 } else {
                     Menu::Background

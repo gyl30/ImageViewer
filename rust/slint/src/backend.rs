@@ -169,9 +169,13 @@ impl Controller {
         self.wake();
     }
 
-    fn copy_path(&self, preview: bool) -> Result<(), arboard::Error> {
+    fn copy_path(
+        &self,
+        preview: bool,
+        path: Option<&std::path::Path>,
+    ) -> Result<(), arboard::Error> {
         let mut viewer = self.viewer.borrow_mut();
-        let Some(path) = viewer.current(preview) else {
+        let Some(path) = path.or_else(|| viewer.current(preview)) else {
             return Ok(());
         };
         let mut clipboard = self.clipboard.borrow_mut();
@@ -191,8 +195,8 @@ impl Controller {
         ui.set_menu_open(false);
         match cmd {
             Command::Run(a) => self.act(a),
-            Command::Copy => {
-                if let Err(e) = self.copy_path(ui.get_preview()) {
+            Command::Copy(path) => {
+                if let Err(e) = self.copy_path(ui.get_preview(), path.as_deref()) {
                     eprintln!("复制路径失败，{e}");
                 }
             }
@@ -284,12 +288,15 @@ impl Controller {
         let app = self.clone();
         let buttons = controls.clone();
         let weak = screen.as_weak();
-        screen.on_context_menu(move |background| {
+        screen.on_context_menu(move |index| {
             if let Some(ui) = weak.upgrade() {
-                let menu = if background {
-                    Menu::Background
-                } else {
+                let menu = if ui.get_preview() {
                     Menu::Context
+                } else if let Ok(i) = usize::try_from(index) {
+                    app.act(Action::SelectContext(i));
+                    Menu::Context
+                } else {
+                    Menu::Background
                 };
                 buttons.show(&ui, &app.viewer.borrow(), menu);
             }
@@ -372,7 +379,7 @@ impl Controller {
                 }
             }
             if ctrl && !shift && !alt && key == "c" {
-                app.activate(&ui, &controls, Command::Copy);
+                app.activate(&ui, &controls, Command::Copy(None));
                 return true;
             }
             let mut viewer = app.viewer.borrow_mut();

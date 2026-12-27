@@ -19,7 +19,7 @@ pub enum Menu {
 pub enum Command {
     Run(Action),
     Show(Menu),
-    Copy,
+    Copy(Option<std::path::PathBuf>),
     Label,
 }
 
@@ -185,12 +185,13 @@ impl Viewer {
             Menu::Context if preview => {}
             Menu::Context | Menu::Background => {
                 let mut items = Vec::new();
-                if context && let Some(i) = self.selection {
+                if context && let Some(i) = self.menu_target {
+                    let path = &self.catalog.photos()[i].path;
                     items.extend([
-                        run("打开  Enter", Preview(i)),
-                        Tool::new("复制图片路径  Ctrl+C", Command::Copy),
-                        run("在文件管理器中显示", RevealSelection),
-                        run("移到回收站  Delete", TrashSelection),
+                        run("打开  Enter", PreviewPath(path.clone())),
+                        Tool::new("复制图片路径  Ctrl+C", Command::Copy(Some(path.clone()))),
+                        run("在文件管理器中显示", RevealPath(path.clone())),
+                        run("移到回收站  Delete", TrashPath(path.clone())),
                     ]);
                 }
                 items.push(show("排序", Menu::Sort));
@@ -247,7 +248,7 @@ impl Viewer {
         }
         let has_file = self.current(preview).is_some();
         items.extend([
-            Tool::new("复制图片路径  Ctrl+C", Command::Copy).enabled(has_file),
+            Tool::new("复制图片路径  Ctrl+C", Command::Copy(None)).enabled(has_file),
             run(
                 "在文件管理器中显示",
                 if preview { Reveal } else { RevealSelection },

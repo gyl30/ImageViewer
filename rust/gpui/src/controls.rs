@@ -69,7 +69,7 @@ impl PhotoWindow {
         self.cursor = None;
         match cmd {
             Command::Run(a) => self.dispatch(a, cx),
-            Command::Copy => self.copy_path(cx),
+            Command::Copy(path) => self.copy_path(path.as_deref(), cx),
             Command::Show(menu) => {
                 self.menu_scroll = gpui::ScrollHandle::new();
                 self.menu = Some(Popup { menu, position });

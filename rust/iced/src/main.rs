@@ -60,7 +60,7 @@ enum Message {
     },
     ShowMenu(Popup),
     Dismiss,
-    CopyPath(bool),
+    CopyPath(bool, Option<PathBuf>),
 }
 
 struct Window {
@@ -204,7 +204,7 @@ impl App {
             return Some(Task::none());
         }
         if ctrl && key == "c" {
-            return Some(self.handle(Message::CopyPath(preview)));
+            return Some(self.handle(Message::CopyPath(preview, None)));
         }
         let popup = self.context.filter(|p| p.preview == preview);
         let focus = self
@@ -319,7 +319,7 @@ impl App {
                 | Message::Context { .. }
                 | Message::ShowMenu(_)
                 | Message::Dismiss
-                | Message::CopyPath(_)
+                | Message::CopyPath(..)
         ) {
             self.context = None;
             self.cursor = None;
@@ -385,8 +385,8 @@ impl App {
             }
             Message::ShowMenu(popup) => self.context = Some(popup),
             Message::Dismiss => {}
-            Message::CopyPath(preview) => {
-                if let Some(path) = self.viewer.current(preview) {
+            Message::CopyPath(preview, path) => {
+                if let Some(path) = path.as_deref().or_else(|| self.viewer.current(preview)) {
                     effect = iced::clipboard::write(path.to_string_lossy().into_owned());
                     self.viewer.copied_path(preview);
                 }
@@ -396,8 +396,8 @@ impl App {
                 position,
                 index,
             } => {
-                if !preview && index.is_some() {
-                    self.viewer.dispatch(Action::Select(index));
+                if !preview && let Some(i) = index {
+                    self.viewer.dispatch(Action::SelectContext(i));
                 }
                 self.context = Some(Popup {
                     preview,

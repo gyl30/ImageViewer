@@ -164,7 +164,10 @@ impl App {
             Action::Sort(sort) => {
                 self.settings.sort = sort;
                 if !self.catalog.root.as_os_str().is_empty() {
-                    self.scan(ctx, self.catalog.root.clone());
+                    match self.settings.rescan_folder(&self.catalog.root) {
+                        Ok(()) => self.scan(ctx, self.catalog.root.clone()),
+                        Err(message) => self.notice = Some((Instant::now(), message)),
+                    }
                 }
             }
             Action::ClearCache => {
