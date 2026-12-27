@@ -11,11 +11,15 @@ pub mod viewer;
 pub mod worker;
 
 pub fn file_size(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes} B"),
-        1024..1048576 => format!("{:.1} KB", bytes as f64 / 1024.0),
-        _ => format!("{:.2} MB", bytes as f64 / 1048576.0),
+    if bytes < 1024 {
+        return format!("{bytes} B");
     }
+    if bytes < 1024 * 1024 {
+        let tenths = (bytes * 10 + 512) / 1024;
+        return format!("{}.{} KB", tenths / 10, tenths % 10);
+    }
+    let hundredths = (u128::from(bytes) * 100 + 524_288) / 1_048_576;
+    format!("{}.{:02} MB", hundredths / 100, hundredths % 100)
 }
 
 pub fn startup_path() -> Option<std::path::PathBuf> {

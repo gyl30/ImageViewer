@@ -105,8 +105,17 @@ impl View {
 #[serde(default)]
 pub struct PreviewSettings {
     pub mode: Mode,
+    #[serde(deserialize_with = "slide_seconds")]
     pub seconds: u32,
     pub looping: bool,
+}
+
+fn slide_seconds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(match value.as_u64() {
+        Some(seconds @ 1..=60) => seconds as u32,
+        _ => PreviewSettings::default().seconds,
+    })
 }
 
 impl Default for PreviewSettings {
@@ -115,6 +124,28 @@ impl Default for PreviewSettings {
             mode: Mode::Fit,
             seconds: 3,
             looping: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_intervals_fall_back_without_losing_other_settings() {
+        for seconds in [-1, 0, 1, 60, 61] {
+            let json = serde_json::json!({"seconds": seconds, "looping": true});
+            let settings: PreviewSettings = serde_json::from_value(json).unwrap();
+            assert!(settings.looping);
+            assert_eq!(
+                settings.seconds,
+                if (1..=60).contains(&seconds) {
+                    seconds as u32
+                } else {
+                    3
+                }
+            );
         }
     }
 }

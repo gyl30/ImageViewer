@@ -163,8 +163,7 @@ impl Preview {
     pub fn due(&self, now: Instant, settings: &PreviewSettings) -> bool {
         self.playing
             && self.slide_start.is_some_and(|start| {
-                now.duration_since(start)
-                    >= Duration::from_secs(settings.seconds.clamp(1, 60).into())
+                now.duration_since(start) >= Duration::from_secs(settings.seconds.into())
             })
     }
 

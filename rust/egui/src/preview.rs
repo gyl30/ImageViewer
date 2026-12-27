@@ -64,12 +64,7 @@ impl Slideshow {
         }
         let now = ctx.input(|i| i.time);
         let elapsed = now - *since.get_or_insert(now);
-        let seconds = if (1..=60).contains(&settings.seconds) {
-            settings.seconds
-        } else {
-            3
-        };
-        let interval = f64::from(seconds);
+        let interval = f64::from(settings.seconds);
         if elapsed < interval {
             ctx.request_repaint_after(Duration::from_secs_f64(interval - elapsed));
             return None;

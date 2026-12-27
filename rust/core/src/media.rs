@@ -288,8 +288,14 @@ fn play(
         for result in std::iter::once(Ok(first)).chain(rest) {
             let Ok(frame) = result else { return Ok(()) };
             original.check(path)?;
-            let delay =
-                animated.then(|| Duration::from(frame.delay()).max(Duration::from_millis(10)));
+            let delay = animated.then(|| {
+                let delay = Duration::from(frame.delay());
+                if format == ImageFormat::Gif && delay < Duration::from_millis(20) {
+                    Duration::from_millis(100)
+                } else {
+                    delay
+                }
+            });
             if !emit(Frame {
                 pixels: frame.into_buffer(),
                 delay,

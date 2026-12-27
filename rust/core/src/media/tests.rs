@@ -209,7 +209,7 @@ fn animated_webp_respects_delays_and_loop_limit() {
     let mut data =
         b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\x7f\0\0\x5f\0\0ANIM\x06\0\0\0\0\0\0\0\x01\0"
             .to_vec();
-    for delay in [30, 80] {
+    for delay in [0, 5, 10, 30, 80] {
         data.extend_from_slice(b"ANMF");
         data.extend_from_slice(&(16 + vp8.len() as u32).to_le_bytes());
         data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 127, 0, 0, 95, 0, 0, delay, 0, 0, 0]);
@@ -221,10 +221,10 @@ fn animated_webp_respects_delays_and_loop_limit() {
     let mut delays = Vec::new();
     preview(&path, 1024, |frame| {
         delays.push(frame.delay.unwrap().as_millis());
-        delays.len() < 3
+        delays.len() < 6
     })
     .unwrap();
-    assert_eq!(delays, [30, 80]);
+    assert_eq!(delays, [0, 5, 10, 30, 80]);
 }
 
 #[test]
@@ -242,4 +242,44 @@ fn a_truncated_gif_keeps_its_first_complete_frame() {
     })
     .unwrap();
     assert_eq!(count, 1);
+}
+
+#[test]
+fn short_gif_frames_use_the_qt_playback_delay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fast.gif");
+    let mut encoder = image::codecs::gif::GifEncoder::new(File::create(&path).unwrap());
+    for ms in [0, 10, 20, 30, 100] {
+        let pixels = RgbaImage::from_pixel(2, 2, image::Rgba([ms as u8, 0, 0, 255]));
+        encoder
+            .encode_frame(image::Frame::from_parts(
+                pixels,
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(ms, 1),
+            ))
+            .unwrap();
+    }
+    drop(encoder);
+    let mut delays = Vec::new();
+    full_preview(&path, |frame| {
+        delays.push(frame.delay.unwrap().as_millis());
+        delays.len() < 6
+    })
+    .unwrap();
+    assert_eq!(delays, [100, 100, 20, 30, 100]);
+}
+
+#[test]
+fn file_sizes_round_halfway_values_up() {
+    for (bytes, expected) in [
+        (1023, "1023 B"),
+        (1280, "1.3 KB"),
+        (2304, "2.3 KB"),
+        (1048575, "1024.0 KB"),
+        (1048576, "1.00 MB"),
+        (1179648, "1.13 MB"),
+    ] {
+        assert_eq!(crate::file_size(bytes), expected);
+    }
 }
