@@ -254,6 +254,69 @@ impl Extend<Photo> for Catalog {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn assert_order<const N: usize>(root: &Path, key: SortKey, paths: [&str; N]) {
+        let mut expected = paths.map(|p| root.join(p));
+        for descending in [false, true] {
+            let mut found = Vec::new();
+            scan(
+                root,
+                Sort { key, descending },
+                &AtomicBool::new(false),
+                &mut |batch| {
+                    if let Batch::Images(photos) = batch {
+                        found.extend(photos.into_iter().map(|p| p.path));
+                    }
+                    true
+                },
+            );
+            assert_eq!(found, expected, "{key:?} descending={descending}");
+            expected.reverse();
+        }
+    }
+
+    #[test]
+    fn equal_names_use_case_insensitive_directory_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [
+            "a/same.bmp",
+            "Z/SAME.bmp",
+            "β/same.bmp",
+            "Ω/same.bmp",
+            "\u{10000}/same.bmp",
+            "\u{e000}/same.bmp",
+        ];
+        for path in paths {
+            let file = dir.path().join(path);
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::copy("../../tools/release/fixtures/color.bmp", file).unwrap();
+        }
+        for key in [SortKey::Name, SortKey::Size] {
+            assert_order(dir.path(), key, paths);
+        }
+    }
+
+    #[test]
+    fn modifications_in_the_same_millisecond_use_name_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (file, time) in [
+            ("a.bmp", base + Duration::from_micros(2000)),
+            ("t.bmp", base + Duration::from_micros(700)),
+            ("u.bmp", base + Duration::from_micros(200)),
+        ] {
+            let path = dir.path().join(file);
+            fs::copy("../../tools/release/fixtures/color.bmp", &path).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        assert_order(dir.path(), SortKey::Modified, ["t.bmp", "u.bmp", "a.bmp"]);
+    }
+
     #[test]
     fn sort_modes_skip_hidden_and_corrupt_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -279,29 +342,9 @@ mod tests {
             .unwrap()
             .set_modified(later)
             .unwrap();
-        for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
-            for descending in [false, true] {
-                let mut names = vec![];
-                scan(
-                    root,
-                    Sort { key, descending },
-                    &AtomicBool::new(false),
-                    &mut |b| {
-                        if let Batch::Images(items) = b {
-                            names.extend(items.iter().map(|p| name(&p.path).into_owned()));
-                        }
-                        true
-                    },
-                );
-                let mut expected = match key {
-                    SortKey::Name => ["a2.BMP", "A10.png"],
-                    SortKey::Modified | SortKey::Size => ["A10.png", "a2.BMP"],
-                };
-                if descending {
-                    expected.reverse();
-                }
-                assert_eq!(names, expected, "{key:?} descending={descending}");
-            }
+        assert_order(root, SortKey::Name, ["nested/a2.BMP", "A10.png"]);
+        for key in [SortKey::Modified, SortKey::Size] {
+            assert_order(root, key, ["A10.png", "nested/a2.BMP"]);
         }
     }
 
