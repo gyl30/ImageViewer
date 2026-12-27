@@ -1,5 +1,5 @@
 use super::{Action::*, Viewer};
-use crate::layout::Key;
+use crate::layout::{Key, SelectionScroll, scroll_step};
 
 impl Viewer {
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool, preview: bool) -> bool {
@@ -51,12 +51,12 @@ impl Viewer {
                 Some(i) => Preview(i),
                 None => return false,
             },
-            ("j", false, false) => Scroll(40.),
-            ("k", false, false) => Scroll(-40.),
+            ("j", false, false) => Scroll(scroll_step(self.viewport.height())),
+            ("k", false, false) => Scroll(-scroll_step(self.viewport.height())),
             ("g", false, true) => Scroll(self.layout.height),
             ("g", false, false) => Scroll(-self.layout.height),
-            ("pageup", false, _) => Scroll(-self.viewport.height()),
-            ("pagedown", false, _) => Scroll(self.viewport.height()),
+            ("pageup", false, false) => Scroll(-self.viewport.height()),
+            ("pagedown", false, false) => Scroll(self.viewport.height()),
             (k, false, false) => {
                 let key = match k {
                     "left" | "arrowleft" => Key::ArrowLeft,
@@ -68,7 +68,7 @@ impl Viewer {
                     _ => return false,
                 };
                 if let Some(i) = self.layout.neighbor(self.selection, key, self.viewport) {
-                    self.select(i);
+                    self.select(i, SelectionScroll::Reveal);
                 }
                 return true;
             }

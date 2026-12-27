@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::{Action, catalog::Photo};
-use layout::{Anchor, Layout};
+use layout::{Anchor, Layout, SelectionScroll};
 use thumbnails::{Thumbnails, Tile};
 
 pub struct Gallery {
@@ -17,7 +17,7 @@ pub struct Gallery {
     viewport: Rect,
     anchor: Option<Anchor>,
     selection: Option<usize>,
-    reveal: bool,
+    selection_scroll: Option<SelectionScroll>,
     menu_target: Option<usize>,
 }
 
@@ -29,7 +29,7 @@ impl Gallery {
             viewport: Rect::ZERO,
             anchor: None,
             selection: None,
-            reveal: false,
+            selection_scroll: None,
             menu_target: None,
         })
     }
@@ -40,7 +40,7 @@ impl Gallery {
         self.thumbnails.reset();
         self.selection = None;
         self.menu_target = None;
-        self.reveal = false;
+        self.selection_scroll = None;
         self.anchor = None;
     }
 
@@ -50,7 +50,7 @@ impl Gallery {
 
     pub fn focus(&mut self, index: usize) {
         self.selection = Some(index);
-        self.reveal = true;
+        self.selection_scroll = Some(SelectionScroll::Center);
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -73,7 +73,7 @@ impl Gallery {
         if let Some(selected) = self.selection {
             if index == selected {
                 self.selection = len.checked_sub(1).map(|last| last.min(index));
-                self.reveal = true;
+                self.selection_scroll = Some(SelectionScroll::Reveal);
             } else if index < selected {
                 self.selection = Some(selected - 1);
             }
@@ -102,11 +102,8 @@ impl Gallery {
             offset = anchor.offset(&self.layout, size.y);
         }
         self.viewport = Rect::from_min_size(pos2(0.0, offset), size);
-        if self.reveal {
-            if let Some(i) = self.selection {
-                offset = self.layout.reveal(i, self.viewport);
-            }
-            self.reveal = false;
+        if let (Some(mode), Some(i)) = (self.selection_scroll.take(), self.selection) {
+            offset = mode.offset(&self.layout, i, self.viewport);
         }
         let mut action = None;
         if !blocked && ui.ctx().current_pass_index() == 0 && !egui::Popup::is_any_open(ui.ctx()) {
@@ -211,6 +208,8 @@ impl Gallery {
                 Key::ArrowRight,
                 Key::Home,
                 Key::End,
+                Key::PageUp,
+                Key::PageDown,
                 Key::J,
                 Key::K,
                 Key::G,
@@ -225,8 +224,10 @@ impl Gallery {
         match key? {
             Key::G => *offset = if shift { self.layout.height } else { 0.0 },
             _ if shift => {}
-            Key::J => *offset += 40.0,
-            Key::K => *offset -= 40.0,
+            Key::J => *offset += layout::scroll_step(self.viewport.height()),
+            Key::K => *offset -= layout::scroll_step(self.viewport.height()),
+            Key::PageUp => *offset -= self.viewport.height(),
+            Key::PageDown => *offset += self.viewport.height(),
             Key::Enter | Key::Space => return self.selection.map(Action::Preview),
             Key::Delete => return Some(Action::Trash(photos[self.selection?].path.clone())),
             key => {

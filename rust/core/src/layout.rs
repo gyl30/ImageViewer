@@ -11,6 +11,24 @@ pub enum Key {
     ArrowRight,
 }
 
+pub enum SelectionScroll {
+    Reveal,
+    Center,
+}
+
+impl SelectionScroll {
+    pub fn offset(self, layout: &Layout, index: usize, viewport: Rect) -> f32 {
+        match self {
+            Self::Reveal => layout.reveal(index, viewport),
+            Self::Center => layout.cards[index].center().y - viewport.height() / 2.,
+        }
+    }
+}
+
+pub fn scroll_step(height: f32) -> f32 {
+    (height / 20.).floor().max(1.)
+}
+
 pub const TOOLBAR_HEIGHT: f32 = 48.;
 pub const STATUS_HEIGHT: f32 = 32.;
 pub const CURSOR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);

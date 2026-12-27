@@ -12,7 +12,7 @@ mod tests;
 
 use crate::{
     catalog::{self, Catalog, SortKey, State, name},
-    layout::Layout,
+    layout::{Layout, SelectionScroll},
     platform::{self, Settings},
     source::{Removal, Source},
     thumbnails::Thumbnails,
@@ -134,7 +134,7 @@ pub struct Viewer {
     layout: Layout,
     viewport: Rect,
     selection: Option<usize>,
-    reveal_selection: bool,
+    selection_scroll: Option<SelectionScroll>,
     scroll_delta: f32,
     notice: Option<(Instant, String)>,
     thumbs: Thumbnails<Picture>,
@@ -161,7 +161,7 @@ impl Viewer {
             layout: Layout::default(),
             viewport: Rect::ZERO,
             selection: None,
-            reveal_selection: false,
+            selection_scroll: None,
             scroll_delta: 0.,
             notice: None,
             thumbs: Thumbnails::new(cache)?,
@@ -328,16 +328,15 @@ impl Viewer {
             height.max(1.),
         );
         let viewport = Rect::from_min_size(self.viewport.min, size);
-        let anchor =
-            (!self.reveal_selection && self.viewport.is_positive() && self.viewport != viewport)
-                .then(|| self.layout.anchor(self.viewport, self.selection))
-                .flatten();
+        let anchor = (self.selection_scroll.is_none()
+            && self.viewport.is_positive()
+            && self.viewport != viewport)
+            .then(|| self.layout.anchor(self.viewport, self.selection))
+            .flatten();
         self.layout.update(photos, size.x);
         let mut scroll = self.viewport.top();
-        if std::mem::take(&mut self.reveal_selection)
-            && let Some(i) = self.selection
-        {
-            scroll = self.layout.reveal(i, viewport);
+        if let (Some(mode), Some(i)) = (self.selection_scroll.take(), self.selection) {
+            scroll = mode.offset(&self.layout, i, viewport);
         } else if let Some(a) = anchor {
             scroll = a.offset(&self.layout, size.y);
         }
@@ -383,7 +382,7 @@ impl Viewer {
         }
         self.selection = None;
         self.viewport = Rect::ZERO;
-        self.reveal_selection = false;
+        self.selection_scroll = None;
         self.scroll_delta = 0.;
         self.layout = Layout::default();
         self.thumbs.reset();
@@ -412,12 +411,12 @@ impl Viewer {
         }
     }
 
-    fn select(&mut self, i: usize) {
+    fn select(&mut self, i: usize, scroll: SelectionScroll) {
         if i >= self.catalog.photos().len() {
             return;
         }
         self.selection = Some(i);
-        self.reveal_selection = true;
+        self.selection_scroll = Some(scroll);
         self.scroll_delta = 0.;
     }
 
@@ -426,7 +425,7 @@ impl Viewer {
             return;
         }
         if let Some(index) = source.gallery_index(&self.catalog, i) {
-            self.select(index);
+            self.select(index, SelectionScroll::Center);
         }
         let mut next = Preview::new(source, i, &self.catalog, &self.decoder);
         if let Some(p) = &self.preview {
@@ -453,7 +452,7 @@ impl Viewer {
             if self.selection == Some(i) {
                 self.selection = None;
                 if let Some(last) = self.catalog.photos().len().checked_sub(1) {
-                    self.select(i.min(last));
+                    self.select(i.min(last), SelectionScroll::Reveal);
                 }
             } else if let Some(s) = &mut self.selection
                 && *s > i
@@ -537,7 +536,7 @@ impl Viewer {
             Select(target) => {
                 if target.is_none_or(|i| i < self.catalog.photos().len()) {
                     self.selection = target;
-                    self.reveal_selection = false;
+                    self.selection_scroll = None;
                 }
             }
             Preview(i) => self.show(Source::Gallery, i),

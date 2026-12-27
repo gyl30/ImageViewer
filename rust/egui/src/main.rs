@@ -121,6 +121,15 @@ impl App {
         }
     }
 
+    fn navigate(&mut self, ctx: &Context, index: usize) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.navigate(&self.decoder, ctx, &self.catalog, index);
+            if let Some(i) = viewer.source.gallery_index(&self.catalog, index) {
+                self.gallery.focus(i);
+            }
+        }
+    }
+
     fn remove(&mut self, ctx: &Context, path: &Path) {
         self.settings.images.retain(|p| p != path);
         let removed = self.catalog.remove(path);
@@ -136,7 +145,7 @@ impl App {
         {
             Removal::Keep => {}
             Removal::Close => self.viewer = None,
-            Removal::Navigate(i) => viewer.navigate(&self.decoder, ctx, &self.catalog, i),
+            Removal::Navigate(i) => self.navigate(ctx, i),
         }
     }
 
@@ -167,14 +176,7 @@ impl App {
                 self.notice = Some((Instant::now(), message));
             }
             Action::Preview(index) => self.show(ctx, Source::Gallery, index),
-            Action::Navigate(index) => {
-                if let Some(v) = &mut self.viewer {
-                    v.navigate(&self.decoder, ctx, &self.catalog, index);
-                    if let Some(i) = v.source.gallery_index(&self.catalog, index) {
-                        self.gallery.focus(i);
-                    }
-                }
-            }
+            Action::Navigate(index) => self.navigate(ctx, index),
             Action::ClosePreview => {
                 self.viewer = None;
                 if let Some((id, dialog)) = &mut self.dialog

@@ -44,7 +44,12 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         if name == "c" && ctrl {
             send.send(Event::Copy(preview));
         } else {
-            send.send(Event::Key(name.to_string(), mods, preview));
+            let key = match name.as_str() {
+                "Page_Up" => "pageup",
+                "Page_Down" => "pagedown",
+                key => key,
+            };
+            send.send(Event::Key(key.to_owned(), mods, preview));
         }
         Propagation::Stop
     });
