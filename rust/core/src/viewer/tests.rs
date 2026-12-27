@@ -930,3 +930,46 @@ fn preview_scroll_keys_move_the_image_and_stop_at_its_edges() {
         assert!(v.current(true).unwrap().ends_with("color.bmp"));
     }
 }
+
+#[test]
+fn selected_size_follows_external_changes_without_resorting_the_gallery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    std::fs::copy(fixtures().join("color.png"), &path).unwrap();
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(dir.path().to_owned()));
+    wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+    v.dispatch(Select(Some(0)));
+    let before = v.status_detail(false);
+    v.dispatch(Select(None));
+    assert!(v.status_detail(false).is_empty());
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(2048)
+        .unwrap();
+    v.dispatch(Select(Some(0)));
+    assert_ne!(v.status_detail(false), before);
+    assert!(v.status_detail(false).ends_with("2.0 KB"));
+}
+
+#[test]
+fn missing_trash_target_reports_failure_in_the_owning_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.png");
+    std::fs::copy(fixtures().join("color.png"), &path).unwrap();
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(path.clone()));
+    v.dispatch(Trash);
+    std::fs::remove_file(&path).unwrap();
+    v.dispatch(Respond(true));
+    let failure = v.dialog().unwrap();
+    assert!(failure.preview);
+    assert_eq!(failure.title(), "移到回收站失败");
+    assert!(failure.body().contains("photo.png"));
+    assert_eq!(failure.buttons().len(), 1);
+    assert!(v.key("Enter", false, false, false, true));
+    assert!(v.dialog().is_none());
+    assert_eq!(v.current(true), Some(path.as_path()));
+}
