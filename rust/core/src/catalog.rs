@@ -1,5 +1,6 @@
 use crate::{media, worker::Results};
 use hashbrown::{DefaultHashBuilder, HashTable};
+use icu_casemap::CaseMapper;
 use icu_collator::{
     Collator, CollatorPreferences,
     options::{CollatorOptions, Strength},
@@ -45,7 +46,30 @@ pub struct Photo {
 struct Entry {
     path: PathBuf,
     bytes: u64,
-    modified: SystemTime,
+    sort_value: i128,
+}
+
+fn modified_millis(time: SystemTime) -> i128 {
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i128,
+        Err(e) => -(e.duration().as_millis() as i128),
+    }
+}
+
+fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {
+    let left = a.to_string_lossy();
+    let right = b.to_string_lossy();
+    let mapper = CaseMapper::new();
+    let folded = |c: char| {
+        let mut units = [0; 2];
+        mapper.simple_fold(c).encode_utf16(&mut units);
+        units
+    };
+    left.chars()
+        .map(folded)
+        .cmp(right.chars().map(folded))
+        .then_with(|| left.encode_utf16().cmp(right.encode_utf16()))
+        .then_with(|| a.cmp(b))
 }
 
 pub enum Batch {
@@ -82,7 +106,11 @@ pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Bat
             files.push(Entry {
                 path: entry.into_path(),
                 bytes: info.len(),
-                modified: info.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                sort_value: match sort.key {
+                    SortKey::Name => 0,
+                    SortKey::Modified => info.modified().map_or(0, modified_millis),
+                    SortKey::Size => info.len().into(),
+                },
             });
         }
     }
@@ -95,13 +123,11 @@ pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Bat
     options.strength = Some(Strength::Secondary);
     let collator = Collator::try_new(prefs, options).expect("内置 ICU 排序数据");
     files.sort_unstable_by(|a, b| {
-        let order = match sort.key {
-            SortKey::Name => std::cmp::Ordering::Equal,
-            SortKey::Modified => a.modified.cmp(&b.modified),
-            SortKey::Size => a.bytes.cmp(&b.bytes),
-        }
-        .then_with(|| collator.compare(&name(&a.path), &name(&b.path)))
-        .then_with(|| a.path.cmp(&b.path));
+        let order = a
+            .sort_value
+            .cmp(&b.sort_value)
+            .then_with(|| collator.compare(&name(&a.path), &name(&b.path)))
+            .then_with(|| compare_paths(&a.path, &b.path));
         if sort.descending {
             order.reverse()
         } else {
