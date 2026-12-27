@@ -247,8 +247,8 @@ app=$!
 wait_for focused 'Viewer - color.bmp (128x96) [1/1]'
 preview=$(xdotool getwindowfocus)
 xdotool mousemove 1320 910
-check_image() {
-    sleep 0.4
+image_matches() {
+    focused 'Viewer - color.bmp (128x96) [1/1]' || return 1
     import -window "$preview" -crop 240x240+480+280 -depth 8 rgb:- | python3 -c '
 import sys
 data = sys.stdin.buffer.read()
@@ -258,24 +258,33 @@ def ink(x, y):
     return data[i:i+3] != data[:3]
 w = sum(ink(x, 120) for x in range(240))
 h = sum(ink(120, y) for y in range(240))
+if abs(w-int(sys.argv[2])) > 1 or abs(h-int(sys.argv[3])) > 1:
+    sys.exit(1)
 print(f"{sys.argv[1]} {w}x{h}")
-assert abs(w-int(sys.argv[2])) <= 1 and abs(h-int(sys.argv[3])) <= 1
 ' "$@"
+}
+check_image() {
+    sleep 0.4
+    wait_for image_matches "$@"
 }
 capture_status() {
     import -window "$preview" -crop 355x23+10+772 -depth 8 rgb:- > "$work/$1.rgb"
 }
+status_changed() {
+    capture_status first && ! cmp -s "$work/normal.rgb" "$work/first.rgb"
+}
+status_restored() {
+    capture_status restored && cmp -s "$work/normal.rgb" "$work/restored.rgb"
+}
 check_image 初始 128 96
 capture_status normal
 xdotool key Left
-sleep 0.4
-capture_status first
-if cmp -s "$work/normal.rgb" "$work/first.rgb"; then echo '缺少首张提示'; exit 1; fi
+wait_for status_changed
 sleep 2
-capture_status restored
-cmp "$work/normal.rgb" "$work/restored.rgb"
+wait_for status_restored
 xdotool key --delay 120 ctrl+shift+r ctrl+equal
-check_image 忽略无效组合键 128 96
+sleep 0.4
+image_matches 忽略无效组合键 128 96
 xdotool key --delay 120 ctrl+r ctrl+shift+equal
 check_image 旋转放大 115 154
 xdotool key F5
