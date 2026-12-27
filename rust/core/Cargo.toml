@@ -18,6 +18,7 @@ icu_collator = "2"
 icu_locale_core = "2"
 image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tga", "tiff", "webp"] }
 image-extras = { version = "0.1.1", default-features = false, features = ["xbm", "xpm", "icns", "wbmp"] }
+image-webp = "0.2.5"
 kamadak-exif = "0.6"
 lru = "0.16"
 png = "0.18"

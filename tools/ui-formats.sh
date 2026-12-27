@@ -15,6 +15,51 @@ fi
 binary=$(realpath "$2")
 . tools/viewer-x11.sh
 wait_for wm_ready
+mkdir "$work/orientation"
+cp tests/fixtures/orientation/* "$work/orientation/"
+"$binary" "$work/orientation" &
+app=$!
+wait_for focused ImageViewer
+gallery_ready() {
+    [ "$(find "$XDG_CACHE_HOME" -name '*.thumb' | wc -l)" -eq 8 ]
+}
+wait_for gallery_ready
+xdotool key --delay 140 Home Return
+corners_match() {
+    import -window "$preview" -crop 120x120+340+248 -depth 8 rgb:- | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+if len(data) != 120*120*3:
+    sys.exit(1)
+colors = {(1,0,0): "R", (0,1,0): "G", (0,0,1): "B", (1,1,0): "Y"}
+samples = []
+for y in (45, 75):
+    for x in (45, 75):
+        start = (y*120+x)*3
+        samples.append(colors.get(tuple(c>200 for c in data[start:start+3]), "?"))
+sys.exit(0 if "".join(samples) == sys.argv[1] else 1)
+' "$1"
+}
+for entry in 1.png:RGBY 2.webp:GRYB 3.png:YBGR 4.webp:BYRG \
+             5prefix.webp:RBGY 6.png:BRYG 7.webp:YGBR 8anim.webp:GYRB; do
+    file=${entry%:*}
+    index=$(printf '%s' "$file" | cut -c1)
+    if [ "$index" -gt 1 ]; then xdotool key Right; fi
+    if [ "$index" -lt 5 ]; then size=120x60; else size=60x120; fi
+    wait_for focused "Viewer - $file ($size) [$index/8]"
+    if [ "$index" -eq 1 ]; then
+        preview=$(xdotool getwindowfocus)
+        xdotool windowsize "$preview" 800 600
+    fi
+    wait_for corners_match "${entry#*:}"
+    echo "方向和四角颜色通过 $entry $binary"
+done
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool sleep 0.3 key alt+F4
+wait "$app"
+app=
+
 embedded=$(convert -size 12x8 xc:red PNG32:- | base64 | tr -d '\n')
 cat >"$work/direct.svg" <<EOF
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="80">

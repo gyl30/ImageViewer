@@ -28,6 +28,7 @@ struct Request {
 impl Request {
     fn cache_path(&self, dir: &Path, version: media::FileVersion) -> PathBuf {
         let mut hash = blake3::Hasher::new();
+        hash.update(b"thumbnail-v2");
         hash.update(self.path.as_os_str().as_encoded_bytes());
         hash.update(&version.bytes.to_le_bytes());
         hash.update(&self.width.to_le_bytes());

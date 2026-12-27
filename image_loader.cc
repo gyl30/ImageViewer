@@ -12,14 +12,14 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include "image_loader.h"
+#include "capture_info.h"
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
 
 namespace
 {
-// 5：旧版本写入中断时可能留下残缺文件，升级版本使其失效。
-constexpr int kThumbnailCacheVersion = 5;
+constexpr int kThumbnailCacheVersion = 6;
 constexpr qint64 kMaxDiskCacheBytes = 128LL * 1024 * 1024;
 constexpr int kMaxDiskCacheFiles = 1000;
 constexpr int kCacheRetainPercent = 80;
@@ -198,6 +198,7 @@ void image_loader::load_image_internal(const load_task& current_task)
     reader.setAutoTransform(true);
 
     const QSize source_size = reader.size();
+    const auto orientation = read_orientation(reader, current_task.path);
     const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
 
     if (source_size.isValid())
@@ -209,7 +210,7 @@ void image_loader::load_image_internal(const load_task& current_task)
         if (supports_scaled_size && !current_task.target_size.isEmpty())
         {
             QSize scaled_size = current_task.target_size;
-            if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90))
+            if (orientation.swaps_axes)
             {
                 scaled_size.transpose();
             }
@@ -231,7 +232,7 @@ void image_loader::load_image_internal(const load_task& current_task)
 
     // 解码完成后，自动探测到的格式可能已被清空。
     const QByteArray source_format = reader.format();
-    image = reader.read();
+    image = reader.read().transformed(orientation.correction);
     if (!image.isNull())
     {
         if (!current_task.target_size.isEmpty() &&

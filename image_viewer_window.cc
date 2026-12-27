@@ -133,7 +133,8 @@ std::pair<QImage, QString> load_image_file(const QString& path)
         }
     }
 
-    QImage image = reader.read();
+    const auto orientation = read_orientation(reader, path);
+    QImage image = reader.read().transformed(orientation.correction);
 
     if (image.isNull())
     {
@@ -561,7 +562,7 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
 {
     QFileInfo file_info(path);
     QImageReader reader(path);
-    const QSize source_size = reader.size();
+    QSize source_size = reader.size();
     QString image_format = QString::fromLatin1(reader.format()).toUpper();
     if (image_format.isEmpty())
     {
@@ -570,6 +571,12 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
 
     capture_info info = read_capture_info(path);
     info.fill_missing(reader);
+    const auto native = reader.transformation();
+    if (native.testFlag(QImageIOHandler::TransformationRotate90) ||
+        (native == QImageIOHandler::TransformationNone && info.orientation.m11() == 0))
+    {
+        source_size.transpose();
+    }
 
     QStringList info_parts = {
         file_info.fileName(),
@@ -669,14 +676,14 @@ void image_viewer_window::start_movie(const QString& path)
     connect(movie_,
             &QMovie::frameChanged,
             this,
-            [this, path](int)
+            [this, path, orientation = read_capture_info(path).orientation](int)
             {
                 if (movie_ == nullptr || current_path_ != path)
                 {
                     return;
                 }
 
-                QPixmap pixmap = movie_->currentPixmap();
+                QPixmap pixmap = movie_->currentPixmap().transformed(orientation);
                 if (pixmap.isNull())
                 {
                     return;

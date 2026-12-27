@@ -34,6 +34,28 @@ class tiff_reader
         return entry != 0 ? number<quint32>(entry + 8) : 0;
     }
 
+    QTransform orientation(quint32 ifd) const
+    {
+        constexpr quint16 kOrientation = 0x0112;
+        constexpr quint16 kShort = 3;
+        const quint64 entry = find_entry(ifd, kOrientation, kShort);
+        if (!entry || number<quint32>(entry + 4) != 1)
+        {
+            return {};
+        }
+        switch (number<quint16>(entry + 8))
+        {
+            case 2: return QTransform::fromScale(-1, 1);
+            case 3: return QTransform::fromScale(-1, -1);
+            case 4: return QTransform::fromScale(1, -1);
+            case 5: return QTransform(0, 1, 1, 0, 0, 0);
+            case 6: return QTransform(0, 1, -1, 0, 0, 0);
+            case 7: return QTransform(0, -1, -1, 0, 0, 0);
+            case 8: return QTransform(0, -1, 1, 0, 0, 0);
+            default: return {};
+        }
+    }
+
     QString text(quint32 ifd, quint16 tag) const
     {
         constexpr quint16 kAscii = 2;
@@ -110,6 +132,7 @@ capture_info parse_tiff(const QByteArray& data)
     const quint32 exif = reader.child_ifd(ifd0, kExifIfd);
 
     capture_info info;
+    info.orientation = reader.orientation(ifd0);
     info.make = reader.text(ifd0, kMake);
     info.model = reader.text(ifd0, kModel);
     for (const QString& time : {reader.text(exif, kDateTimeOriginal), reader.text(exif, kDateTimeDigitized), reader.text(ifd0, kDateTime)})
@@ -124,7 +147,7 @@ capture_info parse_tiff(const QByteArray& data)
 }
 
 // 返回首个 Exif 段中的 TIFF 数据。
-QByteArray read_exif_tiff(QIODevice& device)
+QByteArray jpeg_exif(QIODevice& device)
 {
     constexpr uchar kApp1 = 0xE1;
     constexpr uchar kStartOfScan = 0xDA;
@@ -177,6 +200,33 @@ QByteArray read_exif_tiff(QIODevice& device)
     }
     return {};
 }
+
+QByteArray chunked_exif(QFile& file, bool png, qint64 end)
+{
+    constexpr quint32 kMaxExifBytes = 8 * 1024 * 1024;
+    for (int i = 0; i < 4096 && file.pos() <= end - 8; ++i)
+    {
+        const QByteArray header = file.read(8);
+        if (header.size() != 8) { break; }
+        const auto type = png ? header.right(4) : header.left(4);
+        if (png && type == "IEND") { break; }
+        const quint32 size = png ? qFromBigEndian<quint32>(header.constData())
+                                : qFromLittleEndian<quint32>(header.constData() + 4);
+        // PNG 块尾是 CRC，RIFF 奇数字节块末尾有一个填充字节。
+        const qint64 span = qint64{size} + (png ? 4 : size % 2);
+        if (span > end - file.pos()) { break; }
+        if (type == (png ? "eXIf" : "EXIF"))
+        {
+            if (size > kMaxExifBytes) { break; }
+            QByteArray data = file.read(size);
+            if (data.size() != size) { break; }
+            if (data.startsWith(QByteArray("Exif\0\0", 6))) { data.remove(0, 6); }
+            return data;
+        }
+        if (!file.seek(file.pos() + span)) { break; }
+    }
+    return {};
+}
 }    // namespace
 
 capture_info read_capture_info(const QString& path)
@@ -186,7 +236,31 @@ capture_info read_capture_info(const QString& path)
     {
         return {};
     }
-    return parse_tiff(read_exif_tiff(file));
+    const QByteArray header = file.peek(21);
+    if (header.startsWith("\x89PNG\r\n\x1a\n") && file.seek(8))
+    {
+        return parse_tiff(chunked_exif(file, true, file.size()));
+    }
+    if (header.size() == 21 && header.startsWith("RIFF") && header.mid(8, 8) == "WEBPVP8X" &&
+        (header[20] & 0x08) && file.seek(12))
+    {
+        const qint64 end = 8LL + qFromLittleEndian<quint32>(header.constData() + 4);
+        if (end > file.size()) { return {}; }
+        return parse_tiff(chunked_exif(file, false, end));
+    }
+    return parse_tiff(jpeg_exif(file));
+}
+
+image_orientation read_orientation(QImageReader& reader, const QString& path)
+{
+    const auto native = reader.transformation();
+    const auto format = reader.format();
+    if (native != QImageIOHandler::TransformationNone || (format != "png" && format != "webp"))
+    {
+        return {native.testFlag(QImageIOHandler::TransformationRotate90), {}};
+    }
+    const QTransform correction = read_capture_info(path).orientation;
+    return {correction.m11() == 0, correction};
 }
 
 void capture_info::fill_missing(QImageReader& reader)

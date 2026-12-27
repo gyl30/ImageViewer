@@ -173,6 +173,28 @@ class capture_info_test : public QObject
         QCOMPARE(info.time, QString("2024:01:01 01:01:01"));
     }
 
+    void reads_chunk_metadata()
+    {
+        for (const auto* name : {"6.png", "7.webp", "5prefix.webp", "8anim.webp"})
+        {
+            const QString fixture = QString("fixtures/orientation/") + name;
+            QFile file(QFINDTESTDATA(qPrintable(fixture)));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const QByteArray data = file.readAll();
+            const auto info = read(data);
+            QCOMPARE(info.make, QString("Acme"));
+            QCOMPARE(info.model, QString("A12"));
+            QCOMPARE(info.orientation.m11(), 0.);
+            const bool png = data.startsWith("\x89PNG");
+            const auto chunk = data.indexOf(png ? "eXIf" : "EXIF");
+            QVERIFY(chunk > 4);
+            verify_empty(read(data.left(chunk + 10)));
+            QByteArray oversized = data;
+            oversized.replace(chunk + (png ? -4 : 4), 4, QByteArray(4, '\xff'));
+            verify_empty(read(oversized));
+        }
+    }
+
     void skips_other_segments()
     {
         const QByteArray exif = exif_segment(tiff_builder{false}.tiff({ascii(0x010f, "Canon")}, {}));
@@ -236,6 +258,7 @@ class capture_info_test : public QObject
                 const capture_info info = read(jpeg(builder.header(8) + builder.ifd(8, {bad, model})));
                 QCOMPARE(info.make, QString());
                 QCOMPARE(info.time, QString());
+        QVERIFY(info.orientation.isIdentity());
                 QCOMPARE(info.model, QString("D850"));
             }
             verify_empty(read(jpeg(builder.header(offset) + builder.ifd(8, {model}))));
@@ -248,6 +271,7 @@ class capture_info_test : public QObject
         const capture_info info = read(jpeg(builder.header(8) + builder.ifd(8, {ascii(0x010f, "Canon"), {0x8769, kLong, 1, builder.u32(8)}})));
         QCOMPARE(info.make, QString("Canon"));
         QCOMPARE(info.time, QString());
+        QVERIFY(info.orientation.isIdentity());
     }
 
    private:
@@ -263,6 +287,7 @@ class capture_info_test : public QObject
         QCOMPARE(info.make, QString());
         QCOMPARE(info.model, QString());
         QCOMPARE(info.time, QString());
+        QVERIFY(info.orientation.isIdentity());
     }
 
     capture_info read(const QByteArray& bytes)

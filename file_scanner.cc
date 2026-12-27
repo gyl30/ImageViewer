@@ -1,4 +1,5 @@
 #include "file_scanner.h"
+#include "capture_info.h"
 #include <algorithm>
 #include <QCollator>
 #include <QDirIterator>
@@ -136,7 +137,7 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
             {
                 continue;
             }
-            if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90))
+            if (read_orientation(reader, scanned_images[j].path).swaps_axes)
             {
                 size.transpose();
             }

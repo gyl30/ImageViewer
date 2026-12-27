@@ -375,3 +375,52 @@ fn svgz_limits_decompressed_size() {
     let bytes = gzip.finish().unwrap();
     assert_eq!(svg::read(bytes.as_slice()), Err(TOO_LARGE.into()));
 }
+
+#[test]
+fn png_and_webp_exif_controls_every_frame_and_thumbnail() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/orientation");
+    for (name, corners) in [
+        ("1.png", "RGBY"),
+        ("2.webp", "GRYB"),
+        ("3.png", "YBGR"),
+        ("4.webp", "BYRG"),
+        ("5prefix.webp", "RBGY"),
+        ("6.png", "BRYG"),
+        ("7.webp", "YGBR"),
+        ("8anim.webp", "GYRB"),
+    ] {
+        let path = dir.join(name);
+        let size = if name.as_bytes()[0] < b'5' {
+            (120, 60)
+        } else {
+            (60, 120)
+        };
+        assert_eq!(dimensions(&path), Some(size), "{name}");
+        let check = |image: &RgbaImage| {
+            let (w, h) = image.dimensions();
+            let mut colors = String::new();
+            for (x, y) in [(1, 1), (3, 1), (1, 3), (3, 3)] {
+                let [r, g, b, _] = image[(x * w / 4, y * h / 4)].0;
+                colors.push(match (r > 200, g > 200, b > 200) {
+                    (true, false, false) => 'R',
+                    (false, true, false) => 'G',
+                    (false, false, true) => 'B',
+                    (true, true, false) => 'Y',
+                    _ => '?',
+                });
+            }
+            assert_eq!(colors, corners, "{name}");
+        };
+        check(&thumbnail(&path, 60, 60).unwrap());
+        let mut frames = 0;
+        full_preview(&path, |frame| {
+            assert_eq!(frame.pixels.dimensions(), size);
+            assert!(frame.status.contains("Acme A12"), "{name} {}", frame.status);
+            check(&frame.pixels);
+            frames += 1;
+            frames < 2
+        })
+        .unwrap();
+        assert_eq!(frames, if name == "8anim.webp" { 2 } else { 1 });
+    }
+}

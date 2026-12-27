@@ -2,6 +2,7 @@
 #define CAPTURE_INFO_H
 
 #include <QString>
+#include <QTransform>
 
 class QImageReader;
 
@@ -10,11 +11,18 @@ struct capture_info
     QString time;
     QString make;
     QString model;
+    QTransform orientation;
 
     void fill_missing(QImageReader& reader);
 };
 
-// 读取 JPEG 的 EXIF 拍摄信息；格式不符、缺失或损坏的字段返回空字符串。
+struct image_orientation
+{
+    bool swaps_axes;
+    QTransform correction;
+};
+
+image_orientation read_orientation(QImageReader& reader, const QString& path);
 capture_info read_capture_info(const QString& path);
 
 #endif

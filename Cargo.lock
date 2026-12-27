@@ -4517,6 +4517,7 @@ dependencies = [
  "icu_locale_core",
  "image",
  "image-extras",
+ "image-webp",
  "kamadak-exif",
  "lru",
  "mundy",

@@ -59,6 +59,27 @@ fn read_error(e: impl std::fmt::Display) -> String {
     format!("无法读取图片数据：{e}")
 }
 
+fn webp_exif(file: &mut BufReader<File>) -> std::io::Result<Option<exif::Exif>> {
+    let header = file.fill_buf()?;
+    if header.get(12..16) != Some(b"VP8X") || header.get(20).is_none_or(|b| b & 8 == 0) {
+        return Ok(None);
+    }
+    // image 的 WebP 适配器没有暴露元数据分配上限。
+    let data = image_webp::WebPDecoder::new(&mut *file)
+        .ok()
+        .and_then(|mut reader| {
+            reader.set_memory_limit(8 * 1024 * 1024);
+            reader.exif_metadata().ok().flatten()
+        });
+    file.rewind()?;
+    Ok(data.and_then(|mut bytes| {
+        if bytes.starts_with(b"Exif\0\0") {
+            bytes.drain(..6);
+        }
+        exif::Reader::new().read_raw(bytes).ok()
+    }))
+}
+
 impl Source {
     fn open(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(read_error)?;
@@ -101,19 +122,7 @@ impl Source {
             }
             ImageFormat::WebP => {
                 let mut file = reader.into_inner();
-                // 避免根据 RIFF 中不可信的 EXIF 长度直接分配空间。
-                let header = file.fill_buf().map_err(read_error)?;
-                let has_exif = header.get(12..16) == Some(b"VP8X")
-                    && header.get(20).is_some_and(|b| b & 8 != 0);
-                let exif = if has_exif
-                    && file.get_ref().metadata().map_err(read_error)?.len() <= MAX_BYTES
-                {
-                    let data = exif::Reader::new().read_from_container(&mut file).ok();
-                    file.rewind().map_err(read_error)?;
-                    data
-                } else {
-                    None
-                };
+                let exif = webp_exif(&mut file).map_err(read_error)?;
                 let decoder = WebPDecoder::new(file).map_err(read_error)?;
                 let size = decoder.dimensions();
                 let decoder = if decoder.has_animation() {

@@ -580,10 +580,13 @@ void correctness_test::stale_queued_scans()
 
 void correctness_test::exif_orientation_data()
 {
+    QTest::addColumn<QString>("sample");
     QTest::addColumn<int>("orientation");
+    const QStringList samples = {"1.png", "2.webp", "3.png", "4.webp", "5prefix.webp", "6.png", "7.webp", "8anim.webp"};
     for (int i = 1; i <= 8; ++i)
     {
-        QTest::newRow(qPrintable(QString::number(i))) << i;
+        QTest::newRow(qPrintable(QString("jpeg-%1").arg(i))) << QString() << i;
+        QTest::newRow(qPrintable(samples[i - 1])) << samples[i - 1] << i;
     }
 }
 
@@ -591,35 +594,40 @@ void correctness_test::exif_orientation()
 {
     QFETCH(int, orientation);
     QTemporaryDir dir;
-    QImage source(120, 60, QImage::Format_RGB32);
-    for (int y = 0; y < source.height(); ++y)
+    QFETCH(QString, sample);
+    const QString path = dir.filePath(sample.isEmpty() ? "oriented.jpg" : sample);
+    if (!sample.isEmpty())
     {
-        for (int x = 0; x < source.width(); ++x)
-        {
-            const QColor color = y < 30 ? (x < 60 ? Qt::red : Qt::green) : (x < 60 ? Qt::blue : Qt::yellow);
-            source.setPixelColor(x, y, color);
-        }
+        const QString fixture = "fixtures/orientation/" + sample;
+        QVERIFY(QFile::copy(QFINDTESTDATA(qPrintable(fixture)), path));
     }
-    QByteArray jpeg;
-    QBuffer buffer(&jpeg);
-    QVERIFY(buffer.open(QIODevice::WriteOnly));
-    QVERIFY(source.save(&buffer, "JPEG", 100));
-    QByteArray exif = QByteArray::fromHex("ffe1002245786966000049492a000800000001001201030001000000");
-    exif.append(static_cast<char>(orientation));
-    exif.append(QByteArray(7, '\0'));
-    jpeg.insert(2, exif);
-    const QString path = dir.filePath("oriented.jpg");
-    QFile file(path);
-    QVERIFY(file.open(QIODevice::WriteOnly));
-    QCOMPARE(file.write(jpeg), jpeg.size());
-    file.close();
-
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    const QImage expected = reader.read();
-    QVERIFY(!expected.isNull());
+    else
+    {
+        QImage source(120, 60, QImage::Format_RGB32);
+        for (int y = 0; y < source.height(); ++y)
+        {
+            for (int x = 0; x < source.width(); ++x)
+            {
+                const QColor color = y < 30 ? (x < 60 ? Qt::red : Qt::green) : (x < 60 ? Qt::blue : Qt::yellow);
+                source.setPixelColor(x, y, color);
+            }
+        }
+        QByteArray jpeg;
+        QBuffer buffer(&jpeg);
+        QVERIFY(buffer.open(QIODevice::WriteOnly));
+        QVERIFY(source.save(&buffer, "JPEG", 100));
+        QByteArray exif = QByteArray::fromHex("ffe1002245786966000049492a000800000001001201030001000000");
+        exif.append(static_cast<char>(orientation));
+        exif.append(QByteArray(7, '\0'));
+        jpeg.insert(2, exif);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(jpeg), jpeg.size());
+        file.close();
+    }
     const QSize display_size = orientation >= 5 ? QSize(60, 120) : QSize(120, 60);
-    QCOMPARE(expected.size(), display_size);
+    const QColor palette[] = {Qt::red, Qt::green, Qt::blue, Qt::yellow};
+    const char* corners[] = {"0123", "1032", "3210", "2301", "0213", "2031", "3120", "1302"};
 
     file_scanner scanner;
     QSignalSpy batches(&scanner, &file_scanner::images_scanned_batch);
@@ -642,8 +650,8 @@ void correctness_test::exif_orientation()
         {
             const QColor actual = thumbnail.pixelColor(thumbnail.width() * (1 + 2 * corner.x()) / 4,
                                                        thumbnail.height() * (1 + 2 * corner.y()) / 4);
-            const QColor reference = expected.pixelColor(expected.width() * (1 + 2 * corner.x()) / 4,
-                                                         expected.height() * (1 + 2 * corner.y()) / 4);
+            const int index = corner.x() + 2 * corner.y();
+            const QColor reference = palette[corners[orientation - 1][index] - '0'];
             QVERIFY(std::abs(actual.red() - reference.red()) < 10);
             QVERIFY(std::abs(actual.green() - reference.green()) < 10);
             QVERIFY(std::abs(actual.blue() - reference.blue()) < 10);
