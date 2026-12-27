@@ -632,7 +632,7 @@ class performance_probe : public QObject
         if (!wait_idle()) { return 2; }
         QJsonObject checks;
         checks["model_count"] = static_cast<qint64>(window_.scene_->all_models_.size());
-        QCollator collator(QLocale(QLocale::English));
+        QCollator collator{QLocale(QLocale::English)};
         collator.setNumericMode(true);
         collator.setCaseSensitivity(Qt::CaseInsensitive);
         for (int mode = 0; mode < 3; ++mode)
