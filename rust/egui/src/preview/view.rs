@@ -1,38 +1,102 @@
-use eframe::egui::{Color32, Mesh, Rect, TextureId, Vec2, epaint::Vertex};
+use eframe::egui::{
+    Color32, ColorImage, Context, Mesh, Rect, TextureHandle, TextureId, TextureOptions,
+    epaint::Vertex,
+};
 pub use imageviewer_core::view::{Change, Mode, View};
-pub trait MeshView {
-    fn mesh(&mut self, texture: TextureId, area: Rect, size: Vec2) -> Mesh;
+use imageviewer_core::{media::RgbaImage, view::Region};
+
+pub(super) enum PreviewTexture {
+    Single(TextureHandle),
+    Large {
+        pixels: RgbaImage,
+        limit: u32,
+        cached: Option<(Region, TextureHandle)>,
+    },
 }
-impl MeshView for View {
-    fn mesh(&mut self, texture: TextureId, area: Rect, size: Vec2) -> Mesh {
-        let rect = self.bounds(area, size);
-        let mut mesh = Mesh::with_texture(texture);
-        let positions = [
-            rect.left_top(),
-            rect.right_top(),
-            rect.right_bottom(),
-            rect.left_bottom(),
-        ];
-        mesh.vertices.extend(
-            positions
-                .into_iter()
-                .zip(self.uv())
-                .map(|(pos, uv)| Vertex {
-                    pos,
-                    uv,
-                    color: Color32::WHITE,
-                }),
-        );
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        mesh
+
+fn color_image(pixels: &RgbaImage) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied(
+        [pixels.width() as usize, pixels.height() as usize],
+        pixels.as_raw(),
+    )
+}
+
+impl PreviewTexture {
+    pub fn load(ctx: &Context, pixels: RgbaImage, previous: Option<&mut Self>) -> Self {
+        let limit = ctx.input(|i| i.max_texture_side).max(1) as u32;
+        if pixels.width().max(pixels.height()) > limit {
+            return Self::Large {
+                pixels,
+                limit,
+                cached: None,
+            };
+        }
+        let image = color_image(&pixels);
+        if let Some(Self::Single(handle)) = previous {
+            handle.set(image, TextureOptions::LINEAR);
+            Self::Single(handle.clone())
+        } else {
+            Self::Single(ctx.load_texture("preview", image, TextureOptions::LINEAR))
+        }
     }
+
+    pub fn size(&self) -> [usize; 2] {
+        match self {
+            Self::Single(handle) => handle.size(),
+            Self::Large { pixels, .. } => [pixels.width() as usize, pixels.height() as usize],
+        }
+    }
+
+    pub fn mesh(&mut self, ctx: &Context, view: &View, bounds: Rect, viewport: Rect) -> Mesh {
+        match self {
+            Self::Single(handle) => mesh(view, handle.id(), bounds),
+            Self::Large {
+                pixels,
+                limit,
+                cached,
+            } => {
+                let (region, dst) = Region::visible(pixels, bounds, viewport, view.uv());
+                let texture = match cached {
+                    Some((previous, handle)) if *previous == region => handle.id(),
+                    cache => {
+                        let image = color_image(&region.pixels(pixels, *limit));
+                        let handle = ctx.load_texture("preview", image, TextureOptions::LINEAR);
+                        cache.insert((region, handle)).1.id()
+                    }
+                };
+                mesh(view, texture, dst)
+            }
+        }
+    }
+}
+
+fn mesh(view: &View, texture: TextureId, rect: Rect) -> Mesh {
+    let mut mesh = Mesh::with_texture(texture);
+    let positions = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    mesh.vertices.extend(
+        positions
+            .into_iter()
+            .zip(view.uv())
+            .map(|(pos, uv)| Vertex {
+                pos,
+                uv,
+                color: Color32::WHITE,
+            }),
+    );
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    mesh
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{Pos2, pos2, vec2};
+    use eframe::egui::{Pos2, Vec2, pos2, vec2};
 
     #[test]
     fn flip_after_rotation_follows_screen_axes() {
@@ -42,11 +106,8 @@ mod tests {
         view.change(Change::Right, &mut mode, 1., Vec2::ZERO);
         view.change(Change::Horizontal, &mut mode, 1., Vec2::ZERO);
         assert_eq!(view.size(size), vec2(40., 60.));
-        let mesh = view.mesh(
-            TextureId::default(),
-            Rect::from_min_size(Pos2::ZERO, size),
-            view.size(size),
-        );
+        let rect = view.bounds(Rect::from_min_size(Pos2::ZERO, size), view.size(size));
+        let mesh = mesh(&view, TextureId::default(), rect);
         for v in mesh.vertices {
             assert_eq!(v.uv, pos2((v.pos.y + 10.) / 60., (v.pos.x - 10.) / 40.));
         }

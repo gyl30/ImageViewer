@@ -7,10 +7,11 @@ use std::{
 
 use image::{
     AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
-    RgbaImage,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
     metadata::{LoopCount, Orientation},
 };
+
+pub use image::RgbaImage;
 
 mod jpeg;
 mod status;
@@ -232,6 +233,10 @@ impl FileVersion {
             Err(CHANGED.into())
         }
     }
+}
+
+pub fn full_preview(path: &Path, emit: impl FnMut(Frame) -> bool) -> Result<(), String> {
+    preview(path, u32::MAX, emit)
 }
 
 pub fn preview(

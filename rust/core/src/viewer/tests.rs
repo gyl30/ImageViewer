@@ -973,3 +973,34 @@ fn missing_trash_target_reports_failure_in_the_owning_window() {
     assert!(v.dialog().is_none());
     assert_eq!(v.current(true), Some(path.as_path()));
 }
+
+#[test]
+fn panorama_panning_and_flip_show_the_correct_source_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strip.png");
+    let red = image::Rgba([255, 0, 0, 255]);
+    let blue = image::Rgba([0, 0, 255, 255]);
+    image::RgbaImage::from_fn(18000, 4, |x, _| if x < 9000 { red } else { blue })
+        .save(&path)
+        .unwrap();
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(path));
+    v.dispatch(Original);
+    wait_for(&mut v, |v| v.preview(300., 80.).is_some());
+    let sample = |v: &mut Viewer| {
+        let image = v.preview(300., 80.).unwrap().image.unwrap();
+        assert!((300..=302).contains(&image.pixels.width()));
+        assert_eq!(image.pixels.height(), 4);
+        *image.pixels.get_pixel(150, 2)
+    };
+    v.dispatch(Pan(5000., 0.));
+    assert_eq!(sample(&mut v), red);
+    v.dispatch(Pan(-10000., 0.));
+    assert_eq!(sample(&mut v), blue);
+    v.dispatch(FlipH);
+    v.dispatch(Pan(-5000., 0.));
+    assert_eq!(sample(&mut v), red);
+    v.dispatch(Fit);
+    let fitted = v.preview(300., 80.).unwrap();
+    assert_eq!(fitted.image.unwrap().pixels.width(), 8192);
+}

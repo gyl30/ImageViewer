@@ -24,9 +24,8 @@ fn decode(
     ctx: &egui::Context,
     path: PathBuf,
 ) -> Results<Result<media::Frame, String>> {
-    let max = ctx.input(|i| i.max_texture_side) as u32;
     worker.start(crate::repaint(ctx), move |_, send| {
-        if let Err(e) = media::preview(&path, max, |frame| send(Ok(frame))) {
+        if let Err(e) = media::full_preview(&path, |frame| send(Ok(frame))) {
             send(Err(e));
         }
     })

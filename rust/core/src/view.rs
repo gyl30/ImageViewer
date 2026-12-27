@@ -1,3 +1,6 @@
+mod region;
+pub use region::Region;
+
 use emath::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 

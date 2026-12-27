@@ -11,16 +11,17 @@ use std::{
 use crate::{Action, catalog::name, media::Frame};
 use controls::Command;
 use eframe::egui::{
-    self, Align, ColorImage, Context, CursorIcon, Event, Layout, MouseWheelUnit, Panel, Popup,
-    Sense, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
+    self, Align, Context, CursorIcon, Event, Layout, MouseWheelUnit, Panel, Popup, Sense, Ui, Vec2,
+    ViewportCommand,
 };
 use imageviewer_core::layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars};
 use imageviewer_core::view::PreviewSettings;
-use view::{Change, MeshView, Mode, View};
+use view::{Change, Mode, PreviewTexture, View};
+
 enum Content {
     Loading(Instant),
     Image {
-        texture: TextureHandle,
+        texture: PreviewTexture,
         status: String,
     },
     Failed(String),
@@ -106,21 +107,14 @@ pub struct Preview {
 
 impl Preview {
     pub fn loaded(&mut self, ctx: &Context, frame: Frame) {
-        let image = ColorImage::from_rgba_unmultiplied(
-            [
-                frame.pixels.width() as usize,
-                frame.pixels.height() as usize,
-            ],
-            frame.pixels.as_raw(),
-        );
-        if let Content::Image { texture, .. } = &mut self.content {
-            texture.set(image, TextureOptions::LINEAR);
-        } else {
-            self.content = Content::Image {
-                texture: ctx.load_texture("preview", image, TextureOptions::LINEAR),
-                status: frame.status,
-            };
-        }
+        let previous = match &mut self.content {
+            Content::Image { texture, .. } => Some(texture),
+            _ => None,
+        };
+        self.content = Content::Image {
+            texture: PreviewTexture::load(ctx, frame.pixels, previous),
+            status: frame.status,
+        };
     }
 
     pub fn failed(&mut self, error: String) {
@@ -335,7 +329,10 @@ impl Preview {
             command = ctx.input(|i| controls::shortcut(i, fullscreen));
         }
         let size = match &self.content {
-            Content::Image { texture, .. } => texture.size_vec2(),
+            Content::Image { texture, .. } => {
+                let [w, h] = texture.size();
+                Vec2::new(w as f32, h as f32)
+            }
             _ => Vec2::ZERO,
         };
         ui.spacing_mut().item_spacing.y = 0.;
@@ -421,11 +418,10 @@ impl Preview {
         let scale = self.view.scale(mode, size, rect.size());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0., ui.visuals().panel_fill);
-        match &self.content {
+        match &mut self.content {
             Content::Image { texture, .. } => {
-                let mesh = self
-                    .view
-                    .mesh(texture.id(), rect, self.view.size(size) * scale);
+                let bounds = self.view.bounds(rect, self.view.size(size) * scale);
+                let mesh = texture.mesh(ui.ctx(), &self.view, bounds, rect);
                 painter.add(mesh);
             }
             Content::Failed(message) => {

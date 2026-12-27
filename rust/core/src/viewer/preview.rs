@@ -3,7 +3,7 @@ use crate::{
     catalog::{Catalog, name},
     media::{self, Frame},
     source::Source,
-    view::{Change, Mode, PreviewSettings, View},
+    view::{Change, Mode, PreviewSettings, Region, View},
     worker::{Results, Worker},
 };
 use emath::{Pos2, Rect, Vec2, vec2};
@@ -28,6 +28,7 @@ pub(super) struct Preview {
     hint_at: Option<Instant>,
     view: View,
     image: Option<Picture>,
+    cached_region: Option<(Region, Picture)>,
     original: Vec2,
     area: Vec2,
     scale: f32,
@@ -39,7 +40,7 @@ impl Preview {
         let frames = worker.start(
             || {},
             move |_, send| {
-                if let Err(e) = media::preview(&path, 8192, |f| send(Ok(f))) {
+                if let Err(e) = media::full_preview(&path, |f| send(Ok(f))) {
                     send(Err(e));
                 }
             },
@@ -59,6 +60,7 @@ impl Preview {
             hint_at: Some(Instant::now() + Duration::from_millis(200)),
             view: View::default(),
             image: None,
+            cached_region: None,
             original: Vec2::ZERO,
             area: Vec2::ZERO,
             scale: 1.,
@@ -130,6 +132,7 @@ impl Preview {
         match frames.messages.try_recv() {
             Ok(Ok(frame)) => {
                 self.original = vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
+                self.cached_region = None;
                 self.image = Some(Picture::new(oriented(frame.pixels, &self.view)));
                 self.status = frame.status;
                 if let Some(delay) = frame.delay {
@@ -168,9 +171,24 @@ impl Preview {
         let image = self.image.as_ref()?;
         self.scale = self.view.scale(mode, self.original, area);
         let size = self.view.size(self.original) * self.scale;
-        let rect = self
-            .view
-            .bounds(Rect::from_min_size(Pos2::ZERO, area), size);
+        let viewport = Rect::from_min_size(Pos2::ZERO, area);
+        let mut rect = self.view.bounds(viewport, size);
+        const LIMIT: u32 = 8192;
+        let image = if image.pixels.width().max(image.pixels.height()) > LIMIT {
+            let (region, destination) =
+                Region::visible(&image.pixels, rect, viewport, View::default().uv());
+            rect = destination;
+            match &mut self.cached_region {
+                Some((previous, texture)) if *previous == region => texture,
+                cache => {
+                    &cache
+                        .insert((region, Picture::new(region.pixels(&image.pixels, LIMIT))))
+                        .1
+                }
+            }
+        } else {
+            image
+        };
         Some(Card::new(
             self.index,
             rect,
@@ -261,6 +279,7 @@ impl Preview {
             Change::Left | Change::Right | Change::Horizontal | Change::Vertical
         ) && let Some(old) = self.image.take()
         {
+            self.cached_region = None;
             let mut operation = View::default();
             operation.change(change, &mut settings.mode, 1., Vec2::ZERO);
             self.image = Some(Picture::new(oriented(
