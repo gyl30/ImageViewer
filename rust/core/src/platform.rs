@@ -11,6 +11,30 @@ use std::{
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
 
+// winit 0.30 在 X11 上可能把同一滚轮按键的按下和释放都报告成整格滚动。
+#[derive(Default)]
+pub struct X11Wheel {
+    last: Option<([f32; 2], f32, std::time::Instant)>,
+}
+
+impl X11Wheel {
+    pub fn duplicate(&mut self, point: [f32; 2], lines: f32, now: std::time::Instant) -> bool {
+        let previous = self.last.take();
+        if lines.abs() != 1. {
+            return false;
+        }
+        if previous.is_some_and(|(p, delta, at)| {
+            p == point
+                && delta == lines
+                && now.duration_since(at) < std::time::Duration::from_millis(100)
+        }) {
+            return true;
+        }
+        self.last = Some((point, lines, now));
+        false
+    }
+}
+
 fn dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("io.github", "gyl30", "imageviewer-rs")
 }
@@ -238,6 +262,23 @@ pub fn reveal(path: PathBuf) {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn x11_zoom_counts_pairs_but_keeps_motion_and_fractional_steps() {
+        let mut wheel = X11Wheel::default();
+        let time = std::time::Instant::now();
+        let point = [10., 30.];
+        let keep = (0..4).filter(|_| !wheel.duplicate(point, 1., time)).count();
+        assert_eq!(keep, 2);
+        for lines in [0.25, 0.25, 1., -1.] {
+            assert!(!wheel.duplicate(point, lines, time));
+        }
+        assert!(!wheel.duplicate([11., 30.], -1., time));
+        let later = time + std::time::Duration::from_millis(80);
+        assert!(wheel.duplicate([11., 30.], -1., later));
+        assert!(!wheel.duplicate(point, 1., later));
+        assert!(!wheel.duplicate(point, 1., later + std::time::Duration::from_millis(101)));
+    }
 
     #[test]
     fn restoring_a_maximized_window_preserves_its_normal_bounds() {

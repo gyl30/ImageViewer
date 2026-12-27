@@ -3,7 +3,7 @@ use super::{
     view::{Change, Mode},
 };
 use crate::ui::{icon_button, icons, window};
-use eframe::egui::{self, Align, Event, InputState, Key, Layout, PointerButton, Popup, Ui};
+use eframe::egui::{self, Align, Event, Key, Layout, Popup, Ui};
 
 pub(super) enum Command {
     Back,
@@ -24,59 +24,45 @@ pub(super) enum Command {
 
 use Command::*;
 
-pub(super) fn shortcut(input: &InputState, fullscreen: bool) -> Option<Command> {
-    input.events.iter().find_map(|event| {
-        let Event::Key {
-            key,
-            modifiers,
-            pressed: true,
-            ..
-        } = event
-        else {
-            return None;
-        };
-        let ctrl = modifiers.command || modifiers.ctrl;
-        Some(match (key, ctrl, modifiers.shift) {
-            (Key::ArrowLeft | Key::Backspace, _, _) => Previous,
-            (Key::ArrowRight | Key::Space, _, _) => Next,
-            (Key::Home, _, _) => First,
-            (Key::End, _, _) => Last,
-            (Key::Escape, _, _) if fullscreen => Fullscreen,
-            (Key::Escape, _, _) => Back,
-            _ if modifiers.alt => return None,
-            (Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown, false, false) => {
-                Scroll(*key)
-            }
-            (Key::H, true, true) => View(Change::Vertical),
-            (Key::H, true, false) => View(Change::Horizontal),
-            (Key::L, true, false) => View(Change::Left),
-            (Key::R, true, false) => View(Change::Right),
-            (Key::Num0, _, false) => View(Change::Mode(Mode::Fit)),
-            (Key::Num1, true, false) => View(Change::Mode(Mode::Actual)),
-            (Key::Num2, true, false) => View(Change::Mode(Mode::Width)),
-            (Key::Plus, _, _) => View(Change::Zoom(1.2)),
-            (Key::Equals, _, _) if !ctrl || modifiers.shift => View(Change::Zoom(1.2)),
-            (Key::Minus, _, false) => View(Change::Zoom(1. / 1.2)),
-            (Key::H, false, false) => Previous,
-            (Key::L, false, false) => Next,
-            (Key::Q, false, false) => Back,
-            (Key::F11 | Key::F, false, false) => Fullscreen,
-            (Key::F1, false, false) => Help,
-            (Key::F5, false, false) => Play,
-            (Key::Delete, false, false) => Trash,
-            _ => return None,
-        })
+pub(super) fn shortcut(event: &Event, fullscreen: bool) -> Option<Command> {
+    let Event::Key {
+        key,
+        modifiers,
+        pressed: true,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let ctrl = modifiers.command || modifiers.ctrl;
+    Some(match (key, ctrl, modifiers.shift) {
+        (Key::ArrowLeft | Key::Backspace, _, _) => Previous,
+        (Key::ArrowRight | Key::Space, _, _) => Next,
+        (Key::Home, _, _) => First,
+        (Key::End, _, _) => Last,
+        (Key::Escape, _, _) if fullscreen => Fullscreen,
+        (Key::Escape, _, _) => Back,
+        _ if modifiers.alt => return None,
+        (Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown, false, false) => Scroll(*key),
+        (Key::H, true, true) => View(Change::Vertical),
+        (Key::H, true, false) => View(Change::Horizontal),
+        (Key::L, true, false) => View(Change::Left),
+        (Key::R, true, false) => View(Change::Right),
+        (Key::Num0, _, false) => View(Change::Mode(Mode::Fit)),
+        (Key::Num1, true, false) => View(Change::Mode(Mode::Actual)),
+        (Key::Num2, true, false) => View(Change::Mode(Mode::Width)),
+        (Key::Plus, _, _) => View(Change::Zoom(1.2)),
+        (Key::Equals, _, _) if !ctrl || modifiers.shift => View(Change::Zoom(1.2)),
+        (Key::Minus, _, false) => View(Change::Zoom(1. / 1.2)),
+        (Key::H, false, false) => Previous,
+        (Key::L, false, false) => Next,
+        (Key::Q, false, false) => Back,
+        (Key::F11 | Key::F, false, false) => Fullscreen,
+        (Key::F1, false, false) => Help,
+        (Key::F5, false, false) => Play,
+        (Key::Delete, false, false) => Trash,
+        _ => return None,
     })
-}
-
-pub(super) fn pointer(input: &InputState) -> Option<Command> {
-    if input.pointer.button_pressed(PointerButton::Extra1) {
-        Some(Previous)
-    } else if input.pointer.button_pressed(PointerButton::Extra2) {
-        Some(Next)
-    } else {
-        None
-    }
 }
 
 fn mode_label(mode: Mode) -> (&'static [u8], &'static str) {

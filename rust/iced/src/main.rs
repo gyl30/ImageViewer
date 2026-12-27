@@ -342,6 +342,8 @@ impl App {
             Message::PreviewBackend(id, x11) => {
                 if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
                     window.surface.x11 = x11.is_some();
+                    window.surface.wheel_buttons =
+                        x11.is_some() && imageviewer_core::platform::x11::wheel_buttons_only();
                     window.pinch = x11.and_then(x11::Pinch::listen);
                 }
                 return Task::none();

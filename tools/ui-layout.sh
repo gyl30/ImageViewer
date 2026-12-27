@@ -317,6 +317,12 @@ modified_wheel Control_L 4
 check_image 滚轮放大 154 115
 modified_wheel Control_L 5
 check_image 滚轮缩小 128 96
+xdotool key --delay 0 equal equal
+check_image 连续放大 184 138
+xdotool key ctrl+0
+check_image 复位 128 96
+xdotool keydown Control_L sleep 0.1 click --repeat 2 --delay 0 4 sleep 0.1 keyup Control_L
+check_image 连续滚轮放大 184 138
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key alt+F4

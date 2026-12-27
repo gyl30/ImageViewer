@@ -151,7 +151,6 @@ struct Controller {
     viewer: RefCell<Viewer>,
     dirty: Cell<bool>,
     clipboard: RefCell<Option<arboard::Clipboard>>,
-    pending_zoom: Cell<(f32, [f32; 2])>,
 }
 
 impl Controller {
@@ -322,9 +321,7 @@ impl Controller {
                 if !preview {
                     app.act(Action::Scroll(delta));
                 } else if wheel.command() {
-                    let (pending, _) = app.pending_zoom.get();
-                    app.pending_zoom.set((pending - delta, [x, y]));
-                    app.wake();
+                    app.act(Action::ZoomAt(1.2_f32.powf(-delta / 60.), [x, y]));
                 } else if wheel.modifiers.get().shift_key() {
                     app.act(Action::Pan(-delta, 0.));
                 } else if !wheel.modifiers.get().is_empty() {
@@ -399,6 +396,8 @@ impl Controller {
         let weak = screen.as_weak();
         #[cfg(target_os = "linux")]
         let restore_position = Cell::new(None);
+        #[cfg(target_os = "linux")]
+        let mut zoom_lines = imageviewer_core::platform::X11Wheel::default();
         let drop_handled = Cell::new(false);
         screen.window().on_winit_window_event(move |window, event| {
             if !matches!(event, WindowEvent::DroppedFile(_)) {
@@ -452,9 +451,30 @@ impl Controller {
                     );
                 });
             }
+            #[cfg(target_os = "linux")]
+            if preview
+                && native.command()
+                && let WindowEvent::MouseWheel {
+                    delta: slint::winit_030::winit::event::MouseScrollDelta::LineDelta(_, dy),
+                    ..
+                } = event
+                && let Some(point) = native.pointer.get()
+                && window
+                    .with_winit_window(imageviewer_core::platform::x11::window_id)
+                    .flatten()
+                    .is_some()
+                && imageviewer_core::platform::x11::wheel_buttons_only()
+                && zoom_lines.duplicate(point, *dy, std::time::Instant::now())
+            {
+                return EventResult::PreventDefault;
+            }
             let action = match event {
                 // Alt+F4 切换焦点时可能只有修饰键状态更新，没有对应的松键事件。
                 WindowEvent::ModifiersChanged(modifiers) => {
+                    #[cfg(target_os = "linux")]
+                    if native.modifiers.get() != modifiers.state() {
+                        zoom_lines = Default::default();
+                    }
                     native.modifiers.set(modifiers.state());
                     return EventResult::Propagate;
                 }
@@ -711,7 +731,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         viewer: RefCell::new(Viewer::new()?),
         dirty: Cell::new(true),
         clipboard: RefCell::default(),
-        pending_zoom: Cell::default(),
     });
     let mut gallery = Window::new(&app, false)?;
     let mut preview: Option<Window> = None;
@@ -723,13 +742,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_millis(20),
         move || {
             let mut viewer = app.viewer.borrow_mut();
-            let (zoom, point) = app.pending_zoom.take();
-            if zoom != 0. {
-                let factor = 1.2_f32.powf((zoom / 60.).clamp(-1., 1.));
-                viewer.dispatch(Action::ZoomAt(factor, point));
-            }
             let updates = viewer.tick();
-            let dirty = app.dirty.replace(false) || zoom != 0.;
+            let dirty = app.dirty.replace(false);
             if let Err(error) = gallery
                 .refresh(&mut viewer, dirty || updates.gallery)
                 .and_then(|_| {

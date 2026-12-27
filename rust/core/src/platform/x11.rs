@@ -6,6 +6,34 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
+pub fn wheel_buttons_only() -> bool {
+    // winit 把滚动轴和滚轮按钮都映射成 LineDelta。存在滚动轴时保留每个增量。
+    static BUTTONS_ONLY: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| detect_wheel_buttons().unwrap_or(false));
+    *BUTTONS_ONLY
+}
+
+fn detect_wheel_buttons() -> Option<bool> {
+    use x11rb::protocol::xinput::{ConnectionExt, Device, DeviceClassData, ScrollType};
+
+    let (conn, _) = x11rb::connect(None).ok()?;
+    let version = conn.xinput_xi_query_version(2, 1).ok()?.reply().ok()?;
+    if (version.major_version, version.minor_version) < (2, 1) {
+        return Some(true);
+    }
+    let devices = conn
+        .xinput_xi_query_device(Device::ALL)
+        .ok()?
+        .reply()
+        .ok()?;
+    let vertical = devices.infos.iter().filter(|d| d.enabled).any(|device| {
+        device.classes.iter().any(|class| {
+            matches!(&class.data, DeviceClassData::Scroll(axis) if axis.scroll_type == ScrollType::VERTICAL)
+        })
+    });
+    Some(!vertical)
+}
+
 pub fn position(id: u32, scale: f32) -> Option<[f32; 2]> {
     let (conn, _) = x11rb::connect(None).ok()?;
     let root = conn.get_geometry(id).ok()?.reply().ok()?.root;

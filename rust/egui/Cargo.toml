@@ -16,6 +16,7 @@ fontdb = "0.24"
 rfd = "0.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+imageviewer-core = { workspace = true, features = ["x11"] }
 accesskit_unix = "0.21"
 
 [dev-dependencies]

@@ -36,7 +36,7 @@ x11 = ["dep:x11rb", "dep:raw-window-handle"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = { version = "0.6", optional = true }
-x11rb = { version = "0.13", optional = true }
+x11rb = { version = "0.13", optional = true, features = ["xinput"] }
 
 [lints]
 workspace = true

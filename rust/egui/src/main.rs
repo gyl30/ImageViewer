@@ -317,6 +317,11 @@ impl eframe::App for App {
         if let Some(action) = ui::window::frame(ui, |ui| self.gallery_ui(ui)) {
             self.dispatch(ui.ctx(), ViewportId::ROOT, action);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(session) = &mut self.viewer {
+            session.view.wheel_buttons =
+                platform::x11::window_id(_frame).is_some() && platform::x11::wheel_buttons_only();
+        }
         if let Some(action) = self.preview_ui(ui.ctx()) {
             self.dispatch(ui.ctx(), preview_id(), action);
         }

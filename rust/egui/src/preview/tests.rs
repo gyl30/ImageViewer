@@ -14,7 +14,15 @@ struct Window {
 
 impl Window {
     fn update(&mut self, time: f64, key: Option<Key>) -> (Option<Action>, Vec<ViewportCommand>) {
+        self.events(
+            time,
+            key.into_iter().map(|k| press(k, Modifiers::NONE)).collect(),
+        )
+    }
+
+    fn events(&mut self, time: f64, events: Vec<Event>) -> (Option<Action>, Vec<ViewportCommand>) {
         let mut raw = RawInput {
+            events,
             time: Some(time),
             screen_rect: self
                 .width
@@ -22,15 +30,6 @@ impl Window {
             ..Default::default()
         };
         raw.viewports.get_mut(&ViewportId::ROOT).unwrap().fullscreen = Some(self.fullscreen);
-        if let Some(key) = key {
-            raw.events.push(Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            });
-        }
         let mut result = None;
         let output = self.ctx.run_ui(raw, |ui| {
             result = self.preview.ui(
@@ -49,6 +48,149 @@ impl Window {
     }
 }
 
+fn press(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn rapid_navigation_uses_each_press_and_never_targets_the_previous_file_for_deletion() {
+    let mut window = Window::default();
+    window.update(0., None);
+    let next = press(Key::ArrowRight, Modifiers::NONE);
+    let delete = press(Key::Delete, Modifiers::NONE);
+    assert!(matches!(
+        window.events(1., vec![next.clone(), next, delete]).0,
+        Some(Action::Navigate(2))
+    ));
+    let end = press(Key::End, Modifiers::NONE);
+    let previous = press(Key::ArrowLeft, Modifiers::NONE);
+    assert!(matches!(
+        window.events(2., vec![end, previous]).0,
+        Some(Action::Navigate(1))
+    ));
+}
+
+#[test]
+fn rapid_rotation_and_flip_follow_screen_axes_in_press_order() {
+    let mut window = Window::default();
+    window.preview.loaded(
+        &window.ctx,
+        Frame {
+            pixels: image::RgbaImage::new(128, 96),
+            delay: None,
+            status: String::new(),
+        },
+    );
+    window.update(0., None);
+    window.events(
+        1.,
+        vec![
+            press(Key::R, Modifiers::CTRL),
+            press(Key::H, Modifiers::CTRL),
+        ],
+    );
+    assert_eq!(
+        window.preview.view.uv(),
+        [
+            egui::pos2(0., 0.),
+            egui::pos2(0., 1.),
+            egui::pos2(1., 1.),
+            egui::pos2(1., 0.)
+        ]
+    );
+}
+
+#[test]
+fn rapid_zoom_keeps_each_key_press_and_wheel_notch() {
+    let mut window = Window {
+        width: Some(800.),
+        ..Default::default()
+    };
+    window.preview.loaded(
+        &window.ctx,
+        Frame {
+            pixels: image::RgbaImage::new(128, 96),
+            delay: None,
+            status: String::new(),
+        },
+    );
+    window.update(0., None);
+    let zoom = press(Key::Equals, Modifiers::NONE);
+    let wheel = Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: egui::vec2(0., 1.),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::CTRL,
+    };
+    for (i, events) in [
+        vec![zoom.clone(), zoom],
+        vec![
+            Event::PointerMoved(egui::pos2(400., 300.)),
+            wheel.clone(),
+            wheel,
+        ],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        window.update(1. + 2. * i as f64, Some(Key::Num0));
+        window.events(2. + 2. * i as f64, events);
+        let scale = window.preview.view.scale(
+            window.settings.mode,
+            egui::vec2(128., 96.),
+            egui::vec2(800., 520.),
+        );
+        assert_eq!(zoom_label(scale), "144%");
+    }
+}
+
+#[test]
+fn x11_zoom_counts_notches_and_keeps_interleaved_key_presses() {
+    let mut window = Window::default();
+    window.preview.wheel_buttons = true;
+    window.preview.loaded(
+        &window.ctx,
+        Frame {
+            pixels: image::RgbaImage::new(128, 96),
+            delay: None,
+            status: String::new(),
+        },
+    );
+    window.update(0., None);
+    let line = |dy| Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: egui::vec2(0., dy),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::CTRL,
+    };
+    let reset = press(Key::Num0, Modifiers::NONE);
+    for (i, (events, percent)) in [
+        (vec![line(1.), line(1.)], "120%"),
+        (vec![line(1.), line(1.), line(1.), line(1.)], "144%"),
+        (vec![line(1.), line(1.), line(-1.), line(-1.)], "100%"),
+        (vec![line(1.), reset.clone(), line(-1.)], "83%"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut batch = vec![Event::PointerMoved(egui::pos2(50., 90.)), reset.clone()];
+        batch.extend(events);
+        window.events(1. + i as f64, batch);
+        let scale = window.preview.view.scale(
+            window.settings.mode,
+            egui::vec2(128., 96.),
+            egui::vec2(800., 520.),
+        );
+        assert_eq!(zoom_label(scale), percent);
+    }
+}
+
 #[test]
 fn horizontal_control_wheel_pans_without_switching_to_manual_zoom() {
     let mut preview = Preview::default();
@@ -59,7 +201,9 @@ fn horizontal_control_wheel_pans_without_switching_to_manual_zoom() {
         phase: egui::TouchPhase::Move,
         modifiers: Modifiers::CTRL,
     });
-    assert!(preview.wheel(&input, egui::vec2(200., 0.)).is_none());
+    let mut commands = Vec::new();
+    preview.input_commands(&input, false, Some(egui::vec2(200., 0.)), &mut commands);
+    assert!(commands.is_empty());
     assert_eq!(preview.view.offset, egui::vec2(30., 0.));
 }
 

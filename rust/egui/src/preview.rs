@@ -88,6 +88,8 @@ impl Slideshow {
 
 #[derive(Default)]
 pub struct Preview {
+    pub wheel_buttons: bool,
+    zoom_lines: imageviewer_core::platform::X11Wheel,
     content: Content,
     title: String,
     view: View,
@@ -120,6 +122,7 @@ impl Preview {
         self.content = Content::default();
         self.view = View::default();
         self.notice = None;
+        self.zoom_lines = Default::default();
         self.wheel_remainder = 0.;
         if self.slideshow.playing() {
             self.slideshow = Slideshow::Playing { since: None };
@@ -178,14 +181,14 @@ impl Preview {
         }
     }
 
-    fn pointer(&mut self, response: &egui::Response, overflow: Vec2) -> Option<Command> {
+    fn pointer_over_image(&mut self, response: &egui::Response) -> bool {
         if response.dragged_by(egui::PointerButton::Primary) {
             self.view.offset += response.drag_delta();
             response.ctx.set_cursor_icon(CursorIcon::Grabbing);
-            return None;
+            return false;
         }
         if !response.hovered() {
-            return None;
+            return false;
         }
         let hidden = self
             .last_motion
@@ -195,18 +198,42 @@ impl Preview {
         } else {
             CursorIcon::Grab
         });
-        if response.double_clicked() {
-            return Some(Command::View(Change::ToggleSize));
-        }
-        response
-            .ctx
-            .input(|i| controls::pointer(i).or_else(|| self.wheel(i, overflow)))
+        true
     }
 
-    fn wheel(&mut self, input: &egui::InputState, overflow: Vec2) -> Option<Command> {
+    fn input_commands(
+        &mut self,
+        input: &egui::InputState,
+        fullscreen: bool,
+        overflow: Option<Vec2>,
+        commands: &mut Vec<Command>,
+    ) {
+        let now = Instant::now();
+        let mut point = input.pointer.hover_pos().unwrap_or_default();
         for event in &input.events {
+            if let Some(command) = controls::shortcut(event, fullscreen) {
+                commands.push(command);
+                continue;
+            }
+            let Some(overflow) = overflow else { continue };
+            if let Event::PointerMoved(position) = event {
+                point = *position;
+            }
+            if let Event::PointerButton {
+                button,
+                pressed: true,
+                ..
+            } = event
+            {
+                match button {
+                    egui::PointerButton::Extra1 => commands.push(Command::Previous),
+                    egui::PointerButton::Extra2 => commands.push(Command::Next),
+                    _ => {}
+                }
+            }
             if let Event::Zoom(factor) = event {
-                return Some(Command::View(Change::Zoom(*factor)));
+                commands.push(Command::View(Change::Zoom(*factor)));
+                continue;
             }
             let Event::MouseWheel {
                 unit,
@@ -222,7 +249,14 @@ impl Preview {
                 MouseWheelUnit::Line | MouseWheelUnit::Page => *delta,
             };
             if turns.y != 0. && (modifiers.ctrl || modifiers.command) {
-                return Some(Command::View(Change::Zoom(1.2_f32.powf(turns.y))));
+                if self.wheel_buttons
+                    && matches!(unit, MouseWheelUnit::Line)
+                    && self.zoom_lines.duplicate([point.x, point.y], turns.y, now)
+                {
+                    continue;
+                }
+                commands.push(Command::View(Change::Zoom(1.2_f32.powf(turns.y))));
+                continue;
             }
             if overflow.max_elem() > 0.5 || !modifiers.is_none() {
                 self.wheel_remainder = 0.;
@@ -242,7 +276,7 @@ impl Preview {
                 if self.wheel_remainder.abs() >= 1. {
                     self.last_page = Some(Instant::now());
                     self.wheel_remainder = 0.;
-                    return Some(if turns.y > 0. {
+                    commands.push(if turns.y > 0. {
                         Command::Previous
                     } else {
                         Command::Next
@@ -250,7 +284,6 @@ impl Preview {
                 }
             }
         }
-        None
     }
 
     fn status(&mut self, ui: &mut Ui, scale: f32) {
@@ -320,9 +353,6 @@ impl Preview {
                     });
                 });
         }
-        if interactive && command.is_none() && !Popup::is_any_open(&ctx) {
-            command = ctx.input(|i| controls::shortcut(i, fullscreen));
-        }
         let size = match &self.content {
             Content::Image { texture, .. } => {
                 let [w, h] = texture.size();
@@ -345,19 +375,37 @@ impl Preview {
                 });
             });
         }
-        if interactive && command.is_none() {
-            let overflow = self.view.size(size) * scale - available;
-            command = self.pointer(&response, overflow);
+        let mut commands = Vec::new();
+        if interactive && command.is_none() && !Popup::is_any_open(&ctx) {
+            let hovered = self.pointer_over_image(&response);
+            let overflow = hovered.then(|| self.view.size(size) * scale - available);
+            ctx.input(|i| self.input_commands(i, fullscreen, overflow, &mut commands));
+            if hovered && response.double_clicked() {
+                commands.push(Command::View(Change::ToggleSize));
+            }
         }
-        let waiting =
-            !interactive || matches!(self.content, Content::Loading(_)) || Popup::is_any_open(&ctx);
-        let command = command.or_else(|| {
-            self.slideshow
-                .advance(&ctx, settings, index, count, waiting)
-        });
-        let mut action = None;
-        if let Some(command) = command {
+        if commands.is_empty() {
+            let waiting = !interactive
+                || matches!(self.content, Content::Loading(_))
+                || Popup::is_any_open(&ctx);
+            commands.extend(command.or_else(|| {
+                self.slideshow
+                    .advance(&ctx, settings, index, count, waiting)
+            }));
+        }
+        if !commands.is_empty() {
             ctx.request_repaint();
+        }
+        let mut action = None;
+        for command in commands {
+            let index = match (&action, &command) {
+                (None, _) => index,
+                (
+                    Some(Action::Navigate(next)),
+                    Command::First | Command::Last | Command::Next | Command::Previous,
+                ) => *next,
+                _ => break,
+            };
             match command {
                 Command::Scroll(key) => {
                     use egui::Key;
@@ -377,6 +425,7 @@ impl Preview {
                     if matches!(change, Change::Mode(_))
                         || matches!(self.content, Content::Image { .. })
                     {
+                        let scale = self.view.scale(settings.mode, size, available);
                         self.view.change(change, &mut settings.mode, scale, anchor);
                     }
                 }

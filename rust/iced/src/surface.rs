@@ -34,6 +34,7 @@ fn rect(card: &Card) -> Rectangle {
 pub struct Surface {
     pub auto_hide_cursor: bool,
     pub x11: bool,
+    pub wheel_buttons: bool,
     pub scroll: Option<GalleryScroll>,
     pub pointer: Cell<Option<[f32; 2]>>,
     preview: bool,
@@ -47,6 +48,7 @@ impl Surface {
             preview,
             auto_hide_cursor: false,
             x11: false,
+            wheel_buttons: false,
             scroll: None,
             pointer: Cell::default(),
             cards: Vec::new(),
@@ -150,7 +152,7 @@ pub struct Input {
     last_click: Option<(Point, Instant)>,
     drag: Option<Drag>,
     modifiers: keyboard::Modifiers,
-    last_zoom_line: Option<(Point, f32, Instant)>,
+    zoom_lines: imageviewer_core::platform::X11Wheel,
 }
 
 impl canvas::Program<Message> for Surface {
@@ -188,7 +190,7 @@ impl canvas::Program<Message> for Surface {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 if state.modifiers != *modifiers {
                     state.modifiers = *modifiers;
-                    state.last_zoom_line = None;
+                    state.zoom_lines = Default::default();
                 }
                 return None;
             }
@@ -243,16 +245,13 @@ impl canvas::Program<Message> for Surface {
                         Action::Scroll(down)
                     } else if state.modifiers.command() || state.modifiers.control() {
                         let point = cursor.position_in(bounds)?;
-                        let previous = state.last_zoom_line.take();
-                        if self.x11
-                            && matches!(delta, ScrollDelta::Lines { y, .. } if y.abs() == 1.)
+                        if self.wheel_buttons
+                            && let ScrollDelta::Lines { y, .. } = delta
+                            && state
+                                .zoom_lines
+                                .duplicate([point.x, point.y], *y, Instant::now())
                         {
-                            if previous.is_some_and(|(p, d, t)| {
-                                p == point && d == down && t.elapsed() < Duration::from_millis(2)
-                            }) {
-                                return Some(canvas::Action::capture());
-                            }
-                            state.last_zoom_line = Some((point, down, Instant::now()));
+                            return Some(canvas::Action::capture());
                         }
                         Action::ZoomAt(1.2_f32.powf(-down / 60.), [point.x, point.y])
                     } else if state.modifiers.shift() {
