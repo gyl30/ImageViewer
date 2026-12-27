@@ -896,3 +896,37 @@ fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
     v.dialog_key(false, "escape");
     assert!(v.current(false).unwrap().ends_with("color.bmp"));
 }
+
+#[test]
+fn stale_recent_entries_do_not_steal_the_first_shortcut() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut v = gallery();
+    v.dispatch(Open(tmp.path().to_owned()));
+    tmp.close().unwrap();
+    let items = v.menu(Menu::Recent, false, 500.);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].command, Command::Run(Open(fixtures())));
+    assert!(v.key("1", false, false, true, false));
+    wait_for(&mut v, |v| v.gallery(1200., 800.).len() == 5);
+    v.dispatch(Preview(1));
+    assert!(!v.key("1", false, false, true, true));
+    assert!(!v.key("1", true, false, true, false));
+}
+
+#[test]
+fn preview_scroll_keys_move_the_image_and_stop_at_its_edges() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    v.dispatch(Original);
+    wait_for(&mut v, |v| v.preview(64., 40.).is_some());
+    for (key, y) in [
+        ("down", -30.),
+        ("up", -28.),
+        ("pagedown", -56.),
+        ("pageup", -16.),
+    ] {
+        assert!(v.key(key, false, false, false, true));
+        assert_eq!(v.preview(64., 40.).unwrap().y, y);
+        assert!(v.current(true).unwrap().ends_with("color.bmp"));
+    }
+}
