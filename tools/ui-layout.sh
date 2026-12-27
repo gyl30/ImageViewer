@@ -129,9 +129,8 @@ esac
 xdotool key Escape
 wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
 sleep 0.3
-xdotool key F11
+xdotool key F11 mousemove 720 650
 wait_for fullscreen
-xdotool mousemove 720 650
 sleep 0.6
 
 check_bars() {
