@@ -76,6 +76,8 @@ proptest::proptest! {
         let mut encoder = png::Encoder::new(File::create(&path)?, 1, 1);
         let model = if include_make { format!("{make} X{number}") } else { format!("X{number}") };
         let time = "2024:01:02 03:04:05";
+        encoder.add_text_chunk("DateTimeOriginal".into(), "0000:00:00 00:00:00".into())?;
+        encoder.add_text_chunk("DateTimeDigitized".into(), "    :  :     :  :  ".into())?;
         encoder.add_text_chunk("DateTime".into(), time.into())?;
         encoder.add_itxt_chunk("Make".into(), make.clone())?;
         encoder.add_ztxt_chunk("Model".into(), model)?;

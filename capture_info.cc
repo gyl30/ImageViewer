@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <QByteArray>
 #include <QFile>
+#include <QImageReader>
 #include <QtEndian>
 
 namespace
@@ -186,4 +187,23 @@ capture_info read_capture_info(const QString& path)
         return {};
     }
     return parse_tiff(read_exif_tiff(file));
+}
+
+void capture_info::fill_missing(QImageReader& reader)
+{
+    if (time.isEmpty())
+    {
+        for (const char* key : {"DateTimeOriginal", "DateTimeDigitized", "DateTime"})
+        {
+            const QString value = reader.text(QString::fromLatin1(key)).trimmed();
+            if (is_known_time(value))
+            {
+                time = value;
+                break;
+            }
+        }
+    }
+    if (make.isEmpty()) { make = reader.text("Make").trimmed(); }
+    if (model.isEmpty()) { model = reader.text("Model").trimmed(); }
+    if (model.isEmpty()) { model = reader.text("CameraModelName").trimmed(); }
 }

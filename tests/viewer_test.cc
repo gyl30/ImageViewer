@@ -734,6 +734,8 @@ void viewer_test::status_shows_png_text()
     const QString path = dir_.filePath("text.png");
     QImage image(40, 20, QImage::Format_RGB32);
     image.fill(Qt::blue);
+    image.setText("DateTimeOriginal", "0000:00:00 00:00:00");
+    image.setText("DateTimeDigitized", "    :  :     :  :  ");
     image.setText("DateTime", "2024:01:02 03:04:05");
     image.setText("Make", "Abc");
     image.setText("Model", "X10");

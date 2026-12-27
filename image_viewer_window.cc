@@ -568,28 +568,8 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
         image_format = file_info.suffix().toUpper();
     }
 
-    const auto first_text =
-        [&reader](const QString& captured, std::initializer_list<const char*> keys)
-    {
-        if (!captured.isEmpty())
-        {
-            return captured;
-        }
-        for (const char* key : keys)
-        {
-            const QString value = reader.text(QString::fromLatin1(key)).trimmed();
-            if (!value.isEmpty())
-            {
-                return value;
-            }
-        }
-        return QString();
-    };
-
-    const capture_info info = read_capture_info(path);
-    const QString capture_time = first_text(info.time, {"DateTimeOriginal", "DateTimeDigitized", "DateTime"});
-    const QString camera_make = first_text(info.make, {"Make"});
-    const QString camera_model = first_text(info.model, {"Model", "CameraModelName"});
+    capture_info info = read_capture_info(path);
+    info.fill_missing(reader);
 
     QStringList info_parts = {
         file_info.fileName(),
@@ -597,25 +577,25 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
         QString("%1x%2").arg(image_size.width()).arg(image_size.height()),
         file_size_text(file_info.size())};
 
-    if (!capture_time.isEmpty())
+    if (!info.time.isEmpty())
     {
-        info_parts.append(capture_time);
+        info_parts.append(info.time);
     }
 
-    if (!camera_model.isEmpty())
+    if (!info.model.isEmpty())
     {
-        if (!camera_make.isEmpty() && !camera_model.startsWith(camera_make, Qt::CaseInsensitive))
+        if (!info.make.isEmpty() && !info.model.startsWith(info.make, Qt::CaseInsensitive))
         {
-            info_parts.append(QString("%1 %2").arg(camera_make, camera_model));
+            info_parts.append(QString("%1 %2").arg(info.make, info.model));
         }
         else
         {
-            info_parts.append(camera_model);
+            info_parts.append(info.model);
         }
     }
-    else if (!camera_make.isEmpty())
+    else if (!info.make.isEmpty())
     {
-        info_parts.append(camera_make);
+        info_parts.append(info.make);
     }
 
     if (source_size.isValid() && source_size != image_size)
