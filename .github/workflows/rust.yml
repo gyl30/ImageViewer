@@ -59,6 +59,7 @@ jobs:
           tools/ui-parity.sh
           tools/ui-theme.sh
           tools/ui-layout.sh
+          tools/ui-gallery.sh
       - name: 构建 Rust 候选包
         if: github.event_name == 'workflow_dispatch'
         run: |
