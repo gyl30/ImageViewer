@@ -10,6 +10,7 @@ iced = { version = "0.14", features = ["image-without-codecs", "canvas", "tokio"
 bytes = "1.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xinput"] }
 accesskit = "0.24"
 accesskit_unix = "0.22"
 

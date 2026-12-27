@@ -1,9 +1,12 @@
 #[cfg(target_os = "linux")]
 mod accessibility;
 mod input;
+mod pinch;
 mod style;
 mod surface;
 mod toolbar;
+#[cfg(target_os = "linux")]
+mod x11;
 
 use std::{cell::Cell, path::PathBuf, time::Duration};
 
@@ -39,7 +42,7 @@ enum Message {
     #[cfg(target_os = "linux")]
     Accessibility(window::Id, accessibility::Event),
     #[cfg(target_os = "linux")]
-    PreviewBackend(window::Id, bool),
+    PreviewBackend(window::Id, Option<u32>),
     Tick,
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -72,6 +75,8 @@ struct Window {
     bars: BarHeights,
     #[cfg(target_os = "linux")]
     restore_position: Option<[f32; 2]>,
+    #[cfg(target_os = "linux")]
+    pinch: Option<x11::Pinch>,
 }
 
 impl Window {
@@ -103,7 +108,7 @@ impl Window {
             #[cfg(target_os = "linux")]
             if preview {
                 let backend = window::run(id, move |handle| {
-                    let x11 = imageviewer_core::platform::x11::window_id(handle).is_some();
+                    let x11 = imageviewer_core::platform::x11::window_id(handle);
                     Message::PreviewBackend(id, x11)
                 });
                 return Task::batch([mode, backend]);
@@ -125,6 +130,8 @@ impl Window {
                 bars: BarHeights::for_window(preview),
                 #[cfg(target_os = "linux")]
                 restore_position: None,
+                #[cfg(target_os = "linux")]
+                pinch: None,
             },
             task,
         )
@@ -334,7 +341,8 @@ impl App {
             #[cfg(target_os = "linux")]
             Message::PreviewBackend(id, x11) => {
                 if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
-                    window.surface.x11 = x11;
+                    window.surface.x11 = x11.is_some();
+                    window.pinch = x11.and_then(x11::Pinch::listen);
                 }
                 return Task::none();
             }
@@ -410,6 +418,16 @@ impl App {
                 });
             }
             Message::Tick => {
+                #[cfg(target_os = "linux")]
+                if let Some(window) = &mut self.preview
+                    && let Some(factor) = window.pinch.as_mut().and_then(x11::Pinch::poll)
+                    && let Some(point) = window.surface.pointer.get()
+                    && self.context.is_none()
+                    && self.viewer.dialog().is_none()
+                {
+                    self.viewer.dispatch(Action::ZoomAt(factor, point));
+                    self.refresh_preview();
+                }
                 let updates = self.viewer.tick();
                 if !updates.gallery && !updates.preview {
                     return Task::none();

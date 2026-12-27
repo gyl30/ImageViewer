@@ -4554,6 +4554,7 @@ dependencies = [
  "bytes",
  "iced",
  "imageviewer-core",
+ "x11rb",
 ]
 
 [[package]]

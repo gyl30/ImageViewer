@@ -145,6 +145,7 @@ enum Drag {
 
 #[derive(Default)]
 pub struct Input {
+    contacts: crate::pinch::Contacts,
     hide_at: Option<Instant>,
     last_click: Option<(Point, Instant)>,
     drag: Option<Drag>,
@@ -183,6 +184,7 @@ impl canvas::Program<Message> for Surface {
             }
         }
         let action = match event {
+            Event::Touch(event) if self.preview => state.contacts.update(*event, bounds)?,
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 if state.modifiers != *modifiers {
                     state.modifiers = *modifiers;

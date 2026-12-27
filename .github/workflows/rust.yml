@@ -42,6 +42,9 @@ jobs:
       - run: cargo build --locked ${{ env.PACKAGES }}
       - run: cargo clippy --locked ${{ env.PACKAGES }} --all-targets -- -D warnings
       - run: cargo test --locked ${{ env.PACKAGES }}
+      - name: 检查 iced 预览窗口的 XInput 捏合订阅
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test --locked --workspace -- --ignored subscribes_only_on_the_preview_window
       - name: 在虚拟桌面测试五个界面
         if: runner.os == 'Linux'
         run: tools/rust-smoke.sh --all
