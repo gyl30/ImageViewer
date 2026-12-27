@@ -14,12 +14,11 @@ use iced::{
 };
 use imageviewer_core::{
     icons,
+    layout::BarHeights,
     viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
 };
 use surface::Surface;
 use toolbar::Popup;
-
-use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let viewer = Cell::new(Some(Viewer::new()?));
@@ -65,6 +64,7 @@ struct Window {
     id: window::Id,
     size: Size,
     surface: Surface,
+    bars: BarHeights,
     #[cfg(target_os = "linux")]
     restore_position: Option<[f32; 2]>,
 }
@@ -101,6 +101,7 @@ impl Window {
                 id,
                 size,
                 surface: Surface::new(preview),
+                bars: BarHeights::for_window(preview),
                 #[cfg(target_os = "linux")]
                 restore_position: None,
             },
@@ -109,11 +110,7 @@ impl Window {
     }
 
     fn viewport(&self, controls: bool) -> Size {
-        let chrome = if controls {
-            STATUS_HEIGHT + TOOLBAR_HEIGHT
-        } else {
-            0.
-        };
+        let chrome = if controls { self.bars.total() } else { 0. };
         Size::new(self.size.width.max(1.), (self.size.height - chrome).max(1.))
     }
 }
@@ -177,7 +174,7 @@ impl App {
             self.context = Some(Popup {
                 preview,
                 menu,
-                position: Point::new(112., 44.),
+                position: Point::new(112., BarHeights::for_window(preview).menu_y()),
             });
             return Some(Task::none());
         }
@@ -236,7 +233,7 @@ impl App {
             .unwrap_or(Popup {
                 preview,
                 menu: Menu::More,
-                position: Point::new(112., 44.),
+                position: Point::new(112., BarHeights::for_window(preview).menu_y()),
             })
             .message(command)
     }
@@ -508,7 +505,7 @@ impl App {
             content = content
                 .push(
                     container(toolbar)
-                        .height(TOOLBAR_HEIGHT)
+                        .height(window.bars.toolbar)
                         .padding([0, 12])
                         .align_y(Alignment::Center),
                 )

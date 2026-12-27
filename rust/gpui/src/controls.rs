@@ -4,12 +4,11 @@ use gpui::{
 };
 use imageviewer_core::{
     icons,
+    layout::BarHeights,
     viewer::{Action, Command, Menu, focus_index},
 };
 
 use super::PhotoWindow;
-
-use imageviewer_core::layout::{STATUS_HEIGHT, TOOLBAR_HEIGHT};
 
 #[derive(Clone, Copy)]
 pub(super) struct Popup {
@@ -97,11 +96,12 @@ impl PhotoWindow {
         let custom =
             !self.fullscreen && matches!(window.window_decorations(), Decorations::Client { .. });
         let compact = self.preview && custom && width < 620.;
+        let heights = BarHeights::for_window(self.preview);
         let mut bar = div()
             .id("toolbar")
             .role(Role::Toolbar)
             .aria_label(if self.preview { "预览" } else { "图库" })
-            .h(px(TOOLBAR_HEIGHT))
+            .h(px(heights.toolbar))
             .flex_shrink_0()
             .w_full()
             .flex()
@@ -162,7 +162,7 @@ impl PhotoWindow {
                     button.on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                         this.activate(
                             tool.command.clone(),
-                            point(event.position().x - px(20.), px(44.)),
+                            point(event.position().x - px(20.), px(heights.menu_y())),
                             cx,
                         );
                     }));
@@ -213,7 +213,7 @@ impl PhotoWindow {
             .aria_label(format!("{status} {detail}"))
             .flex()
             .items_center()
-            .h(px(STATUS_HEIGHT))
+            .h(px(BarHeights::for_window(self.preview).status))
             .px_3()
             .gap_3()
             .text_size(px(13.))

@@ -10,11 +10,11 @@ use gpui::{
 };
 use imageviewer_core::{
     icons,
+    layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars},
     viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
 };
 
 use controls::{Palette, Popup};
-use imageviewer_core::layout::{CURSOR_HIDE_DELAY, STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
 #[cfg(target_os = "linux")]
 use imageviewer_core::platform::x11;
 use surface::Textures;
@@ -291,11 +291,12 @@ impl PhotoWindow {
         }
         let modifiers = stroke.modifiers;
         let ctrl = modifiers.control || modifiers.platform;
+        let menu_y = px(BarHeights::for_window(self.preview).menu_y());
         if let Some(menu) = Menu::shortcut(&key, ctrl, modifiers.alt, self.preview) {
             self.cursor = None;
             self.menu = Some(Popup {
                 menu,
-                position: gpui::point(px(104.), px(44.)),
+                position: gpui::point(px(104.), menu_y),
             });
             cx.notify();
             cx.stop_propagation();
@@ -311,7 +312,7 @@ impl PhotoWindow {
             };
             let pos = self
                 .menu
-                .map_or(gpui::point(px(100.), px(44.)), |p| p.position);
+                .map_or(gpui::point(px(100.), menu_y), |p| p.position);
             let nav = navigate_focused(&items, menu, self.cursor.as_ref(), &key, modifiers.shift);
             self.cursor = None;
             cx.notify();
@@ -391,7 +392,7 @@ impl Render for PhotoWindow {
         let width = f32::from(size.width);
         let height = f32::from(size.height);
         let chrome = if bar {
-            TOOLBAR_HEIGHT + STATUS_HEIGHT
+            BarHeights::for_window(self.preview).total()
         } else {
             0.
         };

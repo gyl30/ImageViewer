@@ -1,4 +1,4 @@
-use crate::{Message, STATUS_HEIGHT, TOOLBAR_HEIGHT, style};
+use crate::{Message, style};
 use iced::{
     Alignment, Element, Fill, FillPortion, Point, Size, Task,
     widget::{
@@ -9,6 +9,7 @@ use iced::{
 };
 use imageviewer_core::{
     icons::{Cache, SIZE},
+    layout::BarHeights,
     viewer::{Action, Command, Menu, Viewer, focus_index},
 };
 
@@ -83,6 +84,7 @@ pub fn bars(
     icons: &Cache<image::Handle>,
     focus: Option<&Command>,
 ) -> (Element<'static, Message>, Element<'static, Message>) {
+    let heights = BarHeights::for_window(preview);
     let mut bar = row![].align_y(Alignment::Center).spacing(3);
     let items = viewer.toolbar(preview, width);
     let focus = focus.and_then(|cmd| focus_index(&items, cmd));
@@ -97,7 +99,7 @@ pub fn bars(
         if item.command == Command::Run(Action::Help(false))
             || (preview && item.command == Command::Show(Menu::More))
         {
-            let spacer = mouse_area(space().width(Fill).height(TOOLBAR_HEIGHT));
+            let spacer = mouse_area(space().width(Fill).height(heights.toolbar));
             bar = bar.push(if preview && viewer.fullscreen() {
                 spacer
             } else {
@@ -115,7 +117,7 @@ pub fn bars(
         let popup = Popup {
             preview,
             menu: Menu::More,
-            position: Point::new(x, 44.),
+            position: Point::new(x, heights.menu_y()),
         };
         let message = popup.message(item.command).filter(|_| item.enabled);
         if let Some(svg) = item.icon {
@@ -162,7 +164,7 @@ pub fn bars(
         container(status)
             .width(Fill)
             .padding([0, 12])
-            .height(STATUS_HEIGHT - 1.)
+            .height(heights.status - 1.)
             .align_y(Alignment::Center)
     ];
     (bar.into(), footer.into())

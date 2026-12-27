@@ -38,6 +38,7 @@ pub fn apply(provider: &gtk::CssProvider, dark: bool) {
             border-radius: 5px; box-shadow: none; text-shadow: none;
         }}
         .toolbar button, popover button {{background: transparent; border-color: transparent;}}
+        .gallery-toolbar {{padding-top: 1px; padding-bottom: 1px;}}
         .toolbar button {{min-width: 20px; padding: 5px 7px;}}
         button:hover, .toolbar button:hover, popover button:hover {{background: #{raised:06x};}}
         button:active, button:checked, .toolbar button:active, .toolbar button:checked {{background: #{border:06x};}}

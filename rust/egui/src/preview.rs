@@ -14,7 +14,7 @@ use eframe::egui::{
     self, Align, ColorImage, Context, CursorIcon, Event, Layout, MouseWheelUnit, Panel, Popup,
     Sense, TextureHandle, TextureOptions, Ui, Vec2, ViewportCommand,
 };
-use imageviewer_core::layout::{CURSOR_HIDE_DELAY, STATUS_HEIGHT, TOOLBAR_HEIGHT, reveal_bars};
+use imageviewer_core::layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars};
 use imageviewer_core::view::PreviewSettings;
 use view::{Change, MeshView, Mode, View};
 enum Content {
@@ -316,7 +316,7 @@ impl Preview {
         let playing = self.slideshow.playing();
         if bars {
             Panel::top("preview_toolbar")
-                .exact_size(TOOLBAR_HEIGHT)
+                .exact_size(BarHeights::PREVIEW.toolbar)
                 .show(ui, |ui| {
                     ui.add_enabled_ui(!blocked, |ui| {
                         controls::toolbar(
@@ -341,7 +341,7 @@ impl Preview {
         ui.spacing_mut().item_spacing.y = 0.;
         let mut available = ui.available_size();
         if bars {
-            available.y = (available.y - STATUS_HEIGHT).max(1.);
+            available.y = (available.y - BarHeights::PREVIEW.status).max(1.);
         }
         let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
         let scale = self.view.scale(settings.mode, size, available);
@@ -432,7 +432,7 @@ impl Preview {
         }
         if bars {
             Panel::bottom("preview_status")
-                .exact_size(STATUS_HEIGHT)
+                .exact_size(BarHeights::PREVIEW.status)
                 .show(ui, |ui| self.status(ui, scale));
         }
     }

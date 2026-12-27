@@ -29,8 +29,39 @@ pub fn scroll_step(height: f32) -> f32 {
     (height / 20.).floor().max(1.)
 }
 
-pub const TOOLBAR_HEIGHT: f32 = 48.;
-pub const STATUS_HEIGHT: f32 = 32.;
+#[derive(Clone, Copy)]
+pub struct BarHeights {
+    pub toolbar: f32,
+    pub status: f32,
+}
+
+impl BarHeights {
+    pub const GALLERY: Self = Self {
+        toolbar: 37. + FRAME,
+        status: 28. + FRAME,
+    };
+    pub const PREVIEW: Self = Self {
+        toolbar: 48.,
+        status: 32.,
+    };
+
+    pub fn for_window(preview: bool) -> Self {
+        if preview {
+            Self::PREVIEW
+        } else {
+            Self::GALLERY
+        }
+    }
+
+    pub fn total(self) -> f32 {
+        self.toolbar + self.status
+    }
+
+    pub fn menu_y(self) -> f32 {
+        self.toolbar - 4.
+    }
+}
+
 pub const CURSOR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 pub const FRAME: f32 = 5.;
 pub const SCROLLBAR: f32 = 10.;
@@ -43,7 +74,7 @@ pub fn reveal_bars(y: f32) -> Option<bool> {
     let y = y.floor();
     if y <= 2. {
         Some(true)
-    } else if y > TOOLBAR_HEIGHT + 24. {
+    } else if y > BarHeights::PREVIEW.toolbar + 24. {
         Some(false)
     } else {
         None

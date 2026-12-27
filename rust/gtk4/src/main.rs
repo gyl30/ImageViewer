@@ -8,7 +8,10 @@ mod welcome;
 
 use canvas::Canvas;
 use gtk4::{self as gtk, gdk::ModifierType, gio, glib, prelude::*};
-use imageviewer_core::viewer::{Action, Menu, Viewer};
+use imageviewer_core::{
+    layout::BarHeights,
+    viewer::{Action, Menu, Viewer},
+};
 use std::{cell::Cell, time::Duration};
 
 enum Event {
@@ -61,7 +64,12 @@ impl Screen {
         overlay.set_child(Some(&canvas));
         let welcome = welcome::Welcome::new(queue);
         overlay.add_overlay(&welcome.root);
+        let heights = BarHeights::for_window(preview);
         let toolbar = toolbar::Bar::new();
+        if !preview {
+            toolbar.root.add_css_class("gallery-toolbar");
+            toolbar.root.set_height_request(heights.toolbar as i32);
+        }
         let status = gtk::Label::builder()
             .xalign(0.)
             .margin_start(12)
@@ -78,7 +86,7 @@ impl Screen {
             detail.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             detail.set_hexpand(true);
         }
-        footer.set_height_request(imageviewer_core::layout::STATUS_HEIGHT as i32);
+        footer.set_height_request(heights.status as i32);
         footer.append(&status);
         footer.append(&detail);
         let handle = gtk::WindowHandle::new();
@@ -228,8 +236,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                         }
                         let value =
                             imageviewer_core::layout::reveal_bars(y).unwrap_or(preview.reveal);
-                        preview
-                            .reset_cursor(!value || y >= imageviewer_core::layout::TOOLBAR_HEIGHT);
+                        preview.reset_cursor(!value || y >= BarHeights::PREVIEW.toolbar);
                         if preview.reveal == value {
                             continue;
                         }

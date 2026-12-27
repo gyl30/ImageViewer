@@ -3,6 +3,7 @@
 use crate::{Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
 use imageviewer_core::{
     icons,
+    layout::BarHeights,
     viewer::{
         Action, Card, Command, Menu, Navigation, Tool, Viewer, focus_index, navigate_controls,
     },
@@ -439,6 +440,9 @@ impl Window {
     fn new(app: &Rc<Controller>, preview: bool) -> Result<Self, slint::PlatformError> {
         let screen = Screen::new()?;
         screen.set_preview(preview);
+        let heights = BarHeights::for_window(preview);
+        screen.set_toolbar_height(heights.toolbar);
+        screen.set_status_height(heights.status);
         let controls = Rc::new(Controls::default());
         app.connect(&screen, preview, controls.clone());
         let tiles = Rc::new(VecModel::default());

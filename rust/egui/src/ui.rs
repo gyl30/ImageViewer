@@ -7,11 +7,14 @@ use crate::{
 };
 use eframe::egui::{
     self, Align, Button, Color32, Context, FontData, FontDefinitions, FontId, Id, Key, Layout,
-    Popup, Response, RichText, TextStyle, Ui, Vec2, vec2,
+    Panel, Popup, Response, RichText, TextStyle, Ui, Vec2, vec2,
 };
 use icons::raster;
 pub use imageviewer_core::icons;
-use imageviewer_core::theme;
+use imageviewer_core::{
+    layout::{BarHeights, FRAME},
+    theme,
+};
 
 fn load_font(ctx: &Context) {
     let mut db = fontdb::Database::new();
@@ -298,7 +301,8 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
             }
         });
     }
-    egui::Panel::top("toolbar").exact_size(44.).show(ui, |ui| {
+    let height = BarHeights::GALLERY.toolbar - FRAME;
+    Panel::top("toolbar").exact_size(height).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             if ui
                 .add(Button::new("打开").frame_when_inactive(false))
@@ -389,8 +393,8 @@ pub fn empty(ui: &mut Ui, state: &State) -> Option<Action> {
 pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: Option<&str>) {
     let count = catalog.photos().len();
     let folder = name(&catalog.root);
-    egui::Panel::bottom("status")
-        .exact_size(32.)
+    Panel::bottom("status")
+        .exact_size(BarHeights::GALLERY.status - FRAME)
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 if let Some(message) = notice {
