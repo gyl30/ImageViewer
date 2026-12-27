@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn automatic_zoom_never_enlarges_and_allows_very_tall_images() {
         let mut view = View::default();
-        let area = vec2(900., 600.);
+        let area = vec2(900., 604.);
         let mut mode = Mode::Fit;
         let tall = vec2(500., 30_000.);
         assert_eq!(view.scale(mode, vec2(20., 20.), area), 1.);

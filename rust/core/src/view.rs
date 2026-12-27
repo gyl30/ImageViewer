@@ -23,6 +23,10 @@ pub enum Change {
     Vertical,
 }
 
+pub fn zoom_label(scale: f32) -> String {
+    format!("{}%", (scale * 100.).round())
+}
+
 pub struct View {
     clockwise_uv: [Pos2; 4],
     manual: Option<f32>,
@@ -52,11 +56,15 @@ impl View {
 
     pub fn scale(&self, mode: Mode, image: Vec2, area: Vec2) -> f32 {
         self.manual.unwrap_or_else(|| {
-            let fit = area.max(Vec2::splat(1.)) / self.size(image);
+            let size = self.size(image);
             match mode {
-                Mode::Fit => fit.min_elem().min(1.),
-                Mode::Width => fit.x.min(1.),
-                Mode::Actual => 1.,
+                // Qt 仅对放不下的图片调用 fitInView，此时每侧留两个逻辑像素。
+                Mode::Fit if size.x > area.x || size.y > area.y => {
+                    let inner = (area - Vec2::splat(4.)).max(Vec2::splat(1.));
+                    (inner / size).min_elem().min(1.)
+                }
+                Mode::Width => (area.x.max(1.) / size.x).min(1.),
+                Mode::Actual | Mode::Fit => 1.,
             }
         })
     }
@@ -110,10 +118,16 @@ impl View {
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct PreviewSettings {
+    #[serde(deserialize_with = "preview_mode")]
     pub mode: Mode,
     #[serde(deserialize_with = "slide_seconds")]
     pub seconds: u32,
     pub looping: bool,
+}
+
+fn preview_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Mode, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn slide_seconds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
@@ -137,6 +151,43 @@ impl Default for PreviewSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitting_oversized_images_insets_each_edge_but_width_mode_fills_the_viewport() {
+        let view = View::default();
+        let area = vec2(1190., 720.);
+        let wide = vec2(2000., 300.);
+        assert_eq!(view.scale(Mode::Fit, wide, area), 1186. / 2000.);
+        assert_eq!(view.scale(Mode::Width, wide, area), 1190. / 2000.);
+        assert_eq!(view.scale(Mode::Fit, area, area), 1.);
+        assert_eq!(view.scale(Mode::Fit, wide, vec2(1., 1.)), 1. / 2000.);
+    }
+
+    #[test]
+    fn zoom_labels_round_half_percentages_up() {
+        assert_eq!(zoom_label(0.125), "13%");
+        assert_eq!(zoom_label(0.625), "63%");
+        assert_eq!(zoom_label(1.2), "120%");
+    }
+
+    #[test]
+    fn invalid_modes_preserve_theme_and_slideshow_settings() {
+        for mode in [
+            serde_json::json!("Unknown"),
+            serde_json::json!(10),
+            serde_json::Value::Null,
+        ] {
+            let json = serde_json::json!({
+                "dark": true,
+                "preview": { "mode": mode, "seconds": 9, "looping": true },
+            });
+            let settings: crate::platform::Settings = serde_json::from_value(json).unwrap();
+            assert!(matches!(settings.preview.mode, Mode::Fit));
+            assert_eq!(settings.dark, Some(true));
+            assert_eq!(settings.preview.seconds, 9);
+            assert!(settings.preview.looping);
+        }
+    }
 
     #[test]
     fn resize_centers_automatic_views_and_preserves_manual_pan() {

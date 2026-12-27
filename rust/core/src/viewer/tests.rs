@@ -485,18 +485,39 @@ fn wheel_turns_the_page_after_fitting_to_a_fractional_height() {
 }
 
 #[test]
+fn preview_reserves_side_borders_only_in_a_resizable_window() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(110., 120.).is_some());
+    for (maximized, fullscreen, inset) in [
+        (false, false, 5.),
+        (true, false, 0.),
+        (false, true, 0.),
+        (false, false, 5.),
+    ] {
+        v.geometry(true).maximized = maximized;
+        v.geometry(true).fullscreen = fullscreen;
+        for (action, margin) in [(Fit, inset + 2.), (FitWidth, inset)] {
+            v.dispatch(action);
+            let card = v.preview(110., 120.).unwrap();
+            assert_eq!((card.x, card.w), (margin, 110. - 2. * margin));
+        }
+    }
+}
+
+#[test]
 fn pointer_zoom_preserves_both_coordinates_and_keyboard_zoom_uses_the_center() {
     let mut v = gallery();
     v.dispatch(Preview(0));
-    wait_for(&mut v, |v| v.preview(64., 48.).is_some());
+    wait_for(&mut v, |v| v.preview(78., 52.).is_some());
     for (action, expected) in [
-        (ZoomAt(2., [20., 14.]), (-20., -14.)),
-        (ToggleFit([20., 14.]), (-20., -14.)),
-        (Zoom(2.), (-32., -24.)),
+        (ZoomAt(2., [29., 18.]), (-15., -14.)),
+        (ToggleFit([29., 18.]), (-15., -14.)),
+        (Zoom(2.), (-25., -22.)),
     ] {
         v.dispatch(Fit);
         v.dispatch(action);
-        let card = v.preview(64., 48.).unwrap();
+        let card = v.preview(78., 52.).unwrap();
         assert_eq!((card.w, card.h), (128., 96.));
         assert_eq!((card.x, card.y), expected);
     }
@@ -1015,9 +1036,9 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
     let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
     v.dispatch(Open(path));
     v.dispatch(Original);
-    wait_for(&mut v, |v| v.preview(300., 80.).is_some());
+    wait_for(&mut v, |v| v.preview(310., 80.).is_some());
     let sample = |v: &mut Viewer| {
-        let image = v.preview(300., 80.).unwrap().image.unwrap();
+        let image = v.preview(310., 80.).unwrap().image.unwrap();
         assert!((300..=302).contains(&image.pixels.width()));
         assert_eq!(image.pixels.height(), 4);
         *image.pixels.get_pixel(150, 2)
@@ -1030,7 +1051,7 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
     v.dispatch(Pan(-5000., 0.));
     assert_eq!(sample(&mut v), red);
     v.dispatch(Fit);
-    let fitted = v.preview(300., 80.).unwrap();
+    let fitted = v.preview(310., 80.).unwrap();
     assert_eq!(fitted.image.unwrap().pixels.width(), 8192);
 }
 

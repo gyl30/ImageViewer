@@ -50,6 +50,20 @@ impl Window {
 }
 
 #[test]
+fn horizontal_control_wheel_pans_without_switching_to_manual_zoom() {
+    let mut preview = Preview::default();
+    let mut input = egui::InputState::default();
+    input.events.push(Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta: egui::vec2(30., 0.),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::CTRL,
+    });
+    assert!(preview.wheel(&input, egui::vec2(200., 0.)).is_none());
+    assert_eq!(preview.view.offset, egui::vec2(30., 0.));
+}
+
+#[test]
 fn folded_preview_buttons_transfer_focus_to_more() {
     // 首图跳过禁用的“上一张”，第六、七个可聚焦按钮分别是右转和播放。
     for tabs in [6, 7] {

@@ -428,10 +428,19 @@ impl Viewer {
     }
 
     pub fn preview(&mut self, width: f32, height: f32) -> Option<Card> {
-        self.preview.as_mut()?.card(
-            vec2(width.max(1.), height.max(1.)),
-            self.settings.preview.mode,
-        )
+        let window = self.settings.preview_window;
+        let inset = if window.fullscreen || window.maximized {
+            0.
+        } else {
+            crate::layout::FRAME.min(((width - 1.) * 0.5).max(0.))
+        };
+        let viewport = Rect::from_min_size(
+            pos2(inset, 0.),
+            vec2((width - 2. * inset).max(1.), height.max(1.)),
+        );
+        self.preview
+            .as_mut()?
+            .card(viewport, self.settings.preview.mode)
     }
 
     fn scan(&mut self, path: PathBuf) {

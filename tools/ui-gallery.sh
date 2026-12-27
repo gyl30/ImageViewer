@@ -165,6 +165,21 @@ if abs(w-int(sys.argv[1])) > 1 or abs(h-int(sys.argv[2])) > 1:
 print(w,h)
 ' "$1" "$2"
 }
+# 普通窗口两侧各有 5 像素边框，适应窗口再各留 2 像素。
+check_width() {
+    import -window "$preview" -crop 1200x1+0+408 -depth 8 rgb:- | python3 -c '
+import sys
+data = sys.stdin.buffer.read()
+width = sum(g < 20 and r + b >= 245 for r,g,b in zip(data[::3], data[1::3], data[2::3]))
+if abs(width - int(sys.argv[1])) > 1:
+    sys.exit(1)
+print("画面宽度", width)
+' "$1"
+}
+xdotool key ctrl+0
+wait_for check_width 1186
+xdotool key ctrl+2
+wait_for check_width 1190
 xdotool key ctrl+1
 wait_for measure 140 100
 xdotool key ctrl+r

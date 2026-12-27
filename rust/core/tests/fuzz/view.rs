@@ -67,7 +67,11 @@ proptest! {
             let fit = size * scale;
             prop_assert!(scale > 0. && scale <= 1.);
             prop_assert!(fit.x <= area.x + 0.001 && fit.y <= area.y + 0.001);
-            prop_assert!(scale == 1. || (area - fit).min_elem().abs() < 0.001);
+            if size.x <= area.x && size.y <= area.y {
+                prop_assert_eq!(scale, 1.);
+            } else {
+                prop_assert!(((area - fit).min_elem() - 4.).abs() < 0.001);
+            }
         }
     }
 

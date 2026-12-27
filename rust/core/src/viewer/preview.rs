@@ -3,10 +3,10 @@ use crate::{
     catalog::{Catalog, name},
     media::{self, Frame},
     source::Source,
-    view::{Change, Mode, PreviewSettings, Region, View},
+    view::{Change, Mode, PreviewSettings, Region, View, zoom_label},
     worker::{Results, Worker},
 };
-use emath::{Pos2, Rect, Vec2, vec2};
+use emath::{Rect, Vec2, pos2, vec2};
 use image::{RgbaImage, imageops};
 use std::{
     sync::mpsc::TryRecvError,
@@ -31,7 +31,7 @@ pub(super) struct Preview {
     image: Option<Picture>,
     cached_region: Option<(Region, Picture)>,
     original: Vec2,
-    area: Vec2,
+    viewport: Rect,
     scale: f32,
 }
 
@@ -64,7 +64,7 @@ impl Preview {
             image: None,
             cached_region: None,
             original: Vec2::ZERO,
-            area: Vec2::ZERO,
+            viewport: Rect::ZERO,
             scale: 1.,
         }
     }
@@ -88,9 +88,7 @@ impl Preview {
     }
 
     pub fn zoom_label(&self) -> Option<String> {
-        self.image
-            .as_ref()
-            .map(|_| format!("{:.0}%", self.scale * 100.))
+        self.image.as_ref().map(|_| zoom_label(self.scale))
     }
 
     pub fn busy(&self) -> bool {
@@ -167,12 +165,11 @@ impl Preview {
             })
     }
 
-    pub fn card(&mut self, area: Vec2, mode: Mode) -> Option<Card> {
-        self.area = area;
+    pub fn card(&mut self, viewport: Rect, mode: Mode) -> Option<Card> {
+        self.viewport = viewport;
         let image = self.image.as_ref()?;
-        self.scale = self.view.scale(mode, self.original, area);
+        self.scale = self.view.scale(mode, self.original, viewport.size());
         let size = self.view.size(self.original) * self.scale;
-        let viewport = Rect::from_min_size(Pos2::ZERO, area);
         let mut rect = self.view.bounds(viewport, size);
         const LIMIT: u32 = 8192;
         let image = if image.pixels.width().max(image.pixels.height()) > LIMIT {
@@ -200,7 +197,7 @@ impl Preview {
     }
 
     fn wheel(&mut self, dy: f32) -> Option<Action> {
-        let overflow = self.view.size(self.original) * self.scale - self.area;
+        let overflow = self.view.size(self.original) * self.scale - self.viewport.size();
         if overflow.max_elem() > 0.5 {
             self.wheel_remainder = 0.;
             if overflow.y > 0.5 {
@@ -236,9 +233,9 @@ impl Preview {
 
     pub fn scroll_key(&self, direction: f32, page: bool) -> Action {
         let distance = if page {
-            self.area.y
+            self.viewport.height()
         } else {
-            crate::layout::scroll_step(self.area.y)
+            crate::layout::scroll_step(self.viewport.height())
         };
         Action::Pan(0., direction * distance)
     }
@@ -246,7 +243,7 @@ impl Preview {
     pub fn input(&mut self, action: Action, settings: &mut PreviewSettings) -> Option<Action> {
         use Action::*;
         let anchor = match action {
-            ZoomAt(_, [x, y]) | ToggleFit([x, y]) => vec2(x, y) - self.area * 0.5,
+            ZoomAt(_, [x, y]) | ToggleFit([x, y]) => pos2(x, y) - self.viewport.center(),
             _ => Vec2::ZERO,
         };
         let change = match action {
@@ -291,7 +288,9 @@ impl Preview {
         self.view
             .change(change, &mut settings.mode, self.scale, anchor);
         if self.image.is_some() {
-            self.scale = self.view.scale(settings.mode, self.original, self.area);
+            self.scale = self
+                .view
+                .scale(settings.mode, self.original, self.viewport.size());
         }
         None
     }

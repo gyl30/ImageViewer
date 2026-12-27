@@ -15,7 +15,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use imageviewer_core::layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars};
-use imageviewer_core::view::PreviewSettings;
+use imageviewer_core::view::{PreviewSettings, zoom_label};
 use view::{Change, Mode, PreviewTexture, View};
 
 enum Content {
@@ -221,7 +221,7 @@ impl Preview {
                 MouseWheelUnit::Point => *delta / 60.,
                 MouseWheelUnit::Line | MouseWheelUnit::Page => *delta,
             };
-            if modifiers.ctrl || modifiers.command {
+            if turns.y != 0. && (modifiers.ctrl || modifiers.command) {
                 return Some(Command::View(Change::Zoom(1.2_f32.powf(turns.y))));
             }
             if overflow.max_elem() > 0.5 || !modifiers.is_none() {
@@ -278,7 +278,7 @@ impl Preview {
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if matches!(self.content, Content::Image { .. }) {
-                ui.label(format!("{:.0}%", scale * 100.));
+                ui.label(zoom_label(scale));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(text).truncate())
