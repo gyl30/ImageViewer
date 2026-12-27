@@ -33,7 +33,7 @@ fn gallery() -> Viewer {
 fn gallery_and_preview_keep_separate_file_targets() {
     let mut v = gallery();
     v.dispatch(Preview(2));
-    v.dispatch(Select(4));
+    v.dispatch(Select(Some(4)));
     let jpg = fixtures().join("color.jpg");
     let webp = fixtures().join("color.webp");
     assert_eq!(v.current(true), Some(jpg.as_path()));
@@ -41,16 +41,51 @@ fn gallery_and_preview_keep_separate_file_targets() {
     v.remove(&webp);
     assert!(v.current(false).unwrap().ends_with("color.png"));
     assert_eq!(v.current(true), Some(jpg.as_path()));
-    v.dispatch(Select(0));
+    v.dispatch(Select(Some(0)));
     v.dispatch(Close);
     assert_eq!(v.current(true), None);
     assert!(v.current(false).unwrap().ends_with("color.bmp"));
 }
 
 #[test]
+fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
+    let mut v = gallery();
+    v.dispatch(Select(Some(4)));
+    let background = v.menu(Menu::Background, false, 800.);
+    let photo = v.menu(Menu::Context, false, 800.);
+    assert_eq!(background[0].command, Command::Show(Menu::Sort));
+    assert!(!background.iter().any(|t| matches!(
+        t.command,
+        Command::Copy | Command::Run(Preview(_) | TrashSelection | RevealSelection)
+    )));
+    assert!(v.current(false).unwrap().ends_with("color.webp"));
+    assert_eq!(
+        photo
+            .iter()
+            .take(4)
+            .filter(|t| t.enabled)
+            .map(|t| &t.command)
+            .collect::<Vec<_>>(),
+        [
+            &Command::Run(Preview(4)),
+            &Command::Copy,
+            &Command::Run(RevealSelection),
+            &Command::Run(TrashSelection)
+        ]
+    );
+    assert_eq!(photo[4..], background);
+
+    v.dispatch(Select(None));
+    assert_eq!(v.current(false), None);
+    assert!(!v.key("enter", false, false, false, false));
+    v.dispatch(TrashSelection);
+    assert!(v.dialog().is_none());
+}
+
+#[test]
 fn gallery_deletion_selects_successor_then_previous_until_empty() {
     let mut v = gallery();
-    v.dispatch(Select(2));
+    v.dispatch(Select(Some(2)));
     for (removed, next) in [
         ("jpg", Some("png")),
         ("png", Some("webp")),
@@ -132,7 +167,7 @@ fn gallery_inputs_before_redraw_follow_event_order() {
     assert!(cards.iter().any(|c| c.index == 0 && c.selected));
 
     v.key("end", false, false, false, false);
-    v.dispatch(Select(1));
+    v.dispatch(Select(Some(1)));
     let cards = v.gallery(460., 220.);
     assert!(cards.iter().any(|c| c.index == 1 && c.selected));
 
@@ -237,7 +272,7 @@ fn preview_navigation_follows_paths_across_gallery_changes() {
         v.dispatch(change);
         wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
         v.gallery(440., 280.);
-        v.dispatch(Select(0));
+        v.dispatch(Select(Some(0)));
         v.dispatch(Next);
         v.dispatch(Close);
         v.gallery(440., 280.);
@@ -544,7 +579,7 @@ fn keyboard_shift_does_not_trigger_plain_shortcuts() {
     proptest!(|(start in 0usize..5, preview in any::<bool>())| {
         let mut viewer = session.borrow_mut();
         viewer.dispatch(Close);
-        viewer.dispatch(Select(start));
+        viewer.dispatch(Select(Some(start)));
         let keys = if preview {
             viewer.dispatch(Preview(start));
             ["H", "L", "Q", "F", "F11", "F5", "Delete", "F1"]
@@ -757,7 +792,7 @@ fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
             .any(|(_, keys)| keys == "F1")
     );
     v.dialog_key(false, "escape");
-    v.dispatch(Select(0));
+    v.dispatch(Select(Some(0)));
     v.dispatch(TrashSelection);
     assert!(!v.dialog().unwrap().alternate);
     v.dialog_key(false, "left");

@@ -98,7 +98,7 @@ impl Controls {
         self.menu.set(Some(menu));
         ui.set_menu_right(matches!(
             menu,
-            Menu::More | Menu::Interval | Menu::Context | Menu::Sort
+            Menu::More | Menu::Interval | Menu::Context | Menu::Background | Menu::Sort
         ));
         ui.set_cursor_index(-1);
         ui.set_menu_open(true);
@@ -242,17 +242,24 @@ impl Controller {
         let app = self.clone();
         let buttons = controls.clone();
         let weak = screen.as_weak();
-        screen.on_context_menu(move || {
+        screen.on_context_menu(move |background| {
             if let Some(ui) = weak.upgrade() {
-                buttons.show(&ui, &app.viewer.borrow(), Menu::Context);
+                let menu = if background {
+                    Menu::Background
+                } else {
+                    Menu::Context
+                };
+                buttons.show(&ui, &app.viewer.borrow(), menu);
             }
         });
+        let app = self.clone();
+        screen.on_clear_selection(move || app.act(Action::Select(None)));
         let app = self.clone();
         screen.on_select(move |i, open| {
             app.act(if open {
                 Action::Preview(i as usize)
             } else {
-                Action::Select(i as usize)
+                Action::Select(Some(i as usize))
             })
         });
         let app = self.clone();

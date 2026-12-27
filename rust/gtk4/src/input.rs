@@ -77,16 +77,23 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         };
         canvas.grab_focus();
         let button = gesture.current_button();
-        if !preview && let Some(i) = canvas.hit(x, y) {
-            send.action(if count == 2 && button == 1 {
-                Action::Preview(i)
-            } else {
-                Action::Select(i)
-            });
-        }
         match button {
-            1 if preview && count == 2 => send.action(Action::ToggleFit),
-            3 => send.send(Event::Context(preview, x as i32, y as i32)),
+            1 if !preview => send.action(match canvas.hit(x, y) {
+                Some(i) if count == 2 => Action::Preview(i),
+                index => Action::Select(index),
+            }),
+            1 if count == 2 => send.action(Action::ToggleFit),
+            3 => {
+                let menu = if preview {
+                    Menu::Context
+                } else if let Some(i) = canvas.hit(x, y) {
+                    send.action(Action::Select(Some(i)));
+                    Menu::Context
+                } else {
+                    Menu::Background
+                };
+                send.send(Event::Context(preview, menu, x as i32, y as i32));
+            }
             8 if preview => send.action(Action::Previous),
             9 if preview => send.action(Action::Next),
             _ => {}

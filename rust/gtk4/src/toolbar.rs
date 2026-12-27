@@ -120,9 +120,10 @@ pub fn context(
     y: i32,
     viewer: &Viewer,
     preview: bool,
+    menu: Menu,
     queue: &Queue,
 ) {
-    let items = viewer.menu(Menu::Context, preview, canvas.width() as f32);
+    let items = viewer.menu(menu, preview, canvas.width() as f32);
     let menu = popover(&items, viewer, preview, queue, None);
     menu.set_parent(canvas);
     menu.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));

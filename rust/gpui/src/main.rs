@@ -231,6 +231,15 @@ impl PhotoWindow {
         }));
     }
 
+    fn context_menu(&mut self, menu: Menu, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.session.read(cx).viewer.dialog().is_some() {
+            return;
+        }
+        self.cursor = None;
+        self.menu = Some(Popup { menu, position });
+        cx.notify();
+    }
+
     fn copy_path(&mut self, cx: &mut Context<Self>) {
         if let Some(path) = self.session.read(cx).viewer.current(self.preview) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(
@@ -441,15 +450,12 @@ impl Render for PhotoWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    if this.session.read(cx).viewer.dialog().is_some() {
-                        return;
-                    }
-                    this.cursor = None;
-                    this.menu = Some(Popup {
-                        menu: Menu::Context,
-                        position: event.position,
-                    });
-                    cx.notify();
+                    let menu = if this.preview {
+                        Menu::Context
+                    } else {
+                        Menu::Background
+                    };
+                    this.context_menu(menu, event.position, cx);
                 }),
             );
         root.when(bar, |root| {

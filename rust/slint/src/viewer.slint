@@ -141,7 +141,8 @@ export component Screen inherits Window {
     out property <length> view-width: canvas.width;
     out property <length> view-height: canvas.height;
     callback tool(int, bool);
-    callback context-menu();
+    callback context-menu(bool);
+    callback clear-selection();
     callback key(string) -> bool;
     callback select(int, bool);
     callback pan(float, float);
@@ -265,6 +266,14 @@ export component Screen inherits Window {
                 root.wheel(-event.delta-y / 1px);
                 return accept;
             }
+            if !root.preview: TouchArea {
+                clicked => { root.clear-selection(); }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                        root.context-menu(true);
+                    }
+                }
+            }
             for tile in root.tiles: Rectangle {
                 x: tile.left;
                 y: tile.top;
@@ -302,7 +311,7 @@ export component Screen inherits Window {
                         pointer-event(event) => {
                             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                                 root.select(tile.index, false);
-                                root.context-menu();
+                                root.context-menu(false);
                             }
                         }
                     }
@@ -320,7 +329,7 @@ export component Screen inherits Window {
                     if event.kind == PointerEventKind.down {
                         self.last-x = self.mouse-x;
                         self.last-y = self.mouse-y;
-                        if event.button == PointerEventButton.right { root.context-menu(); }
+                        if event.button == PointerEventButton.right { root.context-menu(false); }
                     }
                 }
                 moved => {

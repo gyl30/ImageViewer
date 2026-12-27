@@ -4,7 +4,7 @@ use gpui::{
     Context, MouseButton, MouseDownEvent, NavigationDirection, ObjectFit, RenderImage, ScrollEvent,
     Window, div, img, prelude::*, px, rgb,
 };
-use imageviewer_core::viewer::{Action, Card, Picture};
+use imageviewer_core::viewer::{Action, Card, Menu, Picture};
 
 use super::{Palette, PhotoWindow};
 
@@ -73,11 +73,12 @@ impl PhotoWindow {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
                             this.dispatch(
                                 if event.click_count >= 2 {
                                     Action::Preview(index)
                                 } else {
-                                    Action::Select(index)
+                                    Action::Select(Some(index))
                                 },
                                 cx,
                             );
@@ -85,8 +86,10 @@ impl PhotoWindow {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            this.dispatch(Action::Select(index), cx);
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.dispatch(Action::Select(Some(index)), cx);
+                            this.context_menu(Menu::Context, event.position, cx);
                         }),
                     )
             })
@@ -135,6 +138,14 @@ impl PhotoWindow {
             .h(px(height))
             .bg(rgb(palette.surface))
             .on_scroll(cx.listener(Self::scroll))
+            .when(!self.preview, |canvas| {
+                canvas.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.dispatch(Action::Select(None), cx);
+                    }),
+                )
+            })
             .when(self.preview, |canvas| {
                 canvas
                     .on_mouse_down(

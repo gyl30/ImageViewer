@@ -345,13 +345,17 @@ impl App {
                 position,
                 index,
             } => {
-                if !preview && let Some(i) = index {
-                    self.viewer.dispatch(Action::Select(i));
+                if !preview && index.is_some() {
+                    self.viewer.dispatch(Action::Select(index));
                 }
                 self.context = Some(Popup {
                     preview,
                     position,
-                    menu: Menu::Context,
+                    menu: if preview || index.is_some() {
+                        Menu::Context
+                    } else {
+                        Menu::Background
+                    },
                 });
             }
             Message::Tick => {

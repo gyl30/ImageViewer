@@ -155,7 +155,7 @@ impl canvas::Program<Message> for Surface {
                             return Some(canvas::Action::capture());
                         }
                         (false, true) => Action::Preview(self.hit(point)?),
-                        (false, false) => Action::Select(self.hit(point)?),
+                        (false, false) => Action::Select(self.hit(point)),
                     }
                 }
                 Mouse::WheelScrolled { delta } => {

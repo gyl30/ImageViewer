@@ -10,6 +10,7 @@ pub enum Menu {
     Interval,
     More,
     Context,
+    Background,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,7 +160,26 @@ impl Viewer {
                     .map(|s| run(format!("{s} 秒"), Interval(s)).checked(s == settings.seconds))
                     .collect();
             }
-            Menu::More | Menu::Context => {}
+            Menu::More => {}
+            Menu::Context if preview => {}
+            Menu::Context | Menu::Background => {
+                let mut items = Vec::new();
+                if context && let Some(i) = self.selection {
+                    items.extend([
+                        run("打开  Enter", Preview(i)),
+                        Tool::new("复制图片路径  Ctrl+C", Command::Copy),
+                        run("在文件管理器中显示", RevealSelection),
+                        run("移到回收站  Delete", TrashSelection),
+                    ]);
+                }
+                items.push(show("排序", Menu::Sort));
+                if self.settings.recent().next().is_some() {
+                    items.push(show("最近打开", Menu::Recent));
+                }
+                items.push(run("清理缩略图缓存", ClearCache));
+                items.push(run("打开新文件夹", Folder));
+                return items;
+            }
         }
         let mut items = Vec::new();
         if preview {
@@ -198,9 +218,6 @@ impl Viewer {
                 ),
             ]);
         } else {
-            if context {
-                items.push(run("打开文件夹  Ctrl+O", Folder));
-            }
             items.extend([
                 run("打开图片  Ctrl+Shift+O", File),
                 show("排序", Menu::Sort),
@@ -216,9 +233,9 @@ impl Viewer {
             )
             .enabled(has_file),
         ]);
-        if preview || context {
+        if preview {
             items.push(run(crate::theme::toggle(self.dark()).1, Theme));
-            items.push(run("快捷键  F1", Help(preview)));
+            items.push(run("快捷键  F1", Help(true)));
         }
         items.push(
             run(

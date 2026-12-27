@@ -92,7 +92,7 @@ pub enum Action {
     ClearCache,
     Help(bool),
     Respond(bool),
-    Select(usize),
+    Select(Option<usize>),
     Preview(usize),
     Scroll(f32),
     Close,
@@ -534,9 +534,9 @@ impl Viewer {
             }
             Help(preview) => self.dialog = Some(Dialog::help(preview)),
             Respond(alternate) => self.respond(alternate),
-            Select(i) => {
-                if i < self.catalog.photos().len() {
-                    self.selection = Some(i);
+            Select(target) => {
+                if target.is_none_or(|i| i < self.catalog.photos().len()) {
+                    self.selection = target;
                     self.reveal_selection = false;
                 }
             }

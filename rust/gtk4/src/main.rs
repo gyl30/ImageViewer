@@ -8,7 +8,7 @@ mod welcome;
 
 use canvas::Canvas;
 use gtk4::{self as gtk, gdk::ModifierType, gio, glib, prelude::*};
-use imageviewer_core::viewer::{Action, Viewer};
+use imageviewer_core::viewer::{Action, Menu, Viewer};
 use std::{cell::Cell, time::Duration};
 
 enum Event {
@@ -16,7 +16,7 @@ enum Event {
     Key(String, ModifierType, bool),
     Motion(f32),
     Copy(bool),
-    Context(bool, i32, i32),
+    Context(bool, Menu, i32, i32),
     Resize,
     Quit,
 }
@@ -235,9 +235,9 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                         }
                         preview.reveal = value;
                     }
-                    Event::Context(owner, x, y) => {
+                    Event::Context(owner, menu, x, y) => {
                         let screen = if owner { &preview } else { &gallery };
-                        toolbar::context(&screen.canvas, x, y, &viewer, owner, &queue);
+                        toolbar::context(&screen.canvas, x, y, &viewer, owner, menu, &queue);
                         continue;
                     }
                     Event::Copy(owner) => {

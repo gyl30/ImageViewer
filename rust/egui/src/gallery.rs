@@ -158,7 +158,7 @@ impl Gallery {
                 }
                 if !blocked {
                     if response.clicked_by(egui::PointerButton::Primary)
-                        || response.secondary_clicked()
+                        || (response.secondary_clicked() && hovered.is_some())
                     {
                         self.selection = hovered;
                     }
