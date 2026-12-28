@@ -4,7 +4,6 @@
     <file>icons/image.svg</file>
     <file>icons/history.svg</file>
     <file>icons/theme.svg</file>
-    <file>icons/sun.svg</file>
     <file>icons/app.svg</file>
     <file>icons/previous.svg</file>
     <file>icons/next.svg</file>
@@ -12,16 +11,36 @@
     <file>icons/zoom-out.svg</file>
     <file>icons/play.svg</file>
     <file>icons/pause.svg</file>
-    <file>icons/more.svg</file>
     <file>icons/grid.svg</file>
     <file>icons/fit.svg</file>
     <file>icons/actual-size.svg</file>
     <file>icons/fit-width.svg</file>
+    <file>icons/rotate-left.svg</file>
     <file>icons/rotate-right.svg</file>
+    <file>icons/fullscreen.svg</file>
+    <file>icons/exit-fullscreen.svg</file>
+    <file>icons/copy-path.svg</file>
+    <file>icons/help.svg</file>
     <file>icons/sort.svg</file>
     <file>icons/minimize.svg</file>
     <file>icons/maximize.svg</file>
     <file>icons/restore.svg</file>
     <file>icons/close.svg</file>
+    <file>icons/mac/pause.svg</file>
+    <file>icons/mac/play.svg</file>
+    <file>icons/mac/theme.svg</file>
+    <file>icons/mac/window-close.svg</file>
+    <file>icons/mac/window-minimize.svg</file>
+    <file>icons/mac/window-zoom.svg</file>
+    <file>icons/scroll-down.svg</file>
+    <file>icons/scroll-up.svg</file>
+    <file>icons/xp/close.svg</file>
+    <file>icons/xp/maximize.svg</file>
+    <file>icons/xp/minimize.svg</file>
+    <file>icons/xp/pause.svg</file>
+    <file>icons/xp/play.svg</file>
+    <file>icons/xp/theme.svg</file>
+    <file>style/xp.qss</file>
+    <file>style/mac.qss</file>
   </qresource>
 </RCC>

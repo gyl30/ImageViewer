@@ -1,21 +1,18 @@
 #include <QTimer>
-#include <QDebug>
 #include <QAction>
+#include <QAbstractButton>
 #include <QKeySequence>
 #include <QFileDialog>
-#include <QDirIterator>
 #include <QDir>
 #include <QImageReader>
 #include <QStatusBar>
 #include <QCoreApplication>
-#include <QResizeEvent>
 #include <QFileInfo>
 #include <QFile>
 #include <QFontMetrics>
 #include <QMenu>
 #include <QMimeData>
 #include <QMessageBox>
-#include <QPushButton>
 #include <QVBoxLayout>
 #include <QUrl>
 #include <QSettings>
@@ -25,16 +22,12 @@
 #include <QToolBar>
 #include <QApplication>
 #include <QProgressBar>
-#include <QStyle>
 #include <QPalette>
-#include <QSignalBlocker>
-#include <QToolButton>
 #include <QScrollBar>
 #include <algorithm>
 #include <iterator>
 #include <tuple>
 
-#include "app_theme.h"
 #include "gallery_empty_state.h"
 #include "main_window.h"
 #include "tooltip_text.h"
@@ -108,12 +101,12 @@ main_window::~main_window()
     }
 }
 
-void main_window::setup_ui()
+QMenu* main_window::create_gallery_menu()
 {
-    setWindowTitle("ImageViewer");
-    auto* act_open = addAction("打开", QKeySequence::Open, this, &main_window::on_add_folder);
-    act_open->setToolTip(QString());
-    auto* act_open_file = addAction("打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
+    auto* menu = new QMenu(this);
+    menu->setObjectName("gallery_context");
+    auto* act_open = addAction(toolbar_icon(":/icons/folder.svg"), "打开文件夹", QKeySequence::Open, this, &main_window::on_add_folder);
+    auto* act_open_file = addAction(toolbar_icon(":/icons/image.svg"), "打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
     {
         QStringList patterns;
         const auto formats = QImageReader::supportedImageFormats();
@@ -131,8 +124,15 @@ void main_window::setup_ui()
         }
     });
     act_open_file->setObjectName("open_image");
-    auto* act_open_recent = addAction("最近", QKeySequence("Ctrl+Alt+O"));
-    act_open_recent->setToolTip(QString());
+    menu->addActions({act_open, act_open_file});
+    auto* recent = menu->addMenu(toolbar_icon(":/icons/history.svg"), "最近打开");
+    recent->setObjectName("recent_menu");
+    recent->setToolTipsVisible(true);
+    connect(recent, &QMenu::aboutToShow, this, [this, recent]() { populate_recent_menu(*recent); });
+    addAction("最近", QKeySequence("Ctrl+Alt+O"), this, [this, recent]()
+    {
+        recent->exec(view_->viewport()->mapToGlobal(QPoint(8, 8)));
+    });
     for (int index = 0; index < kRecentShortcutCount; ++index)
     {
         addAction(QString(), QKeySequence(QString("Alt+%1").arg(index + 1)), this, [this, index]()
@@ -141,11 +141,16 @@ void main_window::setup_ui()
             if (index < paths.size()) { open_path(paths.at(index)); }
         });
     }
-    auto* act_shortcuts = addAction("?", QKeySequence(Qt::Key_F1), this, [this]()
+    auto* sort = scene_->create_sort_menu(menu);
+    sort->setIcon(toolbar_icon(":/icons/sort.svg"));
+    menu->addMenu(sort);
+    menu->addSeparator();
+
+    auto* act_shortcuts = addAction(toolbar_icon(":/icons/help.svg"), "快捷键", QKeySequence(Qt::Key_F1), this, [this]()
     {
         const QList<shortcut_entry> gallery_shortcuts = {
             {"图库", "打开文件夹", "Ctrl+O"},
-            {"图库", "打开图片（快捷键）", "Ctrl+Shift+O"},
+            {"图库", "打开图片", "Ctrl+Shift+O"},
             {"图库", "最近打开", "Ctrl+Alt+O"},
             {"图库", "打开所选图片", "Enter / Space"},
             {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
@@ -157,77 +162,54 @@ void main_window::setup_ui()
         show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts() + common_shortcuts());
     });
     act_shortcuts->setObjectName("show_shortcuts");
-    act_shortcuts->setToolTip(QString());
+    menu->addAction(act_shortcuts);
+    auto* themes = create_theme_menu(menu, [this](app_theme theme) { set_theme(theme); });
+    themes->setIcon(toolbar_icon(":/icons/theme.svg"));
+    menu->addMenu(themes);
+    menu->addSeparator();
+    menu->addAction("清理缩略图缓存", scene_, &waterfall_scene::request_clear_thumbnail_cache);
+    return menu;
+}
+
+void main_window::setup_ui()
+{
+    setWindowTitle("ImageViewer");
+    scene_ = new waterfall_scene(this);
+    auto* gallery_menu = create_gallery_menu();
+    connect(scene_, &waterfall_scene::populate_context_menu, this, [gallery_menu](QMenu* menu)
+    {
+        menu->addActions(gallery_menu->actions());
+    });
 
     auto* toolbar = new QToolBar("浏览", this);
     toolbar->setObjectName("browse_toolbar");
     toolbar->setMovable(false);
     toolbar->setFloatable(false);
-    toolbar->addAction(act_open);
-    toolbar->widgetForAction(act_open)->setAccessibleName("打开");
-    toolbar->widgetForAction(act_open)->setToolTip(QString());
-    toolbar->addAction(act_open_recent);
-    auto* recent_button = toolbar->widgetForAction(act_open_recent);
-    recent_button->setObjectName("recent_files");
-    recent_button->setAccessibleName("最近");
-    recent_button->setToolTip(QString());
-    connect(act_open_recent, &QAction::triggered, this, [this, recent_button]()
-    {
-        show_recent_menu(recent_button->mapToGlobal(QPoint(0, recent_button->height())));
-    });
-    auto* spacer = new QWidget(toolbar);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    spacer->setAttribute(Qt::WA_TransparentForMouseEvents);
-    toolbar->addWidget(spacer);
+    auto* title = new QLabel(windowTitle(), toolbar);
+    title->setObjectName("gallery_title");
+    title->setMargin(6);
+    title->setAttribute(Qt::WA_TransparentForMouseEvents);
+    title->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    toolbar->addWidget(title);
 
-    toolbar->addAction(act_shortcuts);
-    auto* shortcuts_button = qobject_cast<QToolButton*>(toolbar->widgetForAction(act_shortcuts));
-    shortcuts_button->setObjectName("show_shortcuts");
-    shortcuts_button->setAccessibleName("快捷键");
-    shortcuts_button->setToolTip(QString());
-
-    dark_theme_action_ = new QAction(this);
-    dark_theme_action_->setObjectName("dark_theme");
-    dark_theme_action_->setCheckable(true);
-    dark_theme_action_->setToolTip(QString());
-    connect(dark_theme_action_, &QAction::toggled, this, &main_window::set_dark_theme);
-    toolbar->addAction(dark_theme_action_);
-    if (auto* theme_button = qobject_cast<QToolButton*>(toolbar->widgetForAction(dark_theme_action_)))
+    auto* copy = toolbar->addAction(toolbar_icon(":/icons/copy-path.svg"), "复制图片路径", this,
+                                    [this]() { scene_->copy_path(scene_->selected_path()); });
+    copy->setObjectName("gallery_copy_path");
+    copy->setToolTip("复制图片路径（Ctrl+C）");
+    auto* reveal = toolbar->addAction(toolbar_icon(":/icons/folder.svg"), "在文件管理器中显示", this,
+                                      [this]() { on_reveal_path(scene_->selected_path()); });
+    for (auto* action : {copy, reveal})
     {
-        theme_button->setObjectName("theme_toggle");
-        theme_button->setAccessibleName("切换明暗主题");
-        theme_button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        theme_button->setToolTip(QString());
+        toolbar->widgetForAction(action)->setAccessibleName(action->text());
+        action->setVisible(false);
     }
-
-    scene_ = new waterfall_scene(this);
-    auto* more = new QToolButton(toolbar);
-    more->setObjectName("more_menu");
-    more->setAccessibleName("更多");
-    more->setToolTip("更多");
-    more->setIcon(toolbar_icon(":/icons/more.svg"));
-    more->setPopupMode(QToolButton::InstantPopup);
-    auto* menu = new QMenu(more);
-    more->setMenu(menu);
-    toolbar->addWidget(more);
-    menu->addAction(act_open_file);
-    scene_->add_sort_menu(*menu);
-    menu->addAction("清理缩略图缓存", scene_, &waterfall_scene::request_clear_thumbnail_cache);
-    menu->addSeparator();
-    const auto file_action = [this, menu](const QString& label, auto invoke)
+    connect(scene_, &QGraphicsScene::selectionChanged, this, [this, copy, reveal]()
     {
-        auto* action = menu->addAction(label);
-        connect(menu, &QMenu::aboutToShow, this, [this, action]()
-        {
-            const QString path = scene_->selected_path();
-            action->setData(path);
-            action->setEnabled(!path.isEmpty());
-        });
-        connect(action, &QAction::triggered, this, [action, invoke]() { invoke(action->data().toString()); });
-    };
-    file_action("复制图片路径", [this](const QString& path) { scene_->copy_path(path); });
-    file_action("在文件管理器中显示", [this](const QString& path) { on_reveal_path(path); });
-    file_action("移到回收站", [this](const QString& path) { on_move_path_to_trash(path); });
+        const bool selected = !scene_->selected_path().isEmpty();
+        copy->setVisible(selected);
+        reveal->setVisible(selected);
+    });
+
     view_ = new waterfall_view(this);
     view_->setFrameShape(QFrame::NoFrame);
     view_->setScene(scene_);
@@ -236,7 +218,6 @@ void main_window::setup_ui()
     empty_state_ = new gallery_empty_state(view_->viewport());
     auto* viewport_layout = new QVBoxLayout(view_->viewport());
     viewport_layout->addWidget(empty_state_, 0, Qt::AlignCenter);
-    connect(empty_state_, &gallery_empty_state::open_requested, this, &main_window::on_add_folder);
     auto* open_selected_action = view_->addAction("打开所选图片", this, [this]()
     {
         const QString path = scene_->selected_path();
@@ -244,7 +225,6 @@ void main_window::setup_ui()
     });
     open_selected_action->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter), QKeySequence(Qt::Key_Space)});
     open_selected_action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    // 没有选中图片时让出 Enter 和空格，供空状态的按钮使用。
     open_selected_action->setEnabled(false);
     connect(scene_, &QGraphicsScene::selectionChanged, this,
             [this, open_selected_action]() { open_selected_action->setEnabled(!scene_->selectedItems().isEmpty()); });
@@ -306,17 +286,7 @@ void main_window::setup_ui()
     info_label_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     info_label_->setMargin(0);
     statusBar()->addPermanentWidget(info_label_);
-    setMenuWidget(new window_title_bar(this, toolbar));
-    toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    for (auto* button : toolbar->findChildren<QToolButton*>())
-    {
-        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    }
-    more->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    if (auto* theme_button = findChild<QToolButton*>("theme_toggle"))
-    {
-        theme_button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    }
+    setMenuWidget(new window_title_bar(this, toolbar, gallery_menu));
 }
 
 void main_window::setup_worker()
@@ -374,8 +344,6 @@ void main_window::setup_connections()
     connect(view_, &waterfall_view::view_resized, this, [this](int width) { scene_->layout_models(width); });
 
     connect(scene_, &waterfall_scene::image_double_clicked, this, &main_window::on_image_double_clicked);
-    connect(scene_, &waterfall_scene::request_open_folder, this, &main_window::on_add_folder);
-    connect(scene_, &waterfall_scene::request_open_recent, this, &main_window::on_open_recent_path);
     connect(scene_, &waterfall_scene::request_reveal_path, this, &main_window::on_reveal_path);
     connect(scene_, &waterfall_scene::request_move_to_trash, this, &main_window::on_move_path_to_trash);
     connect(scene_, &waterfall_scene::request_clear_thumbnail_cache, image_loader_, &image_loader::clear_cache);
@@ -410,10 +378,7 @@ void main_window::load_settings()
     QSettings settings("gyl30", "ImageViewer");
 
     restoreGeometry(settings.value("main_window/geometry").toByteArray());
-    const bool dark = settings.value("main_window/dark_theme", QApplication::palette().base().color().lightness() < 128).toBool();
-    const QSignalBlocker theme_signals(dark_theme_action_);
-    dark_theme_action_->setChecked(dark);
-    set_dark_theme(dark);
+    set_theme(saved_theme());
 
     recent_folder_paths_ = settings.value("main_window/recent_folder_paths").toStringList();
     recent_image_paths_ = settings.value("main_window/recent_image_paths").toStringList();
@@ -443,7 +408,6 @@ void main_window::save_settings() const
 {
     QSettings settings("gyl30", "ImageViewer");
     settings.setValue("main_window/geometry", saveGeometry());
-    settings.setValue("main_window/dark_theme", dark_theme_action_->isChecked());
     settings.setValue("main_window/recent_folder_paths", recent_folder_paths_);
     settings.setValue("main_window/recent_image_paths", recent_image_paths_);
     settings.setValue("main_window/last_open_dir", last_open_dir_);
@@ -455,7 +419,6 @@ QStringList main_window::refresh_recent_paths()
 {
     recent_folder_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isDir(); });
     recent_image_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
-    scene_->set_recent_paths(recent_folder_paths_, recent_image_paths_);
     return recent_folder_paths_ + recent_image_paths_;
 }
 
@@ -548,14 +511,12 @@ void main_window::add_recent_path(const QString& path)
     {
         recent_paths->removeLast();
     }
-
-    scene_->set_recent_paths(recent_folder_paths_, recent_image_paths_);
 }
 
-void main_window::show_recent_menu(const QPoint& global_pos)
+void main_window::populate_recent_menu(QMenu& menu)
 {
+    menu.clear();
     const QStringList paths = refresh_recent_paths();
-    QMenu menu(this);
     for (qsizetype index = 0; index < paths.size(); ++index)
     {
         const QString& path = paths[index];
@@ -569,6 +530,7 @@ void main_window::show_recent_menu(const QPoint& global_pos)
         }
         auto* action = menu.addAction(label);
         action->setData(path);
+        action->setToolTip(path);
         if (index < kRecentShortcutCount)
         {
             action->setShortcut(QKeySequence(QString("Alt+%1").arg(index + 1)));
@@ -581,8 +543,6 @@ void main_window::show_recent_menu(const QPoint& global_pos)
         QAction* empty_action = menu.addAction("暂无最近记录");
         empty_action->setEnabled(false);
     }
-
-    menu.exec(global_pos);
 }
 
 void main_window::show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id)
@@ -598,7 +558,7 @@ void main_window::show_image_viewer(const QString& path, const QStringList& imag
                 {
                     if (scene_ != nullptr) { scene_->focus_path(path, viewer_window_->current_image_index()); }
                 });
-        connect(viewer_window_, &image_viewer_window::request_theme_toggle, dark_theme_action_, &QAction::toggle);
+        connect(viewer_window_, &image_viewer_window::request_theme, this, &main_window::set_theme);
         connect(viewer_window_, &image_viewer_window::request_move_to_trash, this, &main_window::on_move_path_to_trash);
         connect(viewer_window_, &image_viewer_window::request_reveal_path, this, &main_window::on_reveal_path);
     }
@@ -711,11 +671,6 @@ void main_window::on_image_double_clicked(const QString& path)
     show_image_viewer(path, scene_->get_all_paths(), current_scan_session_id_);
 }
 
-void main_window::on_open_recent_path(const QString& path)
-{
-    open_path(path, true);
-}
-
 void main_window::on_reveal_path(const QString& path)
 {
     QFileInfo file_info(path);
@@ -811,7 +766,6 @@ void main_window::on_move_path_to_trash(const QString& path)
     }
 
     recent_image_paths_.removeAll(path);
-    scene_->set_recent_paths(recent_folder_paths_, recent_image_paths_);
 
     if (viewer_window_ != nullptr)
     {
@@ -853,17 +807,9 @@ void main_window::closeEvent(QCloseEvent* event)
     QMainWindow::closeEvent(event);
 }
 
-void main_window::set_dark_theme(bool enabled)
+void main_window::set_theme(app_theme theme)
 {
-    const QString theme_label = enabled ? "切换到浅色主题" : "切换到深色主题";
-    dark_theme_action_->setIcon(toolbar_icon(enabled ? ":/icons/sun.svg" : ":/icons/theme.svg"));
-    dark_theme_action_->setToolTip(QString());
-    if (auto* theme_button = findChild<QToolButton*>("theme_toggle"))
-    {
-        theme_button->setAccessibleName(theme_label);
-        theme_button->setToolTip(QString());
-    }
-    apply_app_theme(enabled);
+    apply_app_theme(theme);
     for (auto* view : findChildren<QGraphicsView*>())
     {
         view->setBackgroundBrush(QApplication::palette().base());

@@ -9,8 +9,6 @@
 #include <QGraphicsScene>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsTextItem>
-#include <QToolBar>
-#include <QToolButton>
 #include <QMenu>
 #include <QAction>
 #include <QActionGroup>
@@ -18,7 +16,6 @@
 #include <QEvent>
 #include <QWheelEvent>
 #include <QApplication>
-#include <QClipboard>
 #include <QFileInfo>
 #include <QDateTime>
 #include <QFont>
@@ -37,7 +34,6 @@
 #include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "window_title_bar.h"
-#include "shortcut_dialog.h"
 
 namespace
 {
@@ -49,8 +45,6 @@ constexpr int kCursorHideDelayMs = 2000;
 constexpr qreal kMinZoom = 0.05;
 constexpr qreal kMaxZoom = 32.0;
 constexpr int kDefaultSlideshowIntervalMs = 3000;
-constexpr int kMinSlideshowIntervalMs = 100;
-constexpr int kMaxSlideshowIntervalMs = 60 * 1000;
 
 // 预览区中央的提示文字，绘制时跟随当前主题的文字颜色。
 class message_item : public QGraphicsTextItem
@@ -136,171 +130,6 @@ void image_viewer_window::setup_ui()
     zoom_label_->setMargin(0);
     statusBar()->addPermanentWidget(zoom_label_);
 
-    auto* toolbar = new QToolBar("预览", this);
-    toolbar->setObjectName("preview_toolbar");
-    toolbar->setMovable(false);
-    toolbar->setFloatable(false);
-    auto* back_action = toolbar->addAction(toolbar_icon(":/icons/grid.svg"), "图库", this, &QWidget::close);
-    back_action->setToolTip("返回图库（Esc）");
-    toolbar->addSeparator();
-    prev_action_ = toolbar->addAction(toolbar_icon(":/icons/previous.svg"), "上一张", this, &image_viewer_window::load_prev_image);
-    position_label_ = new QLabel(this);
-    position_label_->setObjectName("preview_position");
-    position_label_->setMargin(4);
-    position_label_->setAlignment(Qt::AlignCenter);
-    toolbar->addWidget(position_label_);
-    next_action_ = toolbar->addAction(toolbar_icon(":/icons/next.svg"), "下一张", this, &image_viewer_window::load_next_image);
-    prev_action_->setToolTip("上一张（H / Left / Backspace / 鼠标后退键）");
-    next_action_->setToolTip("下一张（L / Right / Space / 鼠标前进键）");
-    toolbar->addSeparator();
-
-    view_mode_group_ = new QActionGroup(this);
-    view_mode_group_->setExclusive(true);
-    auto* mode_button = new QToolButton(toolbar);
-    mode_button->setObjectName("preview_mode");
-    mode_button->setText("适应窗口");
-    mode_button->setIcon(toolbar_icon(":/icons/fit.svg"));
-    mode_button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    mode_button->setToolTip("适应窗口（Ctrl+0）");
-    mode_button->setPopupMode(QToolButton::InstantPopup);
-    auto* mode_menu = new QMenu(mode_button);
-    mode_button->setMenu(mode_menu);
-    track_preview_menu(mode_menu);
-    toolbar->addWidget(mode_button);
-
-    const auto add_mode = [this, mode_menu, mode_button](view_mode mode, const QString& label, const QString& icon, const QString& shortcut)
-    {
-        auto* action = mode_menu->addAction(toolbar_icon(icon), label);
-        action->setCheckable(true);
-        action->setShortcut(QKeySequence(shortcut));
-        action->setData(static_cast<int>(mode));
-        view_mode_group_->addAction(action);
-        connect(action, &QAction::triggered, this, [this, mode]() { set_view_mode(mode); });
-        connect(action, &QAction::toggled, mode_button, [mode_button, action](bool checked)
-        {
-            if (checked)
-            {
-                mode_button->setText(action->text());
-                mode_button->setIcon(action->icon());
-                mode_button->setToolTip(QString("%1（%2）").arg(action->text(), action->shortcut().toString(QKeySequence::NativeText)));
-            }
-        });
-    };
-    add_mode(view_mode::fit_window, "适应窗口", ":/icons/fit.svg", "Ctrl+0");
-    add_mode(view_mode::actual_size, "1:1", ":/icons/actual-size.svg", "Ctrl+1");
-    add_mode(view_mode::fit_width, "适应宽度", ":/icons/fit-width.svg", "Ctrl+2");
-    full_screen_action_ = addAction("全屏", QKeySequence(Qt::Key_F11), this, &image_viewer_window::toggle_full_screen);
-    full_screen_action_->setCheckable(true);
-
-    auto* zoom_out_action = toolbar->addAction(toolbar_icon(":/icons/zoom-out.svg"), "缩小", QKeySequence::ZoomOut,
-                                               this, &image_viewer_window::zoom_out);
-    auto* zoom_in_action = toolbar->addAction(toolbar_icon(":/icons/zoom-in.svg"), "放大", QKeySequence::ZoomIn,
-                                              this, &image_viewer_window::zoom_in);
-    zoom_out_action->setToolTip("缩小（-）");
-    zoom_in_action->setToolTip("放大（+）");
-    rotate_left_action_ = addAction("左转", QKeySequence("Ctrl+L"), this, &image_viewer_window::rotate_left);
-    rotate_right_action_ = toolbar->addAction(toolbar_icon(":/icons/rotate-right.svg"), "右转", QKeySequence("Ctrl+R"),
-                                              this, &image_viewer_window::rotate_right);
-    rotate_right_action_->setToolTip("右转（Ctrl+R）");
-
-    slideshow_action_ = toolbar->addAction(toolbar_icon(":/icons/play.svg"), "幻灯片");
-    slideshow_action_->setCheckable(true);
-    slideshow_action_->setShortcut(QKeySequence(Qt::Key_F5));
-    slideshow_action_->setToolTip("播放幻灯片（F5）");
-    connect(slideshow_action_, &QAction::toggled, this, [this](bool playing)
-    {
-        slideshow_action_->setIcon(toolbar_icon(playing ? ":/icons/pause.svg" : ":/icons/play.svg"));
-        slideshow_action_->setToolTip(playing ? "暂停幻灯片（F5）" : "播放幻灯片（F5）");
-    });
-    connect(slideshow_action_, &QAction::toggled, this, &image_viewer_window::update_slideshow_timer);
-
-    auto* spacer = new QWidget(toolbar);
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    spacer->setAttribute(Qt::WA_TransparentForMouseEvents);
-    toolbar->addWidget(spacer);
-    auto* shortcuts_action = addAction("快捷键", QKeySequence(Qt::Key_F1), this, [this]()
-    {
-        show_shortcuts_dialog(this, preview_shortcuts() + common_shortcuts());
-    });
-    shortcuts_action->setObjectName("show_shortcuts");
-    shortcuts_action->setToolTip(QString());
-    auto* more_button = new QToolButton(toolbar);
-    more_button->setObjectName("more_menu");
-    more_button->setText("更多");
-    more_button->setIcon(toolbar_icon(":/icons/more.svg"));
-    more_button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    more_button->setToolTip("更多");
-    more_button->setAccessibleName("更多");
-    more_button->setPopupMode(QToolButton::InstantPopup);
-    auto* more_menu = new QMenu(more_button);
-    more_button->setMenu(more_menu);
-    track_preview_menu(more_menu);
-    // “更多”独立于工具栏的溢出区域，按实际排版补入被折叠的操作。
-    mode_menu->setTitle("显示方式");
-    const QList<QAction*> collapsible = {zoom_out_action, zoom_in_action, rotate_right_action_, slideshow_action_};
-    connect(more_menu, &QMenu::aboutToShow, this, [this, toolbar, mode_button, mode_menu, more_menu, collapsible]()
-    {
-        more_menu->removeAction(mode_menu->menuAction());
-        if (!mode_button->isVisible()) { more_menu->insertMenu(rotate_left_action_, mode_menu); }
-        for (auto* action : collapsible)
-        {
-            more_menu->removeAction(action);
-            if (!toolbar->widgetForAction(action)->isVisible()) { more_menu->insertAction(rotate_left_action_, action); }
-        }
-    });
-    more_menu->addAction(rotate_left_action_);
-    auto* horizontal = addAction("水平翻转", QKeySequence("Ctrl+H"), this, &image_viewer_window::flip_horizontal);
-    more_menu->addAction(horizontal);
-    more_menu->addAction(addAction("垂直翻转", QKeySequence("Ctrl+Shift+H"), this, &image_viewer_window::flip_vertical));
-    more_menu->addSeparator();
-    auto* interval = more_menu->addMenu("播放间隔");
-    connect(interval, &QMenu::aboutToShow, this, [this, interval]()
-    {
-        interval->clear();
-        for (int seconds = 1; seconds <= 60; ++seconds)
-        {
-            auto* item = interval->addAction(QString("%1 秒").arg(seconds), this, [this, seconds]()
-            {
-                slideshow_timer_->setInterval(seconds * 1000);
-            });
-            item->setCheckable(true);
-            item->setChecked(slideshow_timer_->interval() == seconds * 1000);
-        }
-    });
-    slideshow_loop_action_ = more_menu->addAction("循环播放");
-    slideshow_loop_action_->setCheckable(true);
-    more_menu->addSeparator();
-    copy_path_action_ = more_menu->addAction("复制图片路径", QKeySequence("Ctrl+C"), this, [this]()
-    {
-        QGuiApplication::clipboard()->setText(current_path_);
-        statusBar()->showMessage("已复制图片路径", 2000);
-    });
-    reveal_action_ = more_menu->addAction("在文件管理器中显示", this, [this]() { emit request_reveal_path(current_path_); });
-    more_menu->addSeparator();
-    more_menu->addAction(full_screen_action_);
-    auto* theme = more_menu->addAction(QString(), this, &image_viewer_window::request_theme_toggle);
-    more_menu->addAction(shortcuts_action);
-    more_menu->addSeparator();
-    trash_action_ = more_menu->addAction("移到回收站", QKeySequence(Qt::Key_Delete), this,
-                                         [this]() { emit request_move_to_trash(current_path_); });
-    addActions(view_mode_group_->actions());
-    context_menu_ = new QMenu(this);
-    track_preview_menu(context_menu_);
-    context_menu_->addMenu(mode_menu);
-    context_menu_->addActions(more_menu->actions());
-    context_menu_->insertAction(horizontal, rotate_right_action_);
-    context_menu_->insertAction(interval->menuAction(), slideshow_action_);
-    for (auto* menu : {more_menu, context_menu_})
-    {
-        connect(menu, &QMenu::aboutToShow, this, [this, theme, interval]()
-        {
-            theme->setText(QApplication::palette().base().color().lightness() < 128 ? "切换到浅色主题" : "切换到深色主题");
-            interval->setTitle(QString("播放间隔 · %1 秒").arg(slideshow_timer_->interval() / 1000.0));
-        });
-    }
-    addActions({rotate_right_action_, slideshow_action_, copy_path_action_, trash_action_});
-    update_view_mode_actions();
-
     // 标题栏不显示窗口标题，解码较慢时在状态栏提示；快速切图不闪烁。
     loading_timer_ = new QTimer(this);
     loading_timer_->setObjectName("loading_hint_timer");
@@ -317,8 +146,8 @@ void image_viewer_window::setup_ui()
     cursor_timer_->setInterval(kCursorHideDelayMs);
     connect(cursor_timer_, &QTimer::timeout, view_, [this]() { view_->viewport()->setCursor(Qt::BlankCursor); });
 
+    setup_toolbar();
     update_navigation_buttons();
-    setMenuWidget(new window_title_bar(this, toolbar, more_button));
 }
 
 void image_viewer_window::set_image_path(const QString& path)
@@ -337,6 +166,7 @@ void image_viewer_window::open_image(QString path, qsizetype index)
     statusBar()->clearMessage();
     current_path_ = path;
     has_manual_zoom_ = false;
+    update_view_mode_actions();
     image_info_label_->clear();
     zoom_label_->clear();
     current_index_ = index;
@@ -471,7 +301,7 @@ void image_viewer_window::load_settings()
                              : view_mode::fit_window;
     const int interval = settings.value("viewer_window/slideshow_interval_ms", kDefaultSlideshowIntervalMs).toInt();
     const bool valid = interval >= kMinSlideshowIntervalMs && interval <= kMaxSlideshowIntervalMs;
-    slideshow_timer_->setInterval(valid ? interval : kDefaultSlideshowIntervalMs);
+    set_slideshow_interval(valid ? interval : kDefaultSlideshowIntervalMs);
     slideshow_loop_action_->setChecked(settings.value("viewer_window/slideshow_loop_enabled", false).toBool());
     update_view_mode_actions();
 }
@@ -681,7 +511,7 @@ void image_viewer_window::update_view_mode_actions()
 {
     for (auto* action : view_mode_group_->actions())
     {
-        action->setChecked(action->data().toInt() == static_cast<int>(current_view_mode_));
+        action->setChecked(!has_manual_zoom_ && action->data().toInt() == static_cast<int>(current_view_mode_));
     }
     full_screen_action_->setChecked(isFullScreen());
 }
@@ -982,6 +812,7 @@ void image_viewer_window::toggle_actual_size()
     if (has_manual_zoom_)
     {
         has_manual_zoom_ = false;
+        update_view_mode_actions();
         apply_auto_view();
         return;
     }
@@ -998,7 +829,11 @@ void image_viewer_window::toggle_actual_size()
 
 void image_viewer_window::zoom_by(qreal factor)
 {
-    has_manual_zoom_ = true;
+    if (!has_manual_zoom_)
+    {
+        has_manual_zoom_ = true;
+        update_view_mode_actions();
+    }
     const qreal current = view_->transform().m11();
     // 适应窗口得到的比例可能已在范围外，此时不强行拉回，只阻止继续远离。
     const qreal target = std::clamp(current * factor, std::min(current, kMinZoom), std::max(current, kMaxZoom));

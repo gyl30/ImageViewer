@@ -5,6 +5,8 @@
 
 waterfall_view::waterfall_view(QWidget* parent) : QGraphicsView(parent)
 {
+    // 图片不足一屏时也从工具栏下方开始，避免缩放窗口时首行上下漂移。
+    setAlignment(Qt::AlignTop | Qt::AlignHCenter);
     setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     // 按需显示会改变视口宽度并触发重排，内容高度接近视口时将反复切换。

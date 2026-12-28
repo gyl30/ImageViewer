@@ -124,14 +124,10 @@ window_count() {
     [ "$(xdotool search --onlyvisible --pid "$app" | wc -l)" -eq "$1" ]
 }
 
-# Qt 和 egui 的标题栏还有窗口按钮，倒序聚焦“更多”所需的按键数不同。
-focus_more() {
+# Qt 使用右键菜单快捷键，其他界面用 Tab 倒序聚焦“更多”。
+focus_menu() {
     case "${binary##*/}" in
-        ImageViewer)
-            # Qt 关闭菜单后保留按钮焦点。
-            if [ "$activate" = Return ]; then
-                xdotool key --delay 120 shift+Tab shift+Tab shift+Tab shift+Tab
-            fi ;;
+        ImageViewer) return 0 ;;
         imageviewer) xdotool key --delay 120 shift+Tab shift+Tab shift+Tab ;;
         *) xdotool key --delay 120 shift+Tab ;;
     esac
@@ -140,9 +136,11 @@ focus_more() {
 xdotool key --delay 120 Home Return
 activate=Return
 while read -r width height first last; do
-    echo "工具栏焦点  ${width}x$height  更多 $activate Escape End"
+    menu_key=$activate
+    if [ "${binary##*/}" = ImageViewer ]; then menu_key=shift+F10; fi
+    echo "菜单焦点  ${width}x$height  $menu_key Escape End"
     wait_for focused "Viewer - $first (128x96) [1/5]"
-    focus_more
+    focus_menu
     win=$(xdotool getwindowfocus)
     xdotool windowsize "$win" "$width" "$height"
     wait_for resized
@@ -150,7 +148,7 @@ while read -r width height first last; do
     xdotool mousemove --window "$win" "$((width / 2))" "$((height / 2))"
     sleep 0.15
     # 激活按钮不能同时翻图。Escape 只应关闭菜单，End 应能翻到末张。
-    xdotool key --delay 150 "$activate"
+    xdotool key --delay 150 "$menu_key"
     wait_for focused "Viewer - $first (128x96) [1/5]"
     case "${binary##*/}" in
         imageviewer-gtk4|ImageViewer)

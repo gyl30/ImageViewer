@@ -1,4 +1,5 @@
 #include <QEvent>
+#include <QFile>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QIconEngine>
@@ -7,34 +8,71 @@
 #include <QPainter>
 #include <QMainWindow>
 #include <QMouseEvent>
+#include <QMenu>
 #include <QStatusBar>
+#include <QRegion>
 #include <QToolBar>
 #include <QToolButton>
 #include <QWindow>
+#include "app_theme.h"
 #include "window_title_bar.h"
 
 namespace
 {
 constexpr int kResizeMargin = 5;
 
+QIcon theme_icon(QString path, const QString& directory)
+{
+    path.replace(":/icons/", directory);
+    return QFile::exists(path) ? QIcon(path) : QIcon();
+}
+
 class toolbar_icon_engine : public QIconEngine
 {
    public:
-    explicit toolbar_icon_engine(const QIcon& source) : source_(source) {}
-    QIconEngine* clone() const override { return new toolbar_icon_engine(source_); }
+    explicit toolbar_icon_engine(const QString& path, bool window_control = false)
+        : source_(path), xp_(theme_icon(path, ":/icons/xp/")), mac_(theme_icon(path, ":/icons/mac/")),
+          window_control_(window_control), palette_icon_(path == ":/icons/theme.svg") {}
+    QIconEngine* clone() const override { return new toolbar_icon_engine(*this); }
     bool isNull() override { return source_.isNull(); }
 
     QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
     {
+        if (size.isEmpty()) { return {}; }
+        const auto theme = current_theme();
+        const bool xp = theme == app_theme::xp;
+        const bool mac = theme == app_theme::mac;
+        const QIcon& icon = xp && !xp_.isNull() ? xp_ : mac && !mac_.isNull() ? mac_ : source_;
         // QIconEngine此处已收到目标像素尺寸，不能再应用屏幕倍率。
-        QPixmap result = source_.pixmap(size, 1.0, QIcon::Normal, state);
+        QPixmap result = icon.pixmap(size, 1.0, QIcon::Normal, state);
         if (result.isNull()) { return result; }
+        const bool enabled = mode == QIcon::Normal || mode == QIcon::Active;
+        if (enabled && ((xp && palette_icon_) || (mac && !mac_.isNull()))) { return result; }
         const QPalette palette = QApplication::palette();
         const auto group = mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active;
         const auto role = mode == QIcon::Selected ? QPalette::HighlightedText : QPalette::ButtonText;
+        QColor color = palette.color(group, role);
+        if (enabled)
+        {
+            if (xp) { color = Qt::white; }
+            if (mac) { color = QColor("#333333"); }
+        }
         QPainter painter(&result);
         painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(result.rect(), palette.color(group, role));
+        const bool outline_for_light_menus = xp && !window_control_ && mode == QIcon::Normal;
+        if (outline_for_light_menus)
+        {
+            painter.fillRect(result.rect(), QColor("#16489d"));
+            const QPixmap outline = result.copy();
+            painter.fillRect(result.rect(), color);
+            painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+            const int offset = qMax(1, size.width() / 20);
+            painter.drawPixmap(offset, 0, outline);
+            painter.drawPixmap(-offset, 0, outline);
+            painter.drawPixmap(0, offset, outline);
+            painter.drawPixmap(0, -offset, outline);
+        }
+        else { painter.fillRect(result.rect(), color); }
         return result;
     }
 
@@ -45,76 +83,116 @@ class toolbar_icon_engine : public QIconEngine
     }
 
    private:
-    QIcon source_;
+    QIcon source_, xp_, mac_;
+    bool window_control_;
+    bool palette_icon_;
 };
+
+QIcon window_icon(const QString& path)
+{
+    return QIcon(new toolbar_icon_engine(path, true));
+}
 }
 
 QIcon toolbar_icon(const QString& path)
 {
-    return QIcon(new toolbar_icon_engine(QIcon(path)));
+    return QIcon(new toolbar_icon_engine(path));
 }
 
-window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QToolButton* trailing)
+window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu* context_menu)
     : QFrame(owner), toolbar_(toolbar)
 {
     setObjectName("window_title_bar");
     owner->setWindowFlag(Qt::FramelessWindowHint);
-    owner->setMouseTracking(true);
+    resize_border_ = new QWidget(owner);
+    resize_border_->setObjectName("resize_border");
+    resize_border_->setMouseTracking(true);
+    resize_border_->installEventFilter(this);
     setAutoFillBackground(true);
     toolbar->setIconSize(QSize(20, 20));
     toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     for (auto* button : toolbar->findChildren<QToolButton*>()) { button->setIconSize(QSize(20, 20)); }
-    auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(0, 0, 4, 0);
-    layout->setSpacing(0);
-    layout->addWidget(toolbar, 1);
-    if (trailing) { layout->addWidget(trailing); }
+    bar_layout_ = new QHBoxLayout(this);
+    bar_layout_->setSpacing(0);
+    bar_layout_->addWidget(toolbar, 1);
+    toolbar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(toolbar, &QWidget::customContextMenuRequested, context_menu, [toolbar, context_menu](const QPoint& pos)
+    {
+        context_menu->popup(toolbar->mapToGlobal(pos));
+    });
+    owner->addAction("打开右键菜单", QKeySequence("Shift+F10"), context_menu, [owner, context_menu]()
+    {
+        context_menu->popup(owner->mapToGlobal(owner->rect().center()));
+    });
 
     auto* controls = new QWidget(this);
-    auto* control_layout = new QHBoxLayout(controls);
-    control_layout->setContentsMargins(0, 0, 0, 0);
-    control_layout->setSpacing(0);
+    controls->setObjectName("window_controls");
+    controls_layout_ = new QHBoxLayout(controls);
     auto* minimize = new QToolButton(controls);
     minimize->setObjectName("window_minimize");
-    minimize->setIcon(toolbar_icon(":/icons/minimize.svg"));
-    minimize->setIconSize(QSize(20, 20));
+    minimize->setIcon(window_icon(":/icons/minimize.svg"));
     minimize->setToolTip("最小化");
     minimize->setAccessibleName("最小化");
-    minimize->setFixedSize(36, 36);
-    control_layout->addWidget(minimize);
+    controls_layout_->addWidget(minimize);
     connect(minimize, &QToolButton::clicked, owner, &QWidget::showMinimized);
 
     maximize_button_ = new QToolButton(controls);
     maximize_button_->setObjectName("window_maximize");
-    maximize_button_->setFixedSize(36, 36);
-    maximize_button_->setIconSize(QSize(20, 20));
-    control_layout->addWidget(maximize_button_);
+    controls_layout_->addWidget(maximize_button_);
     connect(maximize_button_, &QToolButton::clicked, this, &window_title_bar::toggle_maximized);
 
-    auto* close = new QToolButton(controls);
-    close->setObjectName("window_close");
-    close->setIcon(toolbar_icon(":/icons/close.svg"));
-    close->setIconSize(QSize(20, 20));
-    close->setToolTip("关闭");
-    close->setAccessibleName("关闭");
-    close->setFixedSize(36, 36);
-    control_layout->addWidget(close);
-    connect(close, &QToolButton::clicked, owner, &QWidget::close);
-    layout->addWidget(controls);
+    close_button_ = new QToolButton(controls);
+    close_button_->setObjectName("window_close");
+    close_button_->setIcon(window_icon(":/icons/close.svg"));
+    close_button_->setToolTip("关闭");
+    close_button_->setAccessibleName("关闭");
+    controls_layout_->addWidget(close_button_);
+    connect(close_button_, &QToolButton::clicked, owner, &QWidget::close);
+    bar_layout_->addWidget(controls);
 
     owner->installEventFilter(this);
     toolbar->installEventFilter(this);
-    owner->centralWidget()->installEventFilter(this);
     owner->statusBar()->setSizeGripEnabled(false);
     owner->statusBar()->setFixedHeight(28);
-    owner->statusBar()->installEventFilter(this);
     installEventFilter(this);
+    for (auto* button : findChildren<QToolButton*>())
+    {
+        if (button->objectName() != "qt_toolbar_ext_button") { button->setFocusPolicy(Qt::TabFocus); }
+    }
     update_palette();
     update_window_controls();
 }
 
 void window_title_bar::update_palette()
 {
+    const auto theme = current_theme();
+    const bool xp = theme == app_theme::xp;
+    const bool mac = theme == app_theme::mac;
+    QWidget* controls = controls_layout_->parentWidget();
+    if (mac != (bar_layout_->indexOf(controls) == 0))
+    {
+        bar_layout_->removeWidget(controls);
+        bar_layout_->insertWidget(mac ? 0 : -1, controls);
+        controls_layout_->removeWidget(close_button_);
+        controls_layout_->insertWidget(mac ? 0 : -1, close_button_);
+    }
+    bar_layout_->setContentsMargins(mac ? 7 : 5, 0, 6, 0);
+    controls_layout_->setContentsMargins(mac ? 0 : 8, 0, mac ? 6 : 0, 0);
+    controls_layout_->setSpacing(xp ? 2 : 0);
+    const QSize button_size = mac ? QSize(20, 24) : xp ? QSize(26, 24) : QSize(36, 36);
+    const int icon_size = mac ? 0 : xp ? 16 : 20;
+    for (auto* button : controls->findChildren<QToolButton*>())
+    {
+        button->setFixedSize(button_size);
+        button->setIconSize(QSize(icon_size, icon_size));
+    }
+
+    if (xp || mac)
+    {
+        setStyleSheet({});
+        controls->setStyleSheet({});
+        return;
+    }
     const QPalette palette = QApplication::palette();
     const QString hover = palette.color(QPalette::AlternateBase).name();
     const QString pressed = palette.color(QPalette::Mid).name();
@@ -122,13 +200,13 @@ void window_title_bar::update_palette()
     setStyleSheet(QString(
         "QToolBar { background: transparent; border: 0; spacing: 1px; padding: 4px 0; }"
         "QToolButton { padding: 6px; min-height: 20px; border: 1px solid transparent; border-radius: 5px; }"
-        "QToolButton::menu-button { background: transparent; border: 0; width: 12px; }"
-        "QToolButton:hover, QToolButton:checked { background: %1; }"
+        "QToolButton::menu-indicator, QToolButton::menu-arrow { image: none; }"
+        "QToolButton:hover { background: %1; }"
+        "QToolButton:checked { background: %1; border-color: %2; }"
         "QToolButton:pressed { background: %3; }"
-        "QToolButton:focus { border-color: %2; }"
-        "QToolButton::menu-indicator, QToolButton::menu-arrow { image: none; }")
+        "QToolButton:focus { border: 2px solid %2; padding: 5px; }")
         .arg(hover, accent, pressed));
-    maximize_button_->parentWidget()->setStyleSheet(QString(
+    controls->setStyleSheet(QString(
         "QToolButton { border: 0; border-radius: 5px; padding: 8px; }"
         "QToolButton:hover, QToolButton:focus { background: %1; } QToolButton:pressed { background: %2; }").arg(hover, pressed));
 }
@@ -144,24 +222,40 @@ void window_title_bar::update_window_controls()
 {
     const bool maximized = window()->isMaximized();
     const bool full_screen = window()->isFullScreen();
-    maximize_button_->setIcon(toolbar_icon(maximized ? ":/icons/restore.svg" : ":/icons/maximize.svg"));
+    maximize_button_->setIcon(window_icon(maximized ? ":/icons/restore.svg" : ":/icons/maximize.svg"));
     maximize_button_->setToolTip(maximized ? "还原" : "最大化");
     maximize_button_->setAccessibleName(maximize_button_->toolTip());
     maximize_button_->setEnabled(!full_screen);
-    const int margin = maximized || full_screen ? 0 : kResizeMargin;
-    window()->setContentsMargins(margin, margin, margin, margin);
-    window()->unsetCursor();
+    update_frame();
+}
+
+void window_title_bar::update_frame()
+{
+    auto* owner = window();
+    const bool resizable = !owner->isMaximized() && !owner->isFullScreen();
+    const int border = current_theme() == app_theme::xp ? 3 : current_theme() == app_theme::mac ? 1 : 0;
+    const int margin = resizable ? border : 0;
+    owner->setContentsMargins(margin, margin, margin, margin);
+    resize_border_->setVisible(resizable);
+    if (resizable)
+    {
+        const QRect bounds = owner->rect();
+        resize_border_->setGeometry(bounds);
+        resize_border_->setMask(QRegion(bounds) - bounds.marginsRemoved(QMargins(kResizeMargin, kResizeMargin, kResizeMargin, kResizeMargin)));
+        resize_border_->raise();
+    }
 }
 
 void window_title_bar::keyPressEvent(QKeyEvent* event)
 {
     auto* button = qobject_cast<QToolButton*>(focusWidget());
-    if (button && button->popupMode() == QToolButton::InstantPopup && button->menu() &&
+    if (button &&
         (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier)
     {
         if (!event->isAutoRepeat())
         {
-            button->showMenu();
+            if (button->popupMode() == QToolButton::InstantPopup && button->menu()) { button->showMenu(); }
+            else { button->click(); }
         }
         return;
     }
@@ -171,14 +265,15 @@ void window_title_bar::keyPressEvent(QKeyEvent* event)
 bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
 {
     auto* owner = window();
-    if (watched == owner && event->type() == QEvent::PaletteChange) { update_palette(); }
+    if (watched == owner && event->type() == QEvent::PaletteChange)
+    {
+        update_palette();
+        update_frame();
+    }
+    if (watched == owner && event->type() == QEvent::Resize) { update_frame(); }
     if (watched == owner && event->type() == QEvent::WindowStateChange)
     {
         update_window_controls();
-    }
-    if (watched != owner && event->type() == QEvent::Enter)
-    {
-        owner->unsetCursor();
     }
     if ((watched == this || watched == toolbar_) && event->type() == QEvent::MouseButtonDblClick)
     {
@@ -196,7 +291,7 @@ bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
             return true;
         }
     }
-    if (watched == owner && !owner->isMaximized() && !owner->isFullScreen() &&
+    if (watched == resize_border_ &&
         (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonPress))
     {
         auto* mouse = static_cast<QMouseEvent*>(event);
@@ -210,21 +305,21 @@ bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
         {
             if (edges == (Qt::LeftEdge | Qt::TopEdge) || edges == (Qt::RightEdge | Qt::BottomEdge))
             {
-                owner->setCursor(Qt::SizeFDiagCursor);
+                resize_border_->setCursor(Qt::SizeFDiagCursor);
             }
             else if (edges == (Qt::RightEdge | Qt::TopEdge) || edges == (Qt::LeftEdge | Qt::BottomEdge))
             {
-                owner->setCursor(Qt::SizeBDiagCursor);
+                resize_border_->setCursor(Qt::SizeBDiagCursor);
             }
             else if (edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge))
             {
-                owner->setCursor(Qt::SizeHorCursor);
+                resize_border_->setCursor(Qt::SizeHorCursor);
             }
             else if (edges.testFlag(Qt::TopEdge) || edges.testFlag(Qt::BottomEdge))
             {
-                owner->setCursor(Qt::SizeVerCursor);
+                resize_border_->setCursor(Qt::SizeVerCursor);
             }
-            else { owner->unsetCursor(); }
+            else { resize_border_->unsetCursor(); }
         }
         else if (mouse->button() == Qt::LeftButton && edges != Qt::Edges())
         {

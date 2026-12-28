@@ -30,7 +30,7 @@ QList<shortcut_entry> preview_shortcuts()
 
 QList<shortcut_entry> common_shortcuts()
 {
-    return {{"通用", "复制图片路径", "Ctrl+C"}, {"通用", "显示快捷键", "F1"}};
+    return {{"通用", "复制图片路径", "Ctrl+C"}, {"通用", "打开右键菜单", "Shift+F10"}, {"通用", "显示快捷键", "F1"}};
 }
 
 void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries)

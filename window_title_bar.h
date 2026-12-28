@@ -5,6 +5,8 @@
 #include <QIcon>
 
 class QMainWindow;
+class QMenu;
+class QHBoxLayout;
 class QToolBar;
 class QToolButton;
 
@@ -13,7 +15,7 @@ QIcon toolbar_icon(const QString& path);
 class window_title_bar : public QFrame
 {
    public:
-    window_title_bar(QMainWindow* owner, QToolBar* toolbar, QToolButton* trailing = nullptr);
+    window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu* context_menu);
 
    protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -23,8 +25,13 @@ class window_title_bar : public QFrame
     void toggle_maximized();
     void update_window_controls();
     void update_palette();
+    void update_frame();
 
     QToolBar* toolbar_;
+    QWidget* resize_border_;
+    QHBoxLayout* bar_layout_;
+    QHBoxLayout* controls_layout_;
+    QToolButton* close_button_;
     QToolButton* maximize_button_;
 };
 

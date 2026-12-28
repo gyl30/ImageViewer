@@ -39,8 +39,7 @@ class waterfall_scene : public QGraphicsScene
     [[nodiscard]] QString selected_path() const;
     void copy_path(const QString& path);
     bool remove_image(const QString& path);
-    void set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths);
-    void add_sort_menu(QMenu& menu);
+    QMenu* create_sort_menu(QWidget* parent);
     void set_sort_state(int mode, bool descending);
     [[nodiscard]] QStringList get_all_paths() const;
 
@@ -50,8 +49,7 @@ class waterfall_scene : public QGraphicsScene
     void request_cancel_batch(const QList<QString>& paths);
     void request_prioritize_batch(const QList<quint64>& ids);
     void image_double_clicked(QString path);
-    void request_open_folder();
-    void request_open_recent(QString path);
+    void populate_context_menu(QMenu* menu);
     void request_reveal_path(QString path);
     void request_move_to_trash(QString path);
     void path_copied();
@@ -97,8 +95,6 @@ class waterfall_scene : public QGraphicsScene
     bool is_laying_out_ = false;
     int pending_view_width_ = 0;
     int layout_view_width_ = 0;
-    QStringList recent_folder_paths_;
-    QStringList recent_image_paths_;
 };
 
 #endif

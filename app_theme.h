@@ -1,7 +1,16 @@
 #ifndef APP_THEME_H
 #define APP_THEME_H
 
-// 设置整个应用的调色板与样式表，所有窗口和对话框共用。
-void apply_app_theme(bool dark);
+#include <functional>
+
+class QMenu;
+class QWidget;
+
+enum class app_theme { light, dark, xp, mac };
+
+[[nodiscard]] app_theme current_theme();
+[[nodiscard]] app_theme saved_theme();
+void apply_app_theme(app_theme theme);
+QMenu* create_theme_menu(QWidget* parent, const std::function<void(app_theme)>& select);
 
 #endif

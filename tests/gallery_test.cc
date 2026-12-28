@@ -111,7 +111,6 @@ class gallery_test : public QObject
     void extreme_tall_image_keeps_neighbors();
     void extreme_tall_image_shows_top();
     void tooltip_shows_literal_path();
-    void recent_menu_shows_ampersand();
     void arrows_select_adjacent_cards();
     void generated_navigation();
     void snapshot_focus();
@@ -319,61 +318,6 @@ void gallery_test::tooltip_shows_literal_path()
         document.setHtml(tip);
         const QString shown = Qt::mightBeRichText(tip) ? document.toPlainText().replace(QChar::Nbsp, ' ') : tip;
         QCOMPARE(shown, path);
-    }
-}
-
-void gallery_test::recent_menu_shows_ampersand()
-{
-    QTemporaryDir directory;
-    const QString folder = directory.filePath("a&b");
-    const QString image = directory.filePath("x&y.png");
-    const QString missing = directory.filePath("missing");
-    QVERIFY(QDir().mkdir(folder));
-    QImage pixel(1, 1, QImage::Format_RGB32);
-    pixel.fill(Qt::red);
-    QVERIFY(pixel.save(image));
-    waterfall_scene scene;
-    QGraphicsView view(&scene);
-    view.show();
-    for (int mask = 0; mask < 4; ++mask)
-    {
-        QStringList folders{missing, image}, images{missing, folder};
-        if (mask & 1) { folders.append(folder); }
-        if (mask & 2) { images.append(image); }
-        scene.set_recent_paths(folders, images);
-        QStringList labels;
-        QSignalSpy opened(&scene, &waterfall_scene::request_open_recent);
-        QTimer::singleShot(0, &scene, [&]()
-        {
-            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-            if (!menu) { return; }
-            for (const auto* child : menu->findChildren<QMenu*>())
-            {
-                labels.append(child->title());
-                if (child->title() != "最近文件夹" && child->title() != "最近图片") { continue; }
-                for (auto* action : child->actions())
-                {
-                    labels.append(action->text());
-                    action->trigger();
-                }
-            }
-            menu->close();
-        });
-        QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
-        event.setScreenPos(QPoint(100, 100));
-        QApplication::sendEvent(&scene, &event);
-        QCOMPARE(labels.contains("最近打开"), mask != 0);
-        QCOMPARE(labels.contains("最近文件夹"), bool(mask & 1));
-        QCOMPARE(labels.contains("最近图片"), bool(mask & 2));
-        QCOMPARE(labels.filter("&1 ").size(), (mask & 1) + ((mask >> 1) & 1));
-        QCOMPARE(labels.filter("a&&b").size(), mask & 1);
-        QCOMPARE(labels.filter("x&&y").size(), (mask >> 1) & 1);
-        QStringList paths;
-        for (const auto& args : opened) { paths.append(args.first().toString()); }
-        QStringList expected;
-        if (mask & 1) { expected.append(folder); }
-        if (mask & 2) { expected.append(image); }
-        QCOMPARE(paths, expected);
     }
 }
 

@@ -7,8 +7,6 @@
 #include <QMenu>
 #include <QClipboard>
 #include <QApplication>
-#include <QFileInfo>
-#include <QFontMetrics>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QDebug>
@@ -161,12 +159,6 @@ void waterfall_scene::add_images(const QList<image_meta>& batch)
         all_models_.push_back(model);
         item_bottom_index_.push_back(0);
     }
-}
-
-void waterfall_scene::set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths)
-{
-    recent_folder_paths_ = recent_folder_paths;
-    recent_image_paths_ = recent_image_paths;
 }
 
 bool waterfall_scene::focus_path(const QString& path, qsizetype index)
@@ -769,41 +761,15 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         menu.addSeparator();
     }
 
-    add_sort_menu(menu);
-    menu.addSeparator();
-
-    QMenu* recent = nullptr;
-    const auto add_recent = [&](const QString& title, const QStringList& paths, auto matches)
-    {
-        QMenu* group = nullptr;
-        int number = 0;
-        for (const auto& path : paths)
-        {
-            if (!matches(QFileInfo(path))) { continue; }
-            ++number;
-            if (!recent) { recent = menu.addMenu("最近打开"); }
-            if (!group) { group = recent->addMenu(title); }
-            QString label = group->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
-            if (number <= 9) { label = QString("&%1 %2").arg(number).arg(label); }
-            auto* action = group->addAction(label, this, [this, path]() { emit request_open_recent(path); });
-            if (number <= 9) { action->setShortcut(QKeySequence(QString("Alt+%1").arg(number))); }
-        }
-    };
-    add_recent("最近文件夹", recent_folder_paths_, [](const QFileInfo& info) { return info.isDir(); });
-    add_recent("最近图片", recent_image_paths_, [](const QFileInfo& info) { return info.isFile(); });
-    if (recent) { menu.addSeparator(); }
-
-    menu.addAction("清理缩略图缓存", this, &waterfall_scene::request_clear_thumbnail_cache);
-    menu.addSeparator();
-    menu.addAction("打开新文件夹", this, &waterfall_scene::request_open_folder);
-
-    menu.exec(event->screenPos());
+    emit populate_context_menu(&menu);
+    if (!menu.isEmpty()) { menu.exec(event->screenPos()); }
     event->accept();
 }
 
-void waterfall_scene::add_sort_menu(QMenu& menu)
+QMenu* waterfall_scene::create_sort_menu(QWidget* parent)
 {
-    QMenu* sort_menu = menu.addMenu("排序");
+    auto* sort_menu = new QMenu("排序", parent);
+    sort_menu->setObjectName("sort_menu");
     auto* sort_group = new QActionGroup(sort_menu);
     sort_group->setExclusive(true);
     const QStringList sort_names{"文件名", "修改时间", "文件大小"};
@@ -811,7 +777,7 @@ void waterfall_scene::add_sort_menu(QMenu& menu)
     {
         QAction* action = sort_menu->addAction(sort_names.at(mode));
         action->setCheckable(true);
-        connect(&menu, &QMenu::aboutToShow, action, [this, action, mode]() { action->setChecked(sort_mode_ == mode); });
+        connect(sort_menu, &QMenu::aboutToShow, action, [this, action, mode]() { action->setChecked(sort_mode_ == mode); });
         sort_group->addAction(action);
         connect(action, &QAction::triggered, this, [this, mode]()
         {
@@ -821,9 +787,10 @@ void waterfall_scene::add_sort_menu(QMenu& menu)
     sort_menu->addSeparator();
     QAction* descending = sort_menu->addAction("倒序");
     descending->setCheckable(true);
-    connect(&menu, &QMenu::aboutToShow, descending, [this, descending]() { descending->setChecked(sort_descending_); });
+    connect(sort_menu, &QMenu::aboutToShow, descending, [this, descending]() { descending->setChecked(sort_descending_); });
     connect(descending, &QAction::triggered, this, [this](bool checked)
     {
         emit request_sort(sort_mode_, checked);
     });
+    return sort_menu;
 }

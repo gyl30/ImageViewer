@@ -187,7 +187,9 @@ if abs(w-int(sys.argv[1])) > 1 or abs(h-int(sys.argv[2])) > 1:
 print(w,h)
 ' "$1" "$2"
 }
-# 普通窗口两侧各有 5 像素边框，适应窗口再各留 2 像素。
+# Qt 的缩放热区覆盖在画布上，适应窗口时仍然各留 2 像素。
+canvas_width=1190
+if [ "${binary##*/}" = ImageViewer ]; then canvas_width=1200; fi
 check_width() {
     import -window "$preview" -crop 1200x1+0+408 -depth 8 rgb:- | python3 -c '
 import sys
@@ -199,9 +201,9 @@ print("画面宽度", width)
 ' "$1"
 }
 xdotool key ctrl+0
-wait_for check_width 1186
+wait_for check_width "$((canvas_width - 4))"
 xdotool key ctrl+2
-wait_for check_width 1190
+wait_for check_width "$canvas_width"
 xdotool key ctrl+1
 wait_for measure 140 100
 xdotool key ctrl+r

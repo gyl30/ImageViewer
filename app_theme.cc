@@ -1,8 +1,14 @@
+#include <QActionGroup>
 #include <QApplication>
 #include <QColor>
+#include <QFile>
+#include <QFont>
+#include <QMenu>
 #include <QPalette>
+#include <QSettings>
 #include <QString>
 #include <QStyle>
+#include <array>
 #include <utility>
 #include "app_theme.h"
 
@@ -24,6 +30,28 @@ struct theme_colors
 // 正文与次要文字对背景的对比度不低于 4.5:1，滚动条滑块不低于 3:1。
 constexpr theme_colors kLight = {"#f4f6f8", "#e7ecf2", "#28374a", "#5b6a7e", "#8491a3", "#ccd5e0", "#7f8c9e", "#246fc4", "#ffffff"};
 constexpr theme_colors kDark = {"#191d24", "#282f3a", "#e6ecf5", "#a2adbf", "#68768a", "#3c4758", "#68768a", "#65adff", "#10151e"};
+
+constexpr theme_colors kXP = {"#ece9d8", "#f6f5ed", "#000000", "#4d4d4d", "#8a877b", "#aca899", "#7794cd", "#316ac5", "#ffffff"};
+constexpr theme_colors kMac = {"#e8e8e8", "#f6f6f6", "#000000", "#505050", "#8a8a8a", "#b0b0b0", "#677f9b", "#2f6fcc", "#ffffff"};
+
+struct theme_entry
+{
+    app_theme theme;
+    const char* key;
+    const char* label;
+    theme_colors colors;
+    const char* classic_style;
+};
+
+constexpr std::array<theme_entry, 4> kThemes{{
+    {app_theme::light, "light", "浅色", kLight, nullptr},
+    {app_theme::dark, "dark", "深色", kDark, nullptr},
+    {app_theme::xp, "xp", "Windows XP", kXP, ":/style/xp.qss"},
+    {app_theme::mac, "mac", "Mac OS X 10.6", kMac, ":/style/mac.qss"},
+}};
+constexpr auto kClassicTheme = "main_window/classic_theme";
+constexpr auto kDarkTheme = "main_window/dark_theme";
+app_theme active_theme = app_theme::light;
 
 QPalette make_palette(const theme_colors& colors, bool dark)
 {
@@ -68,7 +96,10 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
         "QScrollBar::handle:vertical { background: @scrollbar; min-height: 28px; border-radius: 3px; margin: 0 2px; }"
         "QScrollBar::handle:horizontal { background: @scrollbar; min-width: 28px; border-radius: 3px; margin: 2px 0; }"
         "QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover { background: @accent; }"
-        "QScrollBar::handle:vertical:disabled, QScrollBar::handle:horizontal:disabled { background: transparent; }"
+        "QScrollBar::handle:vertical:disabled, QScrollBar::handle:horizontal:disabled { background: transparent; border: none; }"
+        "QScrollBar:vertical:disabled { background: @surface; margin: 0; }"
+        "QScrollBar::add-line:vertical:disabled, QScrollBar::sub-line:vertical:disabled { height: 0; background: @surface; border: none; border-radius: 0; }"
+        "QScrollBar::up-arrow:vertical:disabled, QScrollBar::down-arrow:vertical:disabled { image: none; }"
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; }"
         "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; }"
         "QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }"
@@ -77,8 +108,6 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
         "QPushButton:hover, QPushButton:focus { border-color: @accent; }"
         "QPushButton:pressed { background: @border; }"
         "QPushButton:disabled { color: @disabled; }"
-        "QPushButton#primary_action { background: @accent; color: @on_accent; border: 2px solid @accent; padding: 7px 20px; }"
-        "QPushButton#primary_action:hover, QPushButton#primary_action:focus { border-color: @text; }"
         "QHeaderView::section { background: @surface; color: @muted; border: none; border-bottom: 1px solid @border; padding: 6px 8px; }"
         "QLabel#empty_title { font-size: 13pt; }"
         "QLabel#empty_hint { color: @muted; }");
@@ -92,7 +121,6 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
         {"@disabled", colors.disabled_text},
         {"@border", colors.border},
         {"@scrollbar", colors.scrollbar},
-        {"@on_accent", colors.on_accent},
         {"@accent", colors.accent}};
     for (const auto& [token, value] : tokens)
     {
@@ -102,10 +130,75 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
 }
 }
 
-void apply_app_theme(bool dark)
+app_theme current_theme() { return active_theme; }
+
+app_theme saved_theme()
 {
-    const theme_colors& colors = dark ? kDark : kLight;
-    const QPalette palette = make_palette(colors, dark);
+    const QSettings settings("gyl30", "ImageViewer");
+    const QString classic = settings.value(kClassicTheme).toString();
+    for (const auto& entry : kThemes)
+    {
+        if (entry.classic_style && classic == entry.key) { return entry.theme; }
+    }
+    const bool dark = settings.value(kDarkTheme, QApplication::palette().base().color().lightness() < 128).toBool();
+    return dark ? app_theme::dark : app_theme::light;
+}
+
+void apply_app_theme(app_theme theme)
+{
+    const auto& entry = kThemes.at(static_cast<size_t>(theme));
+    const QPalette palette = make_palette(entry.colors, theme == app_theme::dark);
+    QString style = make_style_sheet(entry.colors, palette);
+    if (entry.classic_style)
+    {
+        QFile file(entry.classic_style);
+        if (!file.open(QIODevice::ReadOnly)) { return; }
+        style += QString::fromUtf8(file.readAll());
+    }
+
+    static const QFont default_font = QApplication::font();
+    QFont font = default_font;
+    if (theme == app_theme::xp)
+    {
+        font.setFamilies({"Tahoma", "Noto Sans", "Noto Sans CJK SC", "Microsoft YaHei"});
+    }
+    if (theme == app_theme::mac)
+    {
+        font.setFamilies({"Lucida Grande", "Helvetica Neue", "PingFang SC", "Noto Sans", "Noto Sans CJK SC", "Microsoft YaHei"});
+    }
+    if (entry.classic_style) { font.setPointSize(10); }
+    active_theme = theme;
+    QApplication::setFont(font);
     QApplication::setPalette(palette);
-    qApp->setStyleSheet(make_style_sheet(colors, palette));
+    qApp->setStyleSheet(style);
+
+    QSettings settings("gyl30", "ImageViewer");
+    if (entry.classic_style)
+    {
+        settings.setValue(kClassicTheme, entry.key);
+    }
+    else
+    {
+        settings.remove(kClassicTheme);
+        settings.setValue(kDarkTheme, theme == app_theme::dark);
+    }
+}
+
+QMenu* create_theme_menu(QWidget* parent, const std::function<void(app_theme)>& select)
+{
+    auto* menu = new QMenu("主题", parent);
+    menu->setObjectName("theme_menu");
+    auto* group = new QActionGroup(menu);
+    for (const auto& entry : kThemes)
+    {
+        auto* action = menu->addAction(entry.label);
+        action->setCheckable(true);
+        group->addAction(action);
+        QObject::connect(action, &QAction::triggered, menu, [select, theme = entry.theme]() { select(theme); });
+        QObject::connect(menu, &QMenu::aboutToShow, action, [action, theme = entry.theme]()
+        {
+            action->setChecked(theme == current_theme());
+        });
+    }
+    return menu;
 }

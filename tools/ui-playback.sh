@@ -42,19 +42,25 @@ xdotool key F5
 xdotool windowactivate --sync "$gallery"
 sleep 0.3
 case "${binary##*/}" in
-    ImageViewer) more=764 copy_row=148 ;;
+    ImageViewer) copy_row=154 ;;
     imageviewer) more=728 copy_row=176 ;;
     imageviewer-gtk4) more=871 copy_row=196 ;;
     *) more=871 copy_row=155 ;;
 esac
-xdotool mousemove --window "$gallery" "$more" 23
-sleep 0.15
-xdotool click 1
+if [ "${binary##*/}" = ImageViewer ]; then
+    xdotool mousemove --window "$gallery" 110 107 click 3
+    copy_x=180
+else
+    xdotool mousemove --window "$gallery" "$more" 23
+    sleep 0.15
+    xdotool click 1
+    copy_x=820
+fi
 advanced() {
     [ "$(xdotool getwindowname "$preview")" = 'Viewer - color.gif (128x96) [2/5]' ]
 }
 wait_for advanced
-xdotool mousemove --window "$gallery" 820 "$copy_row"
+xdotool mousemove --window "$gallery" "$copy_x" "$copy_row"
 sleep 0.2
 xdotool click 1
 copied_original() {

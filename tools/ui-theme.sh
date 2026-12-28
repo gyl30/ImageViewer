@@ -18,7 +18,6 @@ binary=$2
 wait_for wm_ready
 echo 'dark_theme=false' >> "$XDG_CONFIG_HOME/gyl30/ImageViewer.conf"
 case "${binary##*/}" in
-    ImageViewer) toggle=725 ;;
     imageviewer) toggle=683 ;;
     *) toggle=830 ;;
 esac
@@ -62,9 +61,17 @@ else:
 
 toggle_theme() {
     xdotool windowactivate --sync "$gallery"
-    xdotool mousemove --window "$gallery" "$toggle" 24
-    sleep 0.2
-    xdotool click 1
+    if [ "${binary##*/}" = ImageViewer ]; then
+        # 从图库空白处打开右键菜单，倒数第二项为主题。
+        xdotool mousemove --window "$gallery" 240 408 click 3
+        xdotool key --delay 120 Up Up Right
+        if [ "$theme" = Light ]; then xdotool key Down; fi
+        xdotool key Return
+    else
+        xdotool mousemove --window "$gallery" "$toggle" 24
+        sleep 0.2
+        xdotool click 1
+    fi
     xdotool mousemove 1800 960
     sleep 0.5
 }

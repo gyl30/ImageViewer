@@ -20,7 +20,6 @@
 #include <QToolButton>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
-#include <QAction>
 #include <QScrollBar>
 #include <QStandardPaths>
 #include <QtTest>
@@ -459,7 +458,7 @@ class performance_probe : public QObject
             QTest::qWaitForWindowExposed(&window_);
             QTest::qWait(300);
             if (!capture_ui(window_, output, "light")) { return 6; }
-            window_.dark_theme_action_->setChecked(true);
+            window_.set_theme(app_theme::dark);
             QTest::qWait(300);
             if (!capture_ui(window_, output, "dark")) { return 6; }
             const QSize wide = window_.size();
@@ -486,7 +485,7 @@ class performance_probe : public QObject
             if (window_.viewer_window_->width() != 640) { return 4; }
             if (!capture_ui(*window_.viewer_window_, output, "preview_narrow")) { return 6; }
             window_.viewer_window_->close();
-            window_.dark_theme_action_->setChecked(false);
+            window_.set_theme(app_theme::light);
             QTemporaryDir empty;
             window_.open_path(empty.path(), false);
             window_.raise();

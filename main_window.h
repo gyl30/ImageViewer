@@ -12,11 +12,12 @@
 #include <QString>
 #include <QStringList>
 #include <QCloseEvent>
+#include "app_theme.h"
 #include "common_types.h"
 #include "file_scanner.h"
 
 class QImage;
-class QAction;
+class QMenu;
 class QProgressBar;
 class waterfall_view;
 class waterfall_scene;
@@ -53,17 +54,17 @@ class main_window : public QMainWindow
     void update_status_bar();
     void load_settings();
     void save_settings() const;
-    void set_dark_theme(bool enabled);
+    void set_theme(app_theme theme);
     QStringList refresh_recent_paths();
     void add_recent_path(const QString& path);
-    void show_recent_menu(const QPoint& global_pos);
+    QMenu* create_gallery_menu();
+    void populate_recent_menu(QMenu& menu);
     void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);
 
     void open_folder(const QString& path, bool add_to_recent);
     void on_add_folder();
     void on_selection_changed();
     void on_image_double_clicked(const QString& path);
-    void on_open_recent_path(const QString& path);
     void on_reveal_path(const QString& path);
     void on_move_path_to_trash(const QString& path);
 
@@ -89,7 +90,6 @@ class main_window : public QMainWindow
     QLabel* status_label_ = nullptr;
     QLabel* info_label_ = nullptr;
     QProgressBar* scan_progress_ = nullptr;
-    QAction* dark_theme_action_ = nullptr;
     bool is_scanning_ = false;
     qint64 scan_duration_ = 0;
     int total_count_ = 0;

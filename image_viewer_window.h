@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QTransform>
 #include <utility>
+#include "app_theme.h"
 
 class QMenu;
 class QGraphicsView;
@@ -46,7 +47,7 @@ class image_viewer_window : public QMainWindow
 
    signals:
     void current_image_changed(QString path);
-    void request_theme_toggle();
+    void request_theme(app_theme theme);
     void request_move_to_trash(QString path);
     void request_reveal_path(QString path);
 
@@ -72,7 +73,12 @@ class image_viewer_window : public QMainWindow
     void load_next_image();
 
    private:
+    static constexpr int kMinSlideshowIntervalMs = 100;
+    static constexpr int kMaxSlideshowIntervalMs = 60 * 1000;
+
     void setup_ui();
+    void setup_toolbar();
+    void set_slideshow_interval(int milliseconds);
     void load_image(const QString& path);
     void navigate_image(int delta);
     void apply_auto_view();
@@ -119,8 +125,7 @@ class image_viewer_window : public QMainWindow
     QLabel* position_label_ = nullptr;
     QActionGroup* view_mode_group_ = nullptr;
     QAction* full_screen_action_ = nullptr;
-    QAction* rotate_left_action_ = nullptr;
-    QAction* rotate_right_action_ = nullptr;
+    QMenu* interval_menu_ = nullptr;
     QAction* slideshow_action_ = nullptr;
     QAction* slideshow_loop_action_ = nullptr;
     QLabel* image_info_label_ = nullptr;

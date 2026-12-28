@@ -26,7 +26,14 @@ check_cursor() {
 start_viewer
 gallery=$(xdotool getwindowfocus)
 resize() {
-    xdotool windowsize "$1" "$2" "${3:-320}" windowmove "$1" 40 60
+    # Qt 去掉了四周 5 像素的窗框，按相同图库视口尺寸测试分页和换列边界。
+    width_px=$2
+    height_px=${3:-320}
+    if [ "${binary##*/}" = ImageViewer ] && [ "$1" = "$gallery" ]; then
+        width_px=$((width_px - 10))
+        height_px=$((height_px - 10))
+    fi
+    xdotool windowsize "$1" "$width_px" "$height_px" windowmove "$1" 40 60
     xdotool mousemove 1310 850
     sleep 0.5
 }

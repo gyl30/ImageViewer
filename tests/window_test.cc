@@ -40,6 +40,7 @@ class window_test : public QObject
     void drop_folder_on_gallery();
     void sorting_rejects_replaced_folder();
     void recent_shortcuts_skip_missing_paths();
+    void recent_menu_shows_ampersand();
     void trash_keeps_gallery_position();
     void trash_last_image_shows_empty_text();
     void empty_state_follows_gallery();
@@ -221,6 +222,40 @@ void window_test::recent_shortcuts_skip_missing_paths()
     QCOMPARE(window_->viewer_window_->current_image_path(), single);
 }
 
+void window_test::recent_menu_shows_ampersand()
+{
+    const QString folder = directory_->filePath("a&b");
+    const QString image = add_image("x&y.png");
+    const QString missing = directory_->filePath("missing");
+    QVERIFY(QDir().mkdir(folder));
+    auto* recent = window_->findChild<QMenu*>("recent_menu");
+    QVERIFY(recent);
+    for (int mask = 0; mask < 4; ++mask)
+    {
+        window_->recent_folder_paths_ = {missing, image};
+        window_->recent_image_paths_ = {missing, folder};
+        QStringList expected;
+        if (mask & 1) { window_->recent_folder_paths_.append(folder); expected.append(folder); }
+        if (mask & 2) { window_->recent_image_paths_.append(image); expected.append(image); }
+        recent->popup(QPoint(100, 100));
+        recent->hide();
+        QStringList labels, paths;
+        for (auto* action : recent->actions())
+        {
+            QVERIFY(!action->menu());
+            if (!action->isEnabled()) { continue; }
+            labels.append(action->text());
+            paths.append(action->data().toString());
+        }
+        QCOMPARE(paths, expected);
+        QCOMPARE(labels.filter("&1 ").size(), mask != 0 ? 1 : 0);
+        QCOMPARE(labels.filter("&2 ").size(), mask == 3 ? 1 : 0);
+        QCOMPARE(labels.filter("a&&b").size(), mask & 1);
+        QCOMPARE(labels.filter("x&&y").size(), (mask >> 1) & 1);
+        if (!mask) { QVERIFY(!recent->actions().isEmpty() && !recent->actions().first()->isEnabled()); }
+    }
+}
+
 void window_test::trash_keeps_gallery_position()
 {
     for (int i = 0; i < 200; ++i)
@@ -273,18 +308,15 @@ void window_test::empty_state_follows_gallery()
 
     window_->open_path(directory_->filePath("none"), false);
     QCOMPARE(empty_title(), QString("正在查找图片…"));
-    QVERIFY(!window_->findChild<QPushButton*>("primary_action")->isVisible());
+    QVERIFY(!window_->findChild<QPushButton*>("primary_action"));
     QTRY_COMPARE(empty_title(), QString("此文件夹没有可读取的图片"));
 }
 
 void window_test::empty_state_opens_folder_with_keyboard()
 {
-    auto* button = window_->findChild<QPushButton*>("primary_action");
-    QVERIFY(button != nullptr);
+    QVERIFY(!window_->findChild<QPushButton*>("primary_action"));
     window_->activateWindow();
     QVERIFY(QTest::qWaitForWindowActive(window_));
-    button->setFocus();
-    QTRY_VERIFY(button->hasFocus());
     bool opened = false;
     QTimer closer;
     connect(&closer, &QTimer::timeout, this, [&opened]()
@@ -296,8 +328,7 @@ void window_test::empty_state_opens_folder_with_keyboard()
         }
     });
     closer.start(10);
-    // 图库把空格用作“打开所选图片”，没有选中图片时不能拦截按钮的按键。
-    QTest::keyClick(button, Qt::Key_Space);
+    QTest::keyClick(window_->windowHandle(), Qt::Key_O, Qt::ControlModifier);
     QTRY_VERIFY(opened);
 }
 

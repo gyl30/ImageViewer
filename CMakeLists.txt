@@ -38,6 +38,7 @@ add_library(imageviewer_core OBJECT
     image_loader.cc
     image_viewer_window.cc
     main_window.cc
+    preview_toolbar.cc
     shared_preferences.cc
     shortcut_dialog.cc
     tooltip_text.cc

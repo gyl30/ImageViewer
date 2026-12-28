@@ -21,6 +21,7 @@
 #include <QtTest>
 #include "pool_blocker.h"
 #include <algorithm>
+#include "app_theme.h"
 #include "common_types.h"
 #include "file_scanner.h"
 #include "image_loader.h"
@@ -205,10 +206,12 @@ class correctness_test : public QObject
     void custom_header_data();
     void custom_header();
     void header_follows_theme();
-    void popup_indicators_data();
-    void popup_indicators();
+    void classic_themes_follow_both_windows();
+    void keyboard_context_menu_data();
+    void keyboard_context_menu();
     void directory_context();
-    void toolbar_uses_text_buttons();
+    void gallery_toolbar_actions();
+    void preview_toolbar_actions();
     void shortcuts_open_table();
     void card_focus_state();
     void scene_focus_tracks_path();
@@ -1400,20 +1403,15 @@ void correctness_test::scanner_reports_root_error()
 void correctness_test::theme_keeps_scene_items()
 {
     main_window window;
-    auto* theme = window.findChild<QAction*>("dark_theme");
-    QVERIFY(theme != nullptr);
-    QVERIFY(!theme->icon().isNull());
-    QVERIFY(theme->text().isEmpty());
-    auto* theme_button = window.findChild<QToolButton*>("theme_toggle");
+    auto* theme = window.findChild<QMenu*>("theme_menu");
+    QVERIFY(theme && theme->actions().size() == 4);
     auto* scene = window.findChild<waterfall_scene*>();
     const int items = scene->items().size();
-    theme->setChecked(true);
+    theme->actions().at(1)->trigger();
     QVERIFY(QApplication::palette().base().color().lightness() < 128);
-    QCOMPARE(theme_button->accessibleName(), QString("切换到浅色主题"));
     QCOMPARE(scene->items().size(), items);
-    theme->setChecked(false);
+    theme->actions().at(0)->trigger();
     QVERIFY(QApplication::palette().base().color().lightness() > 128);
-    QCOMPARE(theme_button->accessibleName(), QString("切换到深色主题"));
     QCOMPARE(scene->items().size(), items);
 }
 
@@ -1444,10 +1442,10 @@ void correctness_test::status_bar_is_compact_and_centered()
 void correctness_test::theme_styles_menus_and_scrollbars()
 {
     main_window window;
-    auto* theme = window.findChild<QAction*>("dark_theme");
+    auto* theme = window.findChild<QMenu*>("theme_menu");
     QVERIFY(theme != nullptr);
-    theme->setChecked(false);
-    theme->setChecked(true);
+    theme->actions().at(0)->trigger();
+    theme->actions().at(1)->trigger();
     QVERIFY(qApp->styleSheet().contains("padding: 6px 12px;"));
 
     QMenu menu;
@@ -2324,19 +2322,19 @@ void correctness_test::context_sort_controls()
     window.show();
     QVERIFY(window.findChild<QToolButton*>("sort_options") == nullptr);
     QTest::qWait(50);
-    QVERIFY(window.findChild<QToolButton*>("theme_toggle") != nullptr);
+    QVERIFY(window.findChild<QToolButton*>("theme_toggle") == nullptr);
     QVERIFY(drop_folder(window, dir.path()));
     auto* scene = window.findChild<waterfall_scene*>();
     QTRY_COMPARE(scene->get_all_paths().size(), 2);
-    auto choose_sort = [scene](const QString& label)
+    auto choose_sort = [scene, &window](const QString& label)
     {
         bool found = false;
         QTimer::singleShot(0, [&]()
         {
             auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
             QVERIFY(menu != nullptr);
-            auto* sort_menu = menu->actions().first()->menu();
-            QVERIFY(sort_menu != nullptr);
+            auto* sort_menu = window.findChild<QMenu*>("sort_menu");
+            QVERIFY(sort_menu && menu->actions().contains(sort_menu->menuAction()));
             for (auto* action : sort_menu->actions())
             {
                 if (action->text() == label)
@@ -2374,27 +2372,29 @@ void correctness_test::compact_preview_controls()
     viewer.show();
     QTest::qWait(50);
     QToolButton* back = nullptr;
-    QToolButton* more = nullptr;
     for (auto* button : viewer.findChildren<QToolButton*>())
     {
         if (button->text() == "图库") { back = button; }
-        if (button->text() == "更多") { more = button; }
+        QVERIFY(button->text() != "更多");
     }
-    QVERIFY(back != nullptr && more != nullptr);
+    QVERIFY(back != nullptr);
     auto* toolbar = viewer.findChild<QToolBar*>("preview_toolbar");
     QVERIFY(toolbar != nullptr);
     qInfo() << "Preview toolbar" << toolbar->sizeHint() << "window" << viewer.size()
             << "DPR" << viewer.devicePixelRatioF();
-    QVERIFY(more->isVisibleTo(&viewer));
-    QVERIFY(viewer.rect().contains(more->mapTo(&viewer, more->rect().bottomRight())));
     viewer.resize(420, 320);
-    QTRY_VERIFY(more->isVisible() && viewer.rect().contains(more->mapTo(&viewer, more->rect().bottomRight())));
-    more->menu()->popup(more->mapToGlobal(more->rect().bottomLeft()));
-    QTRY_VERIFY(more->menu()->isVisible());
-    const auto overflow = more->menu()->actions();
-    QVERIFY(std::any_of(overflow.cbegin(), overflow.cend(),
-                        [](QAction* action) { return action->shortcut() == QKeySequence(Qt::Key_F5); }));
-    more->menu()->hide();
+    auto* play = viewer.findChild<QToolButton*>("preview_play");
+    QTRY_VERIFY(play && play->isVisible() && viewer.rect().contains(play->mapTo(&viewer, play->rect().bottomRight())));
+    auto* menu = viewer.findChild<QMenu*>("preview_context");
+    QVERIFY(menu);
+    const auto commands = menu->actions();
+    QVERIFY(commands.contains(play->defaultAction()));
+    for (const auto& command : {"缩小", "放大", "适应宽度", "左转", "右转", "水平翻转", "垂直翻转", "全屏",
+                                "复制图片路径", "循环播放", "主题", "快捷键", "移到回收站"})
+    {
+        QVERIFY2(std::any_of(commands.cbegin(), commands.cend(),
+                             [command](QAction* action) { return action->text() == command; }), command);
+    }
     QTest::mouseClick(back, Qt::LeftButton);
     QVERIFY(!viewer.isVisible());
 }
@@ -2423,27 +2423,10 @@ void correctness_test::custom_header()
     for (auto* button : header->findChildren<QToolButton*>())
     {
         if (button->objectName() == "qt_toolbar_ext_button") { continue; }
-        if (button->objectName() == "show_shortcuts")
-        {
-            QCOMPARE(button->text(), QString("?"));
-            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonTextOnly);
-            QVERIFY(button->icon().isNull());
-            QVERIFY(button->toolTip().isEmpty());
-        }
-        else if (preview || button->objectName().startsWith("window_") ||
-                 button->objectName() == "theme_toggle" || button->objectName() == "more_menu")
-        {
-            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
-            QVERIFY(!button->icon().isNull());
-            if (button->objectName() != "theme_toggle") { QVERIFY(!button->toolTip().isEmpty()); }
-        }
-        else
-        {
-            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonTextOnly);
-            QVERIFY2(button->icon().isNull(), qPrintable(button->objectName() + ": icon remains"));
-            QVERIFY2(button->toolTip().isEmpty(), qPrintable(button->objectName() + ": tooltip remains: " + button->toolTip()));
-            QVERIFY(!button->accessibleName().isEmpty());
-        }
+        QVERIFY2(!button->icon().isNull() || !button->text().isEmpty(), qPrintable(button->objectName()));
+        QVERIFY2(!button->accessibleName().isEmpty(), qPrintable(button->text()));
+        QVERIFY2(!button->toolTip().isEmpty(), qPrintable(button->accessibleName()));
+        QVERIFY2(button->focusPolicy() & Qt::TabFocus, qPrintable(button->accessibleName()));
     }
     auto* maximize = header->findChild<QToolButton*>("window_maximize");
     auto* minimize = header->findChild<QToolButton*>("window_minimize");
@@ -2470,11 +2453,11 @@ void correctness_test::header_follows_theme()
     preview.resize(640, 440);
     library.show();
     preview.show();
-    auto* theme = library.findChild<QAction*>("dark_theme");
+    auto* theme = library.findChild<QMenu*>("theme_menu");
     QVERIFY(theme != nullptr);
     for (bool dark : {false, true, false})
     {
-        theme->setChecked(dark);
+        theme->actions().at(dark ? 1 : 0)->trigger();
         QCoreApplication::processEvents();
         for (QMainWindow* window : {static_cast<QMainWindow*>(&library), static_cast<QMainWindow*>(&preview)})
         {
@@ -2487,55 +2470,111 @@ void correctness_test::header_follows_theme()
     }
 }
 
-void correctness_test::popup_indicators_data()
+void correctness_test::classic_themes_follow_both_windows()
 {
-    QTest::addColumn<bool>("preview");
-    QTest::addColumn<QString>("text");
-    QTest::newRow("preview-more") << true << QString("更多");
-    QTest::newRow("preview-mode") << true << QString("适应窗口");
+    QSettings settings("gyl30", "ImageViewer");
+    QVariantMap original;
+    for (const auto& key : settings.allKeys()) { original.insert(key, settings.value(key)); }
+    const auto restore = qScopeGuard([&, previous = current_theme()]()
+    {
+        apply_app_theme(previous);
+        for (const auto& key : settings.allKeys())
+        {
+            if (!original.contains(key)) { settings.remove(key); }
+        }
+        for (auto it = original.cbegin(); it != original.cend(); ++it) { settings.setValue(it.key(), it.value()); }
+    });
+    settings.remove("main_window/classic_theme");
+    settings.setValue("main_window/dark_theme", true);
+    QTemporaryDir dir;
+    const QString path = dir.filePath("photo.png");
+    QImage image(80, 60, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QVERIFY(image.save(path));
+
+    main_window library;
+    QCOMPARE(current_theme(), app_theme::dark);
+    library.show();
+    auto* gallery_menu = library.findChild<QMenu*>("theme_menu");
+    library.open_path(path, false);
+    auto* preview = library.findChild<image_viewer_window*>();
+    QVERIFY(preview != nullptr);
+    auto* preview_menu = preview->findChild<QMenu*>("theme_menu");
+    QVERIFY(gallery_menu != nullptr && preview_menu != nullptr);
+    for (auto* menu : {gallery_menu, preview_menu})
+    {
+        QStringList keys;
+        for (auto* action : menu->actions()) { keys.append(action->text()); }
+        QCOMPARE(keys, QStringList({"浅色", "深色", "Windows XP", "Mac OS X 10.6"}));
+    }
+    for (bool mac : {false, true})
+    {
+        auto* menu = mac ? preview_menu : gallery_menu;
+        auto* other = mac ? gallery_menu : preview_menu;
+        const int index = mac ? 3 : 2;
+        menu->actions().at(index)->trigger();
+        other->popup(QPoint(20, 20));
+        for (int i = 0; i < 4; ++i) { QCOMPARE(other->actions().at(i)->isChecked(), i == index); }
+        other->hide();
+        QCOMPARE(saved_theme(), mac ? app_theme::mac : app_theme::xp);
+        QCOMPARE(QApplication::palette().color(QPalette::Window), QColor(mac ? "#e8e8e8" : "#ece9d8"));
+        QCoreApplication::processEvents();
+        for (QMainWindow* window : {static_cast<QMainWindow*>(&library), static_cast<QMainWindow*>(preview)})
+        {
+            auto* close = window->menuWidget()->findChild<QToolButton*>("window_close");
+            auto* minimize = window->menuWidget()->findChild<QToolButton*>("window_minimize");
+            auto* maximize = window->menuWidget()->findChild<QToolButton*>("window_maximize");
+            QVERIFY(close && minimize && maximize);
+            QCOMPARE(window->contentsMargins().left(), mac ? 1 : 3);
+            const int x = close->mapTo(window, QPoint()).x();
+            QCOMPARE(x < window->width() / 2, mac);
+            QVERIFY(minimize->x() < maximize->x());
+            QVERIFY(mac ? close->x() < minimize->x() : close->x() > maximize->x());
+        }
+        for (auto* view : library.findChildren<QGraphicsView*>())
+        {
+            QCOMPARE(view->backgroundBrush(), QApplication::palette().base());
+        }
+        QCOMPARE(preview->current_image_path(), path);
+    }
+    library.close();
+    QCOMPARE(settings.value("main_window/dark_theme"), QVariant(true));
+    main_window reopened;
+    QCOMPARE(current_theme(), app_theme::mac);
+    reopened.findChild<QMenu*>("theme_menu")->actions().first()->trigger();
+    QCOMPARE(current_theme(), app_theme::light);
+    QCOMPARE(saved_theme(), app_theme::light);
 }
 
-void correctness_test::popup_indicators()
+void correctness_test::keyboard_context_menu_data()
+{
+    QTest::addColumn<bool>("preview");
+    QTest::newRow("preview") << true;
+    QTest::newRow("gallery") << false;
+}
+
+void correctness_test::keyboard_context_menu()
 {
     QFETCH(bool, preview);
-    QFETCH(QString, text);
     std::unique_ptr<QMainWindow> window;
     if (preview) { window = std::make_unique<image_viewer_window>(); }
     else { window = std::make_unique<main_window>(); }
-    window->resize(640, 440);
+    window->resize(380, 440);
     window->show();
-    QTest::qWait(30);
-    QToolButton* button = nullptr;
-    for (auto* candidate : window->findChildren<QToolButton*>())
+    window->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window.get()));
+    QVERIFY(!window->findChild<QToolButton*>("more_menu"));
+    auto* menu = window->findChild<QMenu*>(preview ? "preview_context" : "gallery_context");
+    QVERIFY(menu);
+    for (int width : {380, 960})
     {
-        if (candidate->text() == text)
-        {
-            button = candidate;
-        }
+        window->resize(width, 440);
+        QTest::keyClick(window.get(), Qt::Key_F10, Qt::ShiftModifier);
+        QTRY_VERIFY(menu->isVisible());
+        QTest::keyClick(menu, Qt::Key_Escape);
+        QTRY_VERIFY(!menu->isVisible());
+        QVERIFY(window->isVisible());
     }
-    QVERIFY(button != nullptr && button->menu() != nullptr);
-    button->clearFocus();
-    button->setFixedSize(button->size());
-    const auto with_menu = button->grab().toImage();
-    QMenu* menu = button->menu();
-    button->setMenu(nullptr);
-    const auto without_menu = button->grab().toImage();
-    button->setMenu(menu);
-    const qreal dpr = button->devicePixelRatioF();
-    const QRect bottom(0, with_menu.height() - qRound(6 * dpr), with_menu.width(), qRound(5 * dpr));
-    QCOMPARE(with_menu.copy(bottom), without_menu.copy(bottom));
-    if (button->popupMode() == QToolButton::MenuButtonPopup)
-    {
-        const QRect right(with_menu.width() - qRound(12 * dpr), qRound(2 * dpr),
-                          qRound(10 * dpr), with_menu.height() - qRound(4 * dpr));
-        QCOMPARE(with_menu.copy(right), without_menu.copy(right));
-    }
-    bool opened = false;
-    QTimer::singleShot(0, menu, [&]() { opened = menu->isVisible(); menu->close(); });
-    const QPoint click = button->popupMode() == QToolButton::MenuButtonPopup ?
-        QPoint(button->width() - 5, button->height() / 2) : button->rect().center();
-    QTest::mouseClick(button, Qt::LeftButton, Qt::NoModifier, click);
-    QVERIFY(opened);
 }
 
 void correctness_test::directory_context()
@@ -2570,58 +2609,94 @@ void correctness_test::directory_context()
     QVERIFY(scene->focus_path(path));
     QTest::qWait(50);
     QCOMPARE(window.width(), 640);
+    auto* view = scene->views().first();
+    QCOMPARE(view->mapFromScene(QPointF(0, 0)).y(), 0);
+    auto* copy = window.findChild<QAction*>("gallery_copy_path");
+    QVERIFY(copy);
+    QSignalSpy copied(scene, &waterfall_scene::path_copied);
+    window.resize(960, 480);
+    QTRY_VERIFY(copy->isVisible());
+    copy->trigger();
+    QCOMPARE(copied.count(), 1);
+    window.resize(380, 480);
+    auto* toolbar = window.findChild<QToolBar*>("browse_toolbar");
+    QVERIFY(toolbar);
+    QTRY_VERIFY(toolbar->widgetForAction(copy)->isVisible());
+    scene->clearSelection();
+    QTRY_VERIFY(!copy->isVisible());
 }
 
-void correctness_test::toolbar_uses_text_buttons()
+void correctness_test::gallery_toolbar_actions()
 {
     main_window window;
     auto* toolbar = window.findChild<QToolBar*>("browse_toolbar");
-    auto* theme = window.findChild<QAction*>("dark_theme");
-    QVERIFY(toolbar != nullptr && theme != nullptr);
-    QVERIFY(window.findChild<QToolButton*>("more_menu") != nullptr);
-    QVERIFY(window.findChild<QToolButton*>("sort_options") == nullptr);
-    QCOMPARE(toolbar->toolButtonStyle(), Qt::ToolButtonTextOnly);
-    auto* theme_button = window.findChild<QToolButton*>("theme_toggle");
-    auto* help_button = window.findChild<QToolButton*>("show_shortcuts");
-    QVERIFY(theme_button != nullptr && help_button != nullptr);
-    QCOMPARE(help_button->text(), QString("?"));
-    QCOMPARE(help_button->toolButtonStyle(), Qt::ToolButtonTextOnly);
-    QCOMPARE(theme_button->toolButtonStyle(), Qt::ToolButtonIconOnly);
-    QVERIFY(!theme_button->icon().isNull());
-    const QIcon app_icon(":/icons/app.svg");
-    QVERIFY(!app_icon.pixmap(64, 64).isNull());
-    theme->setChecked(false);
-    const QImage moon = theme_button->icon().pixmap(24, 24).toImage();
-    theme->setChecked(true);
-    const QImage sun = theme_button->icon().pixmap(24, 24).toImage();
-    QVERIFY(moon != sun);
-    for (auto* action : toolbar->actions()) { QVERIFY(action->text() != "打开图片"); }
-    for (bool dark : {false, true, false})
+    auto* gallery = window.findChild<QMenu*>("gallery_context");
+    QVERIFY(toolbar && gallery);
+    window.show();
+    for (int width : {960, 380})
     {
-        theme->setChecked(dark);
-        QVERIFY(theme->text().isEmpty());
-        QVERIFY(!theme_button->icon().isNull());
-        QCOMPARE(theme_button->accessibleName(), dark ? QString("切换到浅色主题") : QString("切换到深色主题"));
+        window.resize(width, 480);
+        for (auto* action : gallery->actions())
+        {
+            QVERIFY(!toolbar->actions().contains(action));
+        }
         for (auto* button : toolbar->findChildren<QToolButton*>())
         {
             if (button->objectName() == "qt_toolbar_ext_button") { continue; }
-            if (button->objectName() == "more_menu")
-            {
-                QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
-                QVERIFY(!button->icon().isNull());
-                QVERIFY(button->menu() != nullptr);
-                continue;
-            }
-            if (button == theme_button)
-            {
-                QVERIFY(button->toolTip().isEmpty());
-                continue;
-            }
-            QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonTextOnly);
-            QVERIFY2(button->icon().isNull(), qPrintable(button->objectName() + ": icon remains"));
-            QVERIFY2(button->toolTip().isEmpty(), qPrintable(button->objectName() + ": tooltip remains: " + button->toolTip()));
+            QVERIFY(button->text() == "复制图片路径" || button->text() == "在文件管理器中显示");
         }
     }
+    const QIcon app_icon(":/icons/app.svg");
+    QVERIFY(!app_icon.pixmap(64, 64).isNull());
+    auto* scene = window.findChild<waterfall_scene*>();
+    auto* sort = gallery->findChild<QMenu*>("sort_menu");
+    QVERIFY(sort);
+    QSignalSpy requested(scene, &waterfall_scene::request_sort);
+    sort->popup(QPoint(50, 50));
+    sort->actions().at(2)->trigger();
+    sort->hide();
+    QCOMPARE(requested.count(), 1);
+    QCOMPARE(requested.first().first().toInt(), 2);
+}
+
+void correctness_test::preview_toolbar_actions()
+{
+    image_viewer_window preview;
+    preview.resize(1000, 600);
+    preview.show();
+    auto* toolbar = preview.findChild<QToolBar*>("preview_toolbar");
+    QVERIFY(toolbar);
+    for (const auto& name : {"适应窗口", "1:1", "适应宽度", "左转", "右转", "幻灯片", "全屏", "复制图片路径", "在文件管理器中显示"})
+    {
+        QToolButton* found = nullptr;
+        for (auto* button : toolbar->findChildren<QToolButton*>())
+        {
+            if (button->defaultAction() && button->defaultAction()->text() == name) { found = button; }
+        }
+        QVERIFY2(found && found->isVisible(), name);
+        if (QString(name) == "1:1" || QString(name) == "适应宽度" || QString(name) == "适应窗口")
+        {
+            QTest::mouseClick(found, Qt::LeftButton);
+            QVERIFY(found->isChecked());
+        }
+    }
+    auto* interval = preview.findChild<QMenu*>("slideshow_interval");
+    QVERIFY(interval);
+    QToolButton* interval_button = nullptr;
+    for (auto* button : toolbar->findChildren<QToolButton*>())
+    {
+        if (button->menu() == interval) { interval_button = button; }
+    }
+    QVERIFY(interval_button && interval_button->isVisible());
+    interval->popup(QPoint(50, 50));
+    QVERIFY(interval->actions().size() < 15);
+    for (auto* action : interval->actions())
+    {
+        if (action->text() == "5 秒") { action->trigger(); }
+    }
+    interval->hide();
+    QVERIFY(interval->title().contains("5 秒"));
+    QCOMPARE(interval_button->text(), "5 秒");
 }
 
 void correctness_test::shortcuts_open_table()
@@ -2744,7 +2819,7 @@ void correctness_test::recent_menu_is_flat()
 void correctness_test::sorting_is_in_context_menu()
 {
     main_window window;
-    QVERIFY(window.findChild<QToolButton*>("more_menu") != nullptr);
+    QVERIFY(!window.findChild<QToolButton*>("more_menu"));
     QVERIFY(window.findChild<QToolButton*>("sort_options") == nullptr);
     auto* scene = window.findChild<waterfall_scene*>();
     QSignalSpy sort_requested(scene, &waterfall_scene::request_sort);
@@ -2755,11 +2830,19 @@ void correctness_test::sorting_is_in_context_menu()
     {
         auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
         QVERIFY(menu != nullptr);
-        QVERIFY(menu->actions().first()->menu() != nullptr);
-        QStringList labels;
-        for (auto* action : menu->actions().first()->menu()->actions()) { labels.append(action->text()); }
-        QVERIFY(labels.contains("文件名") && labels.contains("修改时间") && labels.contains("文件大小"));
+        const auto actions = menu->actions();
         menu->close();
+        QStringList top;
+        for (auto* action : actions) { top.append(action->text()); }
+        for (const auto* name : {"打开文件夹", "打开图片", "最近打开", "排序", "快捷键", "主题"})
+        {
+            QCOMPARE(top.count(name), 1);
+        }
+        auto* sort = window.findChild<QMenu*>("sort_menu");
+        QVERIFY(sort && actions.contains(sort->menuAction()));
+        QStringList labels;
+        for (auto* action : sort->actions()) { labels.append(action->text()); }
+        QVERIFY(labels.contains("文件名") && labels.contains("修改时间") && labels.contains("文件大小"));
     });
     scene->contextMenuEvent(&event);
     QCOMPARE(sort_requested.size(), 0);

@@ -4,7 +4,6 @@
 #include <QWidget>
 
 class QLabel;
-class QPushButton;
 
 // 图库没有图片时的占位界面：说明当前状态，并给出下一步操作。
 class gallery_empty_state : public QWidget
@@ -19,20 +18,16 @@ class gallery_empty_state : public QWidget
     void show_no_images();
     void show_failure(const QString& message);
 
-   signals:
-    void open_requested();
-
    protected:
     void changeEvent(QEvent* event) override;
 
    private:
-    void show_state(const QString& title, const QString& hint, const QString& action);
+    void show_state(const QString& title, const QString& hint);
     void update_icon();
 
     QLabel* icon_label_;
     QLabel* title_label_;
     QLabel* hint_label_;
-    QPushButton* open_button_;
 };
 
 #endif
