@@ -40,6 +40,7 @@ class window_test : public QObject
     void trash_last_image_shows_empty_text();
     void empty_state_follows_gallery();
     void empty_state_opens_folder_with_keyboard();
+    void image_picker_includes_installed_formats();
     void empty_state_keeps_context_menu_and_drop();
     void scrollbar_handle_only_when_scrollable();
     void trash_confirmation_shows_literal_name();
@@ -292,6 +293,30 @@ void window_test::empty_state_opens_folder_with_keyboard()
     // 图库把空格用作“打开所选图片”，没有选中图片时不能拦截按钮的按键。
     QTest::keyClick(button, Qt::Key_Space);
     QTRY_VERIFY(opened);
+}
+
+void window_test::image_picker_includes_installed_formats()
+{
+    QStringList filters;
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, this, [&filters]()
+    {
+        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
+        {
+            filters = dialog->nameFilters();
+            dialog->reject();
+        }
+    });
+    closer.start(10);
+    auto* action = window_->findChild<QAction*>("open_image");
+    QVERIFY(action != nullptr);
+    action->trigger();
+    QVERIFY(!filters.isEmpty());
+    for (const auto& format : QImageReader::supportedImageFormats())
+    {
+        const auto glob = "*." + QString::fromLatin1(format);
+        QVERIFY2(filters.first().contains(glob), qPrintable(glob));
+    }
 }
 
 void window_test::empty_state_keeps_context_menu_and_drop()

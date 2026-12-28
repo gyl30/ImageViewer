@@ -115,11 +115,14 @@ void main_window::setup_ui()
     act_open->setToolTip(QString());
     auto* act_open_file = addAction("打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
     {
+        QStringList patterns;
+        const auto formats = QImageReader::supportedImageFormats();
+        for (const auto& format : formats)
+        {
+            patterns.append("*." + QString::fromLatin1(format));
+        }
         const QString path = QFileDialog::getOpenFileName(
-            this,
-            "打开图片",
-            last_open_dir_,
-            "图片 (*.jpg *.jpeg *.png *.bmp *.gif *.webp)");
+            this, "打开图片", last_open_dir_, QString("图片 (%1)").arg(patterns.join(' ')));
         if (!path.isEmpty())
         {
             open_path(path, true);

@@ -572,7 +572,7 @@ impl Viewer {
                 } else {
                     dialog
                         .set_title("打开图片")
-                        .add_filter("图片", catalog::FORMATS)
+                        .add_filter("图片", crate::media::FILE_EXTENSIONS)
                         .pick_file()
                 };
                 if let Some(p) = path {

@@ -36,7 +36,7 @@ impl Dialog {
             Self::Picker(Box::pin(
                 dialog
                     .set_title("打开图片")
-                    .add_filter("图片", crate::catalog::FORMATS)
+                    .add_filter("图片", crate::media::FILE_EXTENSIONS)
                     .pick_file(),
             ))
         }
