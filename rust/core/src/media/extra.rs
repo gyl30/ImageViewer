@@ -1,5 +1,6 @@
 use super::{
-    CORRUPT, Decoder, Format, MAX_BYTES, Orientation, Source, TOO_LARGE, read_error, svg, xbitmap,
+    CORRUPT, Decoder, Format, MAX_BYTES, Orientation, Source, TOO_LARGE, pdf, read_error, svg,
+    xbitmap,
 };
 use std::{
     fs::File,
@@ -21,7 +22,9 @@ pub(super) fn has_tga_footer(input: &mut BufReader<File>) -> std::io::Result<boo
 
 pub(super) fn open(ext: &str, mut input: BufReader<File>) -> Result<Source, String> {
     let header = input.fill_buf().map_err(read_error)?;
-    let ext = if header.starts_with(b"icns") {
+    let ext = if header.starts_with(b"%PDF-") {
+        "pdf"
+    } else if header.starts_with(b"icns") {
         "icns"
     } else if header.starts_with(b"#define ") && header.windows(6).any(|s| s == b"_width") {
         "xbm"
@@ -34,12 +37,15 @@ pub(super) fn open(ext: &str, mut input: BufReader<File>) -> Result<Source, Stri
     } else {
         ext
     };
-    let (name, size, decoder) = if matches!(ext, "svg" | "svgz") {
-        let pixels = svg::read(input)?;
-        ("SVG", pixels.dimensions(), Decoder::Pixels(pixels))
-    } else {
-        let (name, decoder) = xbitmap::open(ext, input)?;
-        (name, decoder.dimensions(), Decoder::Still(decoder))
+    let rendered =
+        |name, pixels: super::RgbaImage| (name, pixels.dimensions(), Decoder::Pixels(pixels));
+    let (name, size, decoder) = match ext {
+        "pdf" => rendered("PDF", pdf::first_page(input)?),
+        "svg" | "svgz" => rendered("SVG", svg::read(input)?),
+        _ => {
+            let (name, decoder) = xbitmap::open(ext, input)?;
+            (name, decoder.dimensions(), Decoder::Still(decoder))
+        }
     };
     Ok(Source {
         format: Format::Named(name),

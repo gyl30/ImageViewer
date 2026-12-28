@@ -371,7 +371,7 @@ fn svgz_limits_decompressed_size() {
     use flate2::{Compression, write::GzEncoder};
     use std::io::{self, Read};
     let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
-    io::copy(&mut io::repeat(b' ').take(TEXT_LIMIT + 1), &mut gzip).unwrap();
+    io::copy(&mut io::repeat(b' ').take(DOCUMENT_LIMIT + 1), &mut gzip).unwrap();
     let bytes = gzip.finish().unwrap();
     assert_eq!(svg::read(bytes.as_slice()), Err(TOO_LARGE.into()));
 }
@@ -501,4 +501,49 @@ fn portable_bitmaps_use_the_encoded_format_even_after_renaming() {
         .unwrap();
         assert!(status.unwrap().contains(&format!(" | {label} | 1x1 | ")));
     }
+}
+
+#[test]
+fn pdf_previews_only_the_rotated_first_page_with_or_without_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf = include_bytes!("../../../../tests/fixtures/two-pages.pdf");
+    for name in ["pages.pdf", "pages.dat"] {
+        let path = dir.path().join(name);
+        fs::write(&path, pdf).unwrap();
+        let mut pages = 0;
+        full_preview(&path, |frame| {
+            assert_eq!(frame.pixels.dimensions(), (60, 120));
+            assert_eq!(frame.pixels[(15, 30)].0, [0, 0, 255, 255]);
+            assert_eq!(frame.pixels[(59, 119)][3], 0);
+            assert!(frame.status.contains(" | PDF | 60x120 | "));
+            assert!(frame.delay.is_none());
+            pages += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!(pages, 1);
+    }
+}
+
+#[test]
+fn pdf_rejects_invalid_and_over_budget_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("invalid.pdf");
+    let mut bytes = include_bytes!("../../../../tests/fixtures/two-pages.pdf").to_vec();
+    let size = b"120.00 60.00";
+    let start = bytes.windows(size.len()).position(|s| s == size).unwrap();
+    for replacement in [b"100000 60.00", b"10000 10000 "] {
+        bytes[start..start + size.len()].copy_from_slice(replacement);
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(full_preview(&path, |_| panic!()).unwrap_err(), TOO_LARGE);
+    }
+    fs::write(&path, b"%PDF-1.5\n%%EOF").unwrap();
+    assert!(full_preview(&path, |_| panic!()).is_err());
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(DOCUMENT_LIMIT + 1)
+        .unwrap();
+    assert_eq!(full_preview(&path, |_| panic!()).unwrap_err(), TOO_LARGE);
 }

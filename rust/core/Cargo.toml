@@ -13,6 +13,7 @@ emath = "0.35"
 flate2 = "1"
 gif = { version = "0.14", default-features = false, features = ["std"] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more"] }
+hayro = "0.10"
 icu_casemap = "2"
 icu_collator = "2"
 icu_locale_core = "2"

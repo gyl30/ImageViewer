@@ -1,4 +1,4 @@
-use super::{CORRUPT, MAX_BYTES, TEXT_LIMIT, TOO_LARGE, read_error};
+use super::{CORRUPT, MAX_BYTES, TOO_LARGE, read_document, read_error};
 use image::{ImageFormat, ImageReader, RgbaImage};
 use resvg::{tiny_skia, usvg};
 use std::{
@@ -9,22 +9,10 @@ use std::{
     },
 };
 
-fn bounded(input: impl Read) -> Result<Vec<u8>, String> {
-    let mut data = Vec::new();
-    input
-        .take(TEXT_LIMIT + 1)
-        .read_to_end(&mut data)
-        .map_err(read_error)?;
-    if data.len() as u64 > TEXT_LIMIT {
-        return Err(TOO_LARGE.into());
-    }
-    Ok(data)
-}
-
 pub(super) fn read(input: impl Read) -> Result<RgbaImage, String> {
-    let mut data = bounded(input)?;
+    let mut data = read_document(input)?;
     if data.starts_with(&[0x1f, 0x8b]) {
-        data = bounded(flate2::read::GzDecoder::new(data.as_slice()))?;
+        data = read_document(flate2::read::GzDecoder::new(data.as_slice()))?;
     }
     svg(&data)
 }

@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Seek},
+    io::{BufRead, BufReader, Read, Seek},
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -15,6 +15,7 @@ pub use image::RgbaImage;
 
 mod extra;
 mod jpeg;
+mod pdf;
 mod status;
 mod svg;
 mod xbitmap;
@@ -22,7 +23,12 @@ mod xbitmap;
 #[cfg(test)]
 mod tests;
 
-const TEXT_LIMIT: u64 = 16 * 1024 * 1024;
+pub const FILE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "jfif", "png", "bmp", "gif", "webp", "tif", "tiff", "ico", "cur", "tga", "pbm",
+    "pgm", "ppm", "pnm", "pam", "svg", "svgz", "xbm", "xpm", "wbmp", "icns", "pdf",
+];
+
+const DOCUMENT_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const TOO_LARGE: &str = "图片过大，无法安全解码";
 const CORRUPT: &str = "文件格式不受支持或文件已损坏";
@@ -57,6 +63,18 @@ struct Source {
 
 fn read_error(e: impl std::fmt::Display) -> String {
     format!("无法读取图片数据：{e}")
+}
+
+fn read_document(input: impl Read) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    input
+        .take(DOCUMENT_LIMIT + 1)
+        .read_to_end(&mut data)
+        .map_err(read_error)?;
+    if data.len() as u64 > DOCUMENT_LIMIT {
+        return Err(TOO_LARGE.into());
+    }
+    Ok(data)
 }
 
 fn webp_exif(file: &mut BufReader<File>) -> std::io::Result<Option<exif::Exif>> {

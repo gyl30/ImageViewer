@@ -75,11 +75,18 @@ red_center() {
 rgb = sys.stdin.buffer.read()
 sys.exit(0 if len(rgb) == 3 and rgb[0] > 240 and max(rgb[1:]) < 15 else 1)'
 }
-for ext in tiff oriented.tiff ico multi.ico cur pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
+for ext in tiff oriented.tiff pdf ico multi.ico cur pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
     size=120x80
     path="$work/direct.$ext"
     case $ext in
         svg|svgz|unknown) ;;
+        pdf)
+            if [ "${binary##*/}" = ImageViewer ] && [ "${CHECK_QT_PDF:-0}" != 1 ]; then
+                continue
+            fi
+            size=60x120
+            cp tests/fixtures/two-pages.pdf "$path"
+            ;;
         oriented.tiff)
             size=60x120
             cp tests/fixtures/oriented.tiff "$path"
@@ -112,11 +119,11 @@ sys.stdout.buffer.write(struct.pack(">4sI4sI", b"icns", 16 + len(png), b"ic07", 
     app=$!
     wait_for focused "Viewer - direct.$ext ($size) [1/1]"
     case $ext in
-        oriented.tiff)
+        oriented.tiff|pdf)
             preview=$(xdotool getwindowfocus)
             xdotool windowsize "$preview" 800 600
             wait_for corners_match BRYG
-            echo "TIFF 方向和四角颜色通过 $binary"
+            echo "$ext 方向和四角颜色通过 $binary"
             ;;
         svg|svgz|unknown|icns|xpm|multi.ico|cur)
             preview=$(xdotool getwindowfocus)

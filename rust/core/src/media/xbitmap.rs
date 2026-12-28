@@ -1,4 +1,4 @@
-use super::{CORRUPT, MAX_BYTES, TEXT_LIMIT, TOO_LARGE, read_error};
+use super::{CORRUPT, DOCUMENT_LIMIT, MAX_BYTES, TOO_LARGE, read_error};
 use image::{ImageDecoder, Limits};
 use image_extras::{icns::IcnsDecoder, wbmp::WbmpDecoder, xbm::XbmDecoder, xpm::XpmDecoder};
 use std::{
@@ -24,10 +24,10 @@ pub(super) fn open(
 ) -> Result<(&'static str, Box<dyn ImageDecoder>), String> {
     let (name, mut decoder): (_, Box<dyn ImageDecoder>) = match ext {
         "xbm" | "xpm" => {
-            if input.get_ref().metadata().map_err(read_error)?.len() > TEXT_LIMIT {
+            if input.get_ref().metadata().map_err(read_error)?.len() > DOCUMENT_LIMIT {
                 return Err(TOO_LARGE.into());
             }
-            let input = input.take(TEXT_LIMIT);
+            let input = input.take(DOCUMENT_LIMIT);
             if ext == "xbm" {
                 ("XBM", Box::new(XbmDecoder::new(input).map_err(read_error)?))
             } else {
@@ -133,7 +133,7 @@ static const char *mark[] = {
             let path = dir.path().join(format!("large.{ext}"));
             File::create(&path)
                 .unwrap()
-                .set_len(TEXT_LIMIT + 1)
+                .set_len(DOCUMENT_LIMIT + 1)
                 .unwrap();
             assert_eq!(full_preview(&path, |_| panic!()), Err(TOO_LARGE.into()));
         }
