@@ -31,6 +31,26 @@ fn gallery() -> Viewer {
 }
 
 #[test]
+fn polling_a_ready_preview_receives_the_first_frame_only_once() {
+    let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
+    assert!(!viewer.poll_preview());
+    viewer.dispatch(Open(fixtures().join("color.png")));
+    let start = Instant::now();
+    while !viewer.poll_preview() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let frame = viewer.preview(500., 300.).unwrap().image.unwrap();
+    assert_eq!(frame.pixels.dimensions(), (128, 96));
+    assert!(!viewer.poll_preview());
+    viewer.tick(false);
+    assert_eq!(
+        viewer.preview(500., 300.).unwrap().image.unwrap().id,
+        frame.id
+    );
+}
+
+#[test]
 fn gallery_and_preview_keep_separate_file_targets() {
     let mut v = gallery();
     v.dispatch(Preview(2));

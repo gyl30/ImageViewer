@@ -1,6 +1,7 @@
 use std::{
     cell::Cell,
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -10,17 +11,31 @@ use iced::{
     widget::{canvas, image::Handle, pin, space, stack, text, tooltip},
     window,
 };
+use iced_runtime::core::image::Renderer as _;
 use imageviewer_core::{
     layout::{CURSOR_HIDE_DELAY, SCROLLBAR},
     viewer::{Action, Card, GalleryDrag, GalleryScroll, Picture},
 };
 
 use crate::Message;
-use iced_runtime::image::Allocation;
 
 fn texture(picture: &Picture) -> Handle {
     let (w, h) = picture.pixels.dimensions();
     Handle::from_rgba(w, h, Bytes::from_owner(picture.clone()))
+}
+
+fn preview_texture(recent: &mut Vec<(Picture, Handle)>, picture: &Picture) -> Handle {
+    // 重新打开静图会得到新的 Picture.id，只有相同版本才共享像素。
+    let handle = recent
+        .iter()
+        .position(|(previous, _)| Arc::ptr_eq(&previous.pixels, &picture.pixels))
+        .map(|index| recent.remove(index).1)
+        .unwrap_or_else(|| texture(picture));
+    if recent.len() == 2 {
+        recent.remove(0);
+    }
+    recent.push((picture.clone(), handle.clone()));
+    handle
 }
 
 fn rect(card: &Card) -> Rectangle {
@@ -40,8 +55,7 @@ pub struct Surface {
     preview: bool,
     cards: Vec<Card>,
     textures: HashMap<u64, Handle>,
-    recent: Vec<(Picture, Allocation)>,
-    requested: Option<u64>,
+    recent: Vec<(Picture, Handle)>,
 }
 
 impl Surface {
@@ -55,7 +69,6 @@ impl Surface {
             cards: Vec::new(),
             textures: HashMap::new(),
             recent: Vec::new(),
-            requested: None,
         }
     }
 
@@ -67,63 +80,20 @@ impl Surface {
             .iter()
             .filter_map(|card| card.image.as_ref())
             .map(|image| {
-                let handle = self
-                    .textures
-                    .remove(&image.id)
-                    .or_else(|| {
-                        self.recent
-                            .iter()
-                            .find(|(previous, _)| {
-                                std::sync::Arc::ptr_eq(&previous.pixels, &image.pixels)
-                            })
-                            .map(|(_, a)| a.handle().clone())
-                    })
-                    .unwrap_or_else(|| texture(image));
+                let handle = self.textures.remove(&image.id).unwrap_or_else(|| {
+                    if self.preview && image.still && image.pixels.len() <= (64 << 20) {
+                        preview_texture(&mut self.recent, image)
+                    } else {
+                        texture(image)
+                    }
+                });
                 (image.id, handle)
             })
             .collect();
     }
 
-    fn current(&self) -> Option<&Picture> {
-        self.cards.first()?.image.as_ref()
-    }
-
     pub fn clear_previews(&mut self) {
         self.recent.clear();
-        self.requested = None;
-    }
-
-    pub fn allocate_preview(&mut self) -> iced::Task<Message> {
-        let Some(picture) = self.current() else {
-            return iced::Task::none();
-        };
-        if !picture.still || picture.pixels.len() > (64 << 20) || self.requested == Some(picture.id)
-        {
-            return iced::Task::none();
-        }
-        let id = picture.id;
-        self.requested = Some(id);
-        let handle = &self.textures[&id];
-        if self
-            .recent
-            .iter()
-            .any(|(_, a)| a.handle().id() == handle.id())
-        {
-            return iced::Task::none();
-        }
-        iced_runtime::image::allocate(handle.clone())
-            .map(move |result| Message::Allocated(id, result.ok()))
-    }
-
-    pub fn retain_preview(&mut self, id: u64, allocation: Allocation) {
-        if self.requested == Some(id)
-            && let Some(picture) = self.current().filter(|p| p.id == id).cloned()
-        {
-            if self.recent.len() == 2 {
-                self.recent.remove(0);
-            }
-            self.recent.push((picture, allocation));
-        }
     }
 
     pub fn view(&self, empty: impl FnOnce() -> Element<'static, Message>) -> Element<'_, Message> {
@@ -330,6 +300,11 @@ impl canvas::Program<Message> for Surface {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        // Iced 0.14 的全局 allocate 只作用于首个窗口（图库）。在预览自身的
+        // 渲染器上访问近期纹理，让 wgpu 和 tiny-skia 在帧末回收时保留它们。
+        for (_, handle) in &self.recent {
+            let _ = renderer.measure_image(handle);
+        }
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let palette = crate::style::palette(theme);
         frame.fill_rectangle(
@@ -401,5 +376,66 @@ impl canvas::Program<Message> for Surface {
         } else {
             mouse::Interaction::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced_runtime::core::image::Id;
+    use imageviewer_core::media::RgbaImage;
+
+    fn show(surface: &mut Surface, id: u64, pixels: &Arc<RgbaImage>, still: bool) -> Id {
+        surface.replace([Card {
+            index: 0,
+            x: 0.,
+            y: 0.,
+            w: 1.,
+            h: 1.,
+            selected: false,
+            name: String::new(),
+            path: String::new(),
+            placeholder: "",
+            image: Some(Picture {
+                id,
+                pixels: pixels.clone(),
+                still,
+            }),
+        }]);
+        surface.textures[&id].id()
+    }
+
+    #[test]
+    fn revisiting_a_still_reuses_its_texture_until_eviction_or_clear() {
+        let mut surface = Surface::new(true);
+        let a = Arc::new(RgbaImage::new(1, 1));
+        let b = Arc::new(RgbaImage::new(1, 1));
+        let c = Arc::new(RgbaImage::new(1, 1));
+        let first = show(&mut surface, 1, &a, true);
+        let second = show(&mut surface, 2, &b, true);
+        assert_ne!(first, second);
+        surface.replace(None);
+        assert_eq!(show(&mut surface, 3, &a, true), first);
+        show(&mut surface, 4, &c, true);
+        assert_eq!(show(&mut surface, 5, &a, true), first);
+        assert_ne!(show(&mut surface, 6, &b, true), second);
+        let retained = Arc::downgrade(&a);
+        drop(a);
+        assert!(retained.upgrade().is_some());
+        surface.clear_previews();
+        assert!(retained.upgrade().is_none());
+    }
+
+    #[test]
+    fn animation_frames_do_not_displace_stills() {
+        let mut surface = Surface::new(true);
+        let a = Arc::new(RgbaImage::new(1, 1));
+        let b = Arc::new(RgbaImage::new(1, 1));
+        let c = Arc::new(RgbaImage::new(1, 1));
+        let first = show(&mut surface, 1, &a, true);
+        show(&mut surface, 2, &b, true);
+        let frame = show(&mut surface, 3, &c, false);
+        assert_ne!(show(&mut surface, 4, &c, false), frame);
+        assert_eq!(show(&mut surface, 5, &a, true), first);
     }
 }

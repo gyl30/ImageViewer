@@ -483,6 +483,11 @@ impl Viewer {
             .collect()
     }
 
+    /// 在绘制空画面之前尝试接收首帧，不推进动画或幻灯片。
+    pub fn poll_preview(&mut self) -> bool {
+        self.preview.as_mut().is_some_and(Preview::poll_first_frame)
+    }
+
     /// 只返回已就绪的预览帧。加载期间不提供可缩放、旋转的原图。
     pub fn preview(&mut self, width: f32, height: f32) -> Option<Card> {
         let viewport = Rect::from_min_size(pos2(0., 0.), vec2(width.max(1.), height.max(1.)));

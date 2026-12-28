@@ -12,7 +12,8 @@ mod x11;
 use std::{cell::Cell, path::PathBuf, time::Duration};
 
 use iced::{
-    Element, Point, Size, Subscription, Task, event, keyboard, time, widget::column, window,
+    Element, Point, Size, Subscription, Task, event, futures::StreamExt, keyboard, time,
+    widget::column, window,
 };
 use imageviewer_core::{
     icons,
@@ -44,7 +45,6 @@ enum Message {
     #[cfg(target_os = "linux")]
     WindowBackend(window::Id, Option<x11::Frame>),
     Tick,
-    Allocated(u64, Option<iced_runtime::image::Allocation>),
     SheetSize(imageviewer_core::viewer::shortcuts::Panel),
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -178,7 +178,8 @@ impl App {
         viewer.watch_updates(move || {
             let _ = wake.unbounded_send(());
         });
-        let task = Task::batch([task, Task::run(events, |_| Message::Tick)]);
+        // 工作线程发出静图及关闭帧通道时会连续唤醒两次。
+        let task = Task::batch([task, Task::run(events.ready_chunks(2), |_| Message::Tick)]);
         (
             Self {
                 viewer,
@@ -342,9 +343,12 @@ impl App {
         if let Some(window) = &mut self.preview {
             let size = window.viewport(controls);
             window.surface.auto_hide_cursor = self.viewer.fullscreen();
-            window
-                .surface
-                .replace(self.viewer.preview_or_thumbnail(size.width, size.height));
+            let mut frame = self.viewer.preview_or_thumbnail(size.width, size.height);
+            // 导航后的图库布局期间，解码线程可能已返回缓存帧。
+            if frame.is_none() && self.viewer.poll_preview() {
+                frame = self.viewer.preview_or_thumbnail(size.width, size.height);
+            }
+            window.surface.replace(frame);
         }
     }
 
@@ -528,14 +532,6 @@ impl App {
                 self.sheet = sheet;
                 return Task::none();
             }
-            Message::Allocated(id, allocation) => {
-                if let Some(window) = &mut self.preview
-                    && let Some(allocation) = allocation
-                {
-                    window.surface.retain_preview(id, allocation);
-                }
-                return Task::none();
-            }
             Message::Tick => {
                 #[cfg(target_os = "linux")]
                 if let Some(window) = &mut self.preview
@@ -681,11 +677,7 @@ impl App {
         } else {
             Task::none()
         };
-        let allocate = self
-            .preview
-            .as_mut()
-            .map_or_else(Task::none, |window| window.surface.allocate_preview());
-        Task::batch([task, effect, reset, allocate])
+        Task::batch([task, effect, reset])
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {

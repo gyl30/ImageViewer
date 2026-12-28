@@ -116,7 +116,6 @@ impl Preview {
         let expired = self.notice.take_if(|n| now >= n.until).is_some();
         let hint = self.image.is_none() && self.hint_at.take_if(|t| now >= *t).is_some();
         if self.receive_frame(now) {
-            self.thumbnail = None;
             return true;
         }
         if self.image.is_none()
@@ -130,6 +129,10 @@ impl Preview {
             return true;
         }
         expired || hint
+    }
+
+    pub(super) fn poll_first_frame(&mut self) -> bool {
+        self.image.is_none() && self.receive_frame(Instant::now())
     }
 
     fn receive_frame(&mut self, now: Instant) -> bool {
@@ -158,6 +161,7 @@ impl Preview {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {}
         }
+        self.thumbnail = None;
         self.slide_start.get_or_insert(now);
         true
     }
