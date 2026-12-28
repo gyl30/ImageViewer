@@ -13,7 +13,7 @@ pub struct LiveTheme {
 impl LiveTheme {
     pub fn new(viewer: &mut Viewer) -> Self {
         let (wake, pending) = async_channel::bounded(1);
-        viewer.watch_theme(move || {
+        viewer.watch_updates(move || {
             let _ = wake.try_send(());
         });
         Self {

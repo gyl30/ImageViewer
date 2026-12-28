@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 async-channel = "2.5"
+futures-lite = "2"
 imageviewer-core = { workspace = true, features = ["x11"] }
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }

@@ -1,8 +1,10 @@
 use std::{
-    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, SyncSender},
+    },
     thread,
     time::SystemTime,
 };
@@ -10,15 +12,21 @@ use std::{
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use lru::LruCache;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
 
-use crate::{catalog::Photo, media};
+use crate::{
+    catalog::Photo,
+    media,
+    view::{Mode, View},
+};
+use emath::{Rect, Vec2, vec2};
 
 const MEMORY_LIMIT: usize = 64 << 20;
 const DISK_LIMIT: u64 = 128 << 20;
 const FILE_LIMIT: usize = 1000;
 const IN_FLIGHT: usize = 4;
+const PREFETCH_LIMIT: u64 = 4 << 20;
 
+#[derive(Clone, PartialEq, Eq)]
 struct Request {
     generation: u64,
     path: PathBuf,
@@ -27,6 +35,33 @@ struct Request {
 }
 
 impl Request {
+    fn missing<T>(
+        photo: &Photo,
+        target: u32,
+        side: u32,
+        generation: u64,
+        tile: Option<&Tile<T>>,
+    ) -> Option<Self> {
+        let aspect = photo.height as f64 / photo.width as f64;
+        let width = target
+            .min(photo.width)
+            .min(side)
+            .min((side as f64 / aspect) as u32)
+            .max(1);
+        let height = ((u64::from(width) * u64::from(photo.height))
+            .div_ceil(u64::from(photo.width.max(1))) as u32)
+            .clamp(1, side);
+        if tile.is_some_and(|t| width as f32 <= t.requested as f32 * 1.1) {
+            return None;
+        }
+        Some(Self {
+            generation,
+            path: photo.path.clone(),
+            width,
+            height,
+        })
+    }
+
     fn cache_path(&self, dir: &Path, version: media::FileVersion) -> PathBuf {
         let nanos = match version.modified.duration_since(SystemTime::UNIX_EPOCH) {
             Ok(delta) => delta.as_nanos() as i128,
@@ -105,7 +140,7 @@ impl DiskCache {
         }
     }
 
-    fn load(&mut self, request: &Request) -> Option<RgbaImage> {
+    fn load(&mut self, request: &Request) -> Option<DecodedTile> {
         for _ in 0..2 {
             let version = media::FileVersion::read(&request.path)?;
             let cache = self
@@ -122,7 +157,7 @@ impl DiskCache {
             if !hit && let (Some(path), Some(pixels)) = (cache, &image) {
                 let _ = self.write(&path, pixels);
             }
-            return image;
+            return image.map(|pixels| DecodedTile { version, pixels });
         }
         None
     }
@@ -148,32 +183,63 @@ impl DiskCache {
     }
 }
 
+struct DecodedTile {
+    version: media::FileVersion,
+    pixels: RgbaImage,
+}
+
+pub struct PreviewThumbnail<T> {
+    pub texture: T,
+    original: Vec2,
+}
+
+impl<T> PreviewThumbnail<T> {
+    pub fn bounds(&self, viewport: Rect) -> Rect {
+        let scale = View::default().scale(Mode::Fit, self.original, viewport.size());
+        Rect::from_center_size(viewport.center(), self.original * scale)
+    }
+}
+
 pub struct Tile<T> {
+    version: Option<media::FileVersion>,
     requested: u32,
     pub texture: Option<T>,
     bytes: usize,
 }
 
-enum Job {
-    Load(Request, Arc<dyn Fn() + Send + Sync>),
-    Clear,
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Queue {
+    pending: Vec<Request>,
+    ready: Vec<(Request, Option<DecodedTile>)>,
+    wake: Option<Wake>,
+    clear: bool,
+}
+
+impl Queue {
+    fn finish(&mut self, request: Request, image: Option<DecodedTile>) -> Option<Wake> {
+        let index = self.pending.iter().position(|job| *job == request)?;
+        self.pending.remove(index);
+        self.ready.push((request, image));
+        self.wake.clone()
+    }
 }
 
 pub struct Thumbnails<T> {
     generation: u64,
-    jobs: SyncSender<Job>,
-    results: Receiver<(Request, Option<RgbaImage>)>,
-    pending: HashSet<PathBuf>,
+    queue: Arc<Mutex<Queue>>,
+    signal: SyncSender<()>,
     cache: LruCache<PathBuf, Tile<T>>,
     bytes: usize,
-    clearing: bool,
     visible_count: usize,
 }
 
 impl<T> Thumbnails<T> {
     pub fn new(dir: Option<PathBuf>) -> io::Result<Self> {
-        let (jobs, rx) = mpsc::sync_channel(IN_FLIGHT + 1);
-        let (tx, results) = mpsc::sync_channel(IN_FLIGHT);
+        let (signal, rx) = mpsc::sync_channel(1);
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let worker = queue.clone();
         thread::Builder::new()
             .name("thumbnails".into())
             .spawn(move || {
@@ -182,14 +248,21 @@ impl<T> Thumbnails<T> {
                     ..Default::default()
                 };
                 disk.prune(false);
-                for job in rx {
-                    match job {
-                        Job::Clear => disk.prune(true),
-                        Job::Load(request, wake) => {
-                            let image = disk.load(&request);
-                            if tx.send((request, image)).is_err() {
-                                break;
-                            }
+                for () in rx {
+                    loop {
+                        let mut jobs = worker.lock().unwrap();
+                        if jobs.pending.is_empty() && std::mem::take(&mut jobs.clear) {
+                            drop(jobs);
+                            disk.prune(true);
+                            continue;
+                        }
+                        let Some(request) = jobs.pending.first().cloned() else {
+                            break;
+                        };
+                        drop(jobs);
+                        let image = disk.load(&request);
+                        let wake = worker.lock().unwrap().finish(request, image);
+                        if let Some(wake) = wake {
                             wake();
                         }
                     }
@@ -197,12 +270,10 @@ impl<T> Thumbnails<T> {
             })?;
         Ok(Self {
             generation: 0,
-            jobs,
-            results,
-            pending: HashSet::new(),
+            queue,
+            signal,
             cache: LruCache::unbounded(),
             bytes: 0,
-            clearing: false,
             visible_count: 0,
         })
     }
@@ -211,31 +282,39 @@ impl<T> Thumbnails<T> {
         self.generation += 1;
         self.bytes = 0;
         self.cache.clear();
+        let mut queue = self.queue.lock().unwrap();
+        queue.pending.clear();
+        queue.ready.clear();
+        queue.wake = None;
     }
 
     pub fn clear(&mut self) {
         self.trim(true);
-        self.clearing = true;
-        self.try_clear();
-    }
-
-    fn try_clear(&mut self) {
-        if self.clearing && self.jobs.try_send(Job::Clear).is_ok() {
-            self.clearing = false;
+        let mut queue = self.queue.lock().unwrap();
+        queue.clear = true;
+        if queue.wake.is_none() {
+            queue.pending.clear();
+            queue.ready.clear();
         }
+        let _ = self.signal.try_send(());
     }
 
     pub fn busy(&self) -> bool {
-        !self.pending.is_empty() || self.clearing
+        let queue = self.queue.lock().unwrap();
+        queue.wake.is_some() && !(queue.pending.is_empty() && queue.ready.is_empty())
     }
+
     pub fn receive(&mut self, mut upload: impl FnMut(RgbaImage) -> T) -> bool {
-        let mut changed = false;
-        while let Ok((job, pixels)) = self.results.try_recv() {
-            changed = true;
-            self.pending.remove(&job.path);
-            if job.generation != self.generation {
-                continue;
-            }
+        let mut queue = self.queue.lock().unwrap();
+        if queue.ready.is_empty() {
+            return false;
+        }
+        let changed = queue.wake.is_some();
+        let ready = std::mem::take(&mut queue.ready);
+        drop(queue);
+        for (job, decoded) in ready {
+            let version = decoded.as_ref().map(|tile| tile.version);
+            let pixels = decoded.map(|tile| tile.pixels);
             let bytes = pixels.as_ref().map_or(0, |p| p.len());
             let texture = pixels.map(&mut upload);
             if texture.is_none()
@@ -245,6 +324,7 @@ impl<T> Thumbnails<T> {
                 continue;
             }
             let tile = Tile {
+                version,
                 requested: job.width,
                 texture,
                 bytes,
@@ -254,7 +334,9 @@ impl<T> Thumbnails<T> {
                 self.bytes -= old.bytes;
             }
         }
-
+        if !changed {
+            self.trim(false);
+        }
         changed
     }
 
@@ -262,47 +344,62 @@ impl<T> Thumbnails<T> {
         &mut self,
         photos: &[Photo],
         visible: &[usize],
+        prefetch: Option<usize>,
         width: f32,
         side: u32,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
-        let wake = Arc::new(wake);
         let target = width.round().max(1.0) as u32;
-        self.try_clear();
+        let mut requests = Vec::new();
+        let mut visible_bytes = 0;
         for &i in visible {
             let photo = &photos[i];
-            let aspect = photo.height as f64 / photo.width as f64;
-            let width = target
-                .min(photo.width)
-                .min(side)
-                .min((side as f64 / aspect) as u32)
-                .max(1);
-            let height = ((u64::from(width) * u64::from(photo.height))
-                .div_ceil(u64::from(photo.width.max(1))) as u32)
-                .clamp(1, side);
-            if let Some(tile) = self.cache.get(&photo.path)
-                && width as f32 <= tile.requested as f32 * 1.1
+            let tile = self.cache.get(&photo.path);
+            visible_bytes += tile.map_or(0, |tile| tile.bytes);
+            if requests.len() < IN_FLIGHT
+                && let Some(request) = Request::missing(photo, target, side, self.generation, tile)
             {
-                continue;
-            }
-            if self.clearing
-                || self.pending.len() >= IN_FLIGHT
-                || self.pending.contains(&photo.path)
-            {
-                continue;
-            }
-            let request = Request {
-                generation: self.generation,
-                path: photo.path.clone(),
-                width,
-                height,
-            };
-            if self.jobs.try_send(Job::Load(request, wake.clone())).is_ok() {
-                self.pending.insert(photo.path.clone());
+                requests.push(request);
             }
         }
         self.visible_count = visible.len();
         self.trim(false);
+
+        let wake = if requests.is_empty() {
+            if let Some(i) = prefetch
+                && visible.len() < FILE_LIMIT
+                && let Some(request) = Request::missing(
+                    &photos[i],
+                    target,
+                    side,
+                    self.generation,
+                    self.tile(&photos[i]),
+                )
+                && u64::from(request.width) * u64::from(request.height) * 4
+                    <= (MEMORY_LIMIT.saturating_sub(visible_bytes) as u64).min(PREFETCH_LIMIT)
+            {
+                requests.push(request);
+            }
+            None
+        } else {
+            Some(Arc::new(wake) as Wake)
+        };
+
+        let mut queue = self.queue.lock().unwrap();
+        queue.ready.retain(|(job, _)| requests.contains(job));
+        requests.retain(|job| !queue.ready.iter().any(|(done, _)| job == done));
+        let ready_without_wake = queue.wake.is_none() && !queue.ready.is_empty();
+        queue.wake = wake.clone();
+        if queue.pending != requests {
+            queue.pending = requests;
+            if !queue.pending.is_empty() {
+                let _ = self.signal.try_send(());
+            }
+        }
+        drop(queue);
+        if ready_without_wake && let Some(wake) = wake {
+            wake();
+        }
     }
 
     fn trim(&mut self, clear: bool) {
@@ -315,6 +412,24 @@ impl<T> Thumbnails<T> {
         }
     }
 
+    pub fn preview(&self, photo: &Photo, version: media::FileVersion) -> Option<PreviewThumbnail<T>>
+    where
+        T: Clone,
+    {
+        let tile = self.tile(photo)?;
+        let original = vec2(photo.width as f32, photo.height as f32);
+        if tile.version != Some(version)
+            || photo.bytes != version.bytes
+            || original.y > original.x * crate::layout::MAX_ASPECT
+        {
+            return None;
+        }
+        Some(PreviewThumbnail {
+            texture: tile.texture.clone()?,
+            original,
+        })
+    }
+
     pub fn tile(&self, photo: &Photo) -> Option<&Tile<T>> {
         self.cache.peek(&photo.path)
     }
@@ -325,6 +440,98 @@ mod tests {
     use super::*;
 
     use proptest::prelude::*;
+
+    fn photos(dir: &Path, count: usize) -> Vec<Photo> {
+        (0..count)
+            .map(|i| {
+                let path = dir.join(format!("{i}.png"));
+                let image = RgbaImage::from_pixel(16, 16, image::Rgba([i as u8, 0, 0, 255]));
+                image.save(&path).unwrap();
+                Photo {
+                    path,
+                    width: 16,
+                    height: 16,
+                    bytes: 0,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn jumping_replaces_queued_decodes_before_the_worker_resumes() {
+        use std::{sync::Mutex, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let photos = photos(dir.path(), 5);
+        let mut thumbs = Thumbnails::new(None).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let paused = Mutex::new(Some(paused));
+        let first = tx.clone();
+        let timeout = Duration::from_secs(5);
+        thumbs.request(&photos, &[0, 1, 2, 3], None, 16., 1024, move || {
+            let _ = first.send("old");
+            if let Some(pause) = paused.lock().unwrap().take() {
+                let _ = pause.recv_timeout(timeout);
+            }
+        });
+        assert_eq!(rx.recv_timeout(timeout), Ok("old"));
+        assert!(thumbs.receive(|image| image));
+        thumbs.request(&photos, &[4], None, 16., 1024, move || {
+            let _ = tx.send("new");
+        });
+        resume.send(()).unwrap();
+        let mut wakes = vec![];
+        loop {
+            let wake = rx.recv_timeout(timeout).unwrap();
+            wakes.push(wake);
+            if wake == "new" {
+                break;
+            }
+        }
+        assert!(thumbs.receive(|image| image));
+        let image = thumbs.tile(&photos[4]).unwrap().texture.as_ref().unwrap();
+        assert_eq!(image.get_pixel(0, 0)[0], 4);
+        assert_eq!(wakes, ["new"]);
+        assert!(photos[1..4].iter().all(|p| thumbs.tile(p).is_none()));
+        assert!(!thumbs.busy());
+    }
+
+    #[test]
+    fn prefetch_waits_for_visible_tiles_and_does_not_wake_the_view() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let photos = photos(dir.path(), 2);
+        let mut thumbs = Thumbnails::new(None).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let wake = move || {
+            let _ = tx.send(());
+        };
+        let timeout = Duration::from_secs(5);
+        thumbs.request(&photos, &[0], Some(1), 16., 1024, wake.clone());
+        assert_eq!(rx.recv_timeout(timeout), Ok(()));
+        assert!(thumbs.receive(|image| image));
+        assert!(thumbs.tile(&photos[0]).unwrap().texture.is_some());
+        assert!(thumbs.tile(&photos[1]).is_none());
+
+        thumbs.request(&photos, &[0], Some(1), 16., 1024, wake.clone());
+        assert!(!thumbs.busy());
+        let start = Instant::now();
+        while thumbs.tile(&photos[1]).is_none() {
+            assert!(!thumbs.receive(|image| image));
+            assert!(start.elapsed() < timeout);
+            thread::sleep(Duration::from_millis(1));
+        }
+        thumbs.request(&photos, &[1], None, 16., 1024, wake);
+        let image = thumbs.tile(&photos[1]).unwrap().texture.as_ref().unwrap();
+        assert_eq!(image.get_pixel(0, 0)[0], 1);
+        assert!(!thumbs.busy());
+        assert!(rx.try_recv().is_err());
+        thumbs.clear();
+        assert!(thumbs.tile(&photos[0]).is_none());
+        assert!(thumbs.tile(&photos[1]).is_some());
+    }
 
     proptest! {
         #[test]
@@ -388,7 +595,7 @@ mod tests {
             dir: Some(dir.path().to_owned()),
             ..Default::default()
         };
-        let image = disk.load(&request).unwrap();
+        let image = disk.load(&request).unwrap().pixels;
         assert_eq!(image.dimensions(), (128, 96));
         request.width = 64;
         assert!(request.read_cached(&cache).is_none());
@@ -418,13 +625,13 @@ mod tests {
         fs::write(&cached, b"invalid").unwrap();
         let unrelated = dir.path().join("other.thumb");
         fs::write(&unrelated, b"leave alone").unwrap();
-        let decoded = disk.load(&request).unwrap();
+        let decoded = disk.load(&request).unwrap().pixels;
         assert_eq!(decoded.dimensions(), (64, 48));
         assert_eq!(request.read_cached(&cached).unwrap(), decoded);
         image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 0, 0, 255]))
             .save(&request.path)
             .unwrap();
-        let replacement = disk.load(&request).unwrap();
+        let replacement = disk.load(&request).unwrap().pixels;
         assert_eq!(replacement.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_ne!(replacement, decoded);
         disk.prune(true);

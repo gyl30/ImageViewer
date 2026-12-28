@@ -105,13 +105,17 @@ impl View {
     pub fn uv(&self) -> [Pos2; 4] {
         self.clockwise_uv
     }
+    pub fn pan(&mut self, delta: Vec2, overflow: Vec2) {
+        let limit = (overflow * 0.5).max(Vec2::ZERO);
+        self.offset = (self.offset + delta).clamp(-limit, limit);
+    }
+
     pub fn bounds(&mut self, area: Rect, size: Vec2) -> Rect {
         let previous = self.viewport.replace(area.size());
         if self.manual.is_none() && previous.is_some_and(|s| s != area.size()) {
             self.offset = Vec2::ZERO;
         }
-        let limit = ((size - area.size()) * 0.5).max(Vec2::ZERO);
-        self.offset = self.offset.clamp(-limit, limit);
+        self.pan(Vec2::ZERO, size - area.size());
         Rect::from_center_size(area.center() + self.offset, size)
     }
 }

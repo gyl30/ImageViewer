@@ -16,6 +16,8 @@ pub use image::RgbaImage;
 mod extra;
 mod jpeg;
 mod pdf;
+mod previews;
+pub use previews::{PreviewDecoder, PreviewStream, SharedFrame};
 mod status;
 mod svg;
 mod xbitmap;
@@ -34,8 +36,9 @@ const TOO_LARGE: &str = "图片过大，无法安全解码";
 const CORRUPT: &str = "文件格式不受支持或文件已损坏";
 const CHANGED: &str = "文件已更改，请重新打开";
 
-pub struct Frame {
-    pub pixels: RgbaImage,
+#[derive(Clone)]
+pub struct Frame<P = RgbaImage> {
+    pub pixels: P,
     pub delay: Option<Duration>,
     pub status: String,
 }
@@ -100,7 +103,10 @@ fn webp_exif(file: &mut BufReader<File>) -> std::io::Result<Option<exif::Exif>> 
 
 impl Source {
     fn open(path: &Path) -> Result<Self, String> {
-        let mut input = BufReader::new(File::open(path).map_err(read_error)?);
+        Self::from_input(path, BufReader::new(File::open(path).map_err(read_error)?))
+    }
+
+    fn from_input(path: &Path, mut input: BufReader<File>) -> Result<Self, String> {
         let header = input.fill_buf().map_err(read_error)?;
         let format = match image::guess_format(header) {
             Ok(format) => format,
@@ -320,12 +326,28 @@ pub fn preview(
     max_side: u32,
     mut emit: impl FnMut(Frame) -> bool,
 ) -> Result<(), String> {
-    for _ in 0..2 {
-        let version = FileVersion::read(path).ok_or("文件不存在，可能已被移动或删除")?;
+    preview_versioned(path, max_side, FileVersion::read(path), |_, frame| {
+        emit(frame)
+    })
+}
+
+fn preview_versioned(
+    path: &Path,
+    max_side: u32,
+    initial: Option<FileVersion>,
+    mut emit: impl FnMut(FileVersion, Frame) -> bool,
+) -> Result<(), String> {
+    for version in [initial]
+        .into_iter()
+        .chain(std::iter::once_with(|| FileVersion::read(path)))
+    {
+        let version = version.ok_or("文件不存在，可能已被移动或删除")?;
         let mut displayed = false;
-        let result = play(path, version, max_side, |frame| {
-            displayed = true;
-            emit(frame)
+        let result = Source::open(path).and_then(|source| {
+            play(path, version, max_side, source, |frame| {
+                displayed = true;
+                emit(version, frame)
+            })
         });
         if displayed || result.is_ok() || version.check(path).is_ok() {
             return result;
@@ -338,9 +360,9 @@ fn play(
     path: &Path,
     original: FileVersion,
     max_side: u32,
+    mut source: Source,
     mut emit: impl FnMut(Frame) -> bool,
 ) -> Result<(), String> {
-    let mut source = Source::open(path)?;
     let capture = status::capture(path, &source);
     let mut status = None;
     let mut remaining = source.plays(path)?;

@@ -138,3 +138,23 @@ proptest! {
         prop_assert_eq!(layout.anchor(viewport, None).is_some(), !visible.is_empty());
     }
 }
+
+#[test]
+fn prefetch_tracks_the_nearest_offscreen_card_in_the_scroll_direction() {
+    let mut layout = Layout::default();
+    let mut sizes = [(1, 1); 12];
+    sizes[0] = (1, 8);
+    layout.update(&photos(&sizes), 440.);
+    let viewport = |top| Rect::from_min_size(pos2(0., top), vec2(440., 200.));
+
+    assert_eq!(layout.prefetch(viewport(0.)), None);
+    assert_eq!(layout.prefetch(viewport(20.)), Some(2));
+    assert_eq!(layout.prefetch(viewport(20.)), Some(2));
+    assert_eq!(layout.visible(viewport(20.)).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(layout.prefetch(viewport(40.)), None);
+    assert_eq!(layout.prefetch(viewport(240.)), None);
+    assert_eq!(layout.prefetch(viewport(220.)), Some(1));
+    assert_eq!(layout.prefetch(viewport(660.)), None);
+    layout.update(&photos(&sizes[..2]), 440.);
+    assert_eq!(layout.prefetch(viewport(220.)), None);
+}

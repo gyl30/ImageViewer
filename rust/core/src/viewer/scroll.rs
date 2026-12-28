@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 #[derive(Default, Clone, Copy)]
 pub struct PageWheel {
     remainder: f32,
-    last: Option<Instant>,
+    motion: Option<Instant>,
+    last_turn: Option<(Instant, bool)>,
 }
 
 impl PageWheel {
@@ -14,24 +15,30 @@ impl PageWheel {
     }
 
     pub fn turn(&mut self, dy: f32, now: Instant) -> Option<Action> {
-        if !dy.is_finite()
-            || dy == 0.
-            || self
-                .last
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(150))
-        {
+        if !dy.is_finite() || dy == 0. {
             return None;
         }
-        if self.remainder.signum() != dy.signum() {
+        let forward = dy > 0.;
+        if self.remainder.signum() != dy.signum()
+            || self
+                .motion
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_millis(400))
+        {
             self.reset_motion();
         }
+        if self.last_turn.is_some_and(|(t, direction)| {
+            direction == forward && now.duration_since(t) < Duration::from_millis(150)
+        }) {
+            return None;
+        }
+        self.motion = Some(now);
         self.remainder += dy;
         if self.remainder.abs() < 60. {
             return None;
         }
         self.reset_motion();
-        self.last = Some(now);
-        Some(if dy > 0. {
+        self.last_turn = Some((now, forward));
+        Some(if forward {
             Action::Next
         } else {
             Action::Previous

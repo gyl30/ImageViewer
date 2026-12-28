@@ -11,7 +11,7 @@ use thumbnails::{Thumbnails, Tile};
 
 pub struct Gallery {
     layout: Layout,
-    thumbnails: Thumbnails<egui::TextureHandle>,
+    pub(crate) thumbnails: Thumbnails<egui::TextureHandle>,
     viewport: Rect,
     selection: Option<usize>,
     selection_scroll: Option<SelectionScroll>,
@@ -107,6 +107,7 @@ impl Gallery {
                 self.thumbnails.request(
                     photos,
                     &visible,
+                    self.layout.prefetch(viewport),
                     self.layout.cards[0].width() * ctx.pixels_per_point(),
                     ctx.input(|i| i.max_texture_side as u32),
                     crate::repaint(ctx),

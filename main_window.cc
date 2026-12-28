@@ -485,6 +485,7 @@ void main_window::show_image_viewer(const QStringList& image_list, qsizetype ind
     if (viewer_window_ == nullptr)
     {
         viewer_window_ = new image_viewer_window(this);
+        connect(scene_, &waterfall_scene::request_clear_thumbnail_cache, viewer_window_, &image_viewer_window::clear_preview_cache);
         connect(viewer_window_,
                 &image_viewer_window::current_image_changed,
                 this,

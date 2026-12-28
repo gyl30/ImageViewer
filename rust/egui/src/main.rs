@@ -22,7 +22,7 @@ use std::{
 };
 use worker::Worker;
 
-fn repaint(ctx: &eframe::egui::Context) -> impl Fn() + Send + Sync + use<> {
+fn repaint(ctx: &eframe::egui::Context) -> impl Fn() + Clone + Send + Sync + use<> {
     let ctx = ctx.clone();
     move || ctx.request_repaint_of(eframe::egui::ViewportId::ROOT)
 }
@@ -59,7 +59,7 @@ struct App {
     dialog: Option<(ViewportId, Dialog)>,
     notice: Option<Notice>,
     scanner: Worker,
-    decoder: Worker,
+    decoder: media::PreviewDecoder,
 }
 
 fn preview_id() -> ViewportId {
@@ -103,6 +103,7 @@ impl App {
         }
         if let Some(v) = &mut self.viewer {
             v.source = source;
+            v.index = index;
             v.navigate(&self.decoder, ctx, &self.catalog, index);
             ctx.send_viewport_cmd_to(preview_id(), ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd_to(preview_id(), ViewportCommand::Focus);
@@ -148,7 +149,10 @@ impl App {
             .removed(&self.catalog, removed, path, &mut viewer.index)
         {
             Removal::Keep => {}
-            Removal::Close => self.viewer = None,
+            Removal::Close => {
+                self.viewer = None;
+                self.decoder.clear();
+            }
             Removal::Navigate(i) => self.navigate(ctx, i),
         }
     }
@@ -173,6 +177,10 @@ impl App {
             }
             Action::ClearCache => {
                 self.gallery.clear_cache();
+                self.decoder.clear();
+                if let Some(viewer) = &mut self.viewer {
+                    viewer.view.clear_cache();
+                }
                 self.notice = Some(Notice::cache_cleared());
             }
             Action::Copy(path) => {
@@ -187,6 +195,7 @@ impl App {
             Action::Navigate(index) => self.navigate(ctx, index),
             Action::ClosePreview => {
                 self.viewer = None;
+                self.decoder.clear();
                 if let Some((id, dialog)) = &mut self.dialog
                     && *id == owner
                 {
@@ -321,7 +330,7 @@ impl App {
 
     fn preview_ui(&mut self, ctx: &Context) -> Option<Action> {
         let viewer = self.viewer.as_mut()?;
-        viewer.update(ctx);
+        viewer.update(ctx, &self.catalog, &self.gallery);
         let path = viewer.source.path(&self.catalog, viewer.index);
         let count = viewer.source.count(&self.catalog);
         ctx.show_viewport_immediate(preview_id(), viewer.window.clone(), |ui, _| {
@@ -411,7 +420,7 @@ fn main() -> eframe::Result {
                 dialog: None,
                 notice: None,
                 scanner: Worker::new("scanner")?,
-                decoder: Worker::new("preview")?,
+                decoder: media::PreviewDecoder::new()?,
             }))
         }),
     )

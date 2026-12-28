@@ -4715,6 +4715,7 @@ name = "imageviewer-gpui"
 version = "0.1.0-rc.1"
 dependencies = [
  "async-channel",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "image",
@@ -4740,6 +4741,7 @@ dependencies = [
  "accesskit_unix 0.22.1",
  "bytes",
  "iced",
+ "iced_runtime",
  "imageviewer-core",
  "x11rb",
 ]

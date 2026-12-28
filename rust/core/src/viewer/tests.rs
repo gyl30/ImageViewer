@@ -544,6 +544,19 @@ fn wheel_navigation_accumulates_one_notch_in_the_same_direction() {
 }
 
 #[test]
+fn wheel_can_reverse_immediately_without_reusing_an_old_partial_gesture() {
+    let mut wheel = PageWheel::default();
+    let now = Instant::now();
+    assert_eq!(wheel.turn(60., now), Some(Next));
+    assert_eq!(wheel.turn(60., now), None);
+    assert_eq!(wheel.turn(-60., now), Some(Previous));
+    assert_eq!(wheel.turn(30., now), None);
+    let later = now + Duration::from_secs(1);
+    assert_eq!(wheel.turn(30., later), None);
+    assert_eq!(wheel.turn(30., later), Some(Next));
+}
+
+#[test]
 fn wheel_turns_the_page_after_fitting_to_a_fractional_height() {
     let mut v = gallery();
     v.dispatch(Preview(0));
@@ -566,6 +579,18 @@ fn preview_uses_the_full_canvas_even_in_a_resizable_window() {
             assert_eq!((card.x, card.w), (margin, 110. - 2. * margin));
         }
     }
+}
+
+#[test]
+fn drag_reverses_at_the_edge_before_the_next_paint() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(78., 52.).is_some());
+    v.dispatch(Original);
+    v.dispatch(Pan(500., 500.));
+    v.dispatch(Pan(-7., -9.));
+    let card = v.preview(78., 52.).unwrap();
+    assert_eq!((card.x, card.y), (-7., -9.));
 }
 
 #[test]
@@ -1473,24 +1498,152 @@ fn chooser_only_updates_history_on_confirmation() {
 proptest::proptest! {
     #[test]
     fn page_wheel_counts_direction_changes_and_cooldown(
-        events in proptest::collection::vec((-120i32..=120, 0u64..=200, proptest::bool::ANY), 1..80),
+        events in proptest::collection::vec((-120i32..=120, 0u64..=500, proptest::bool::ANY), 1..80),
     ) {
         let mut wheel = PageWheel::default();
         let start = Instant::now();
-        let (mut t, mut allowed, mut pending) = (0, 0, 0i32);
+        let (mut t, mut pending, mut previous_motion) = (0, 0i32, 0);
+        let mut allowed = [0, 0];
         for (dy, delay, reset) in events {
             t += delay;
             if reset { wheel.reset_motion(); pending = 0; }
             let mut expected = None;
-            if t >= allowed && dy != 0 {
-                pending = if pending * dy < 0 { dy } else { pending + dy };
+            let direction = usize::from(dy > 0);
+            if pending * dy < 0 || t - previous_motion >= 400 { pending = 0; }
+            if t >= allowed[direction] && dy != 0 {
+                previous_motion = t;
+                pending += dy;
                 if pending.abs() >= 60 {
                     expected = Some(if pending > 0 { Next } else { Previous });
                     pending = 0;
-                    allowed = t + 150;
+                    allowed = [0, 0];
+                    allowed[direction] = t + 150;
                 }
             }
             proptest::prop_assert_eq!(wheel.turn(dy as f32, start + Duration::from_millis(t)), expected);
         }
     }
+}
+
+#[test]
+#[ignore = "仅手动运行相邻图片往返切换基准"]
+fn revisit_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in [0, 1] {
+        let pixels =
+            image::RgbaImage::from_fn(1920, 1080, |x, y| image::Rgba([n, x as u8, y as u8, 255]));
+        pixels
+            .save(dir.path().join(format!("revisit-{n}.png")))
+            .unwrap();
+    }
+    let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
+    viewer.dispatch(Open(dir.path().into()));
+    wait_for(&mut viewer, |v| matches!(v.catalog.state, State::Ready(_)));
+    let mut show = |i| {
+        viewer.dispatch(if !viewer.has_preview() {
+            Preview(0)
+        } else if i == 0 {
+            Previous
+        } else {
+            Next
+        });
+        let start = Instant::now();
+        loop {
+            viewer.tick(false);
+            if let Some(card) = viewer.preview(1920., 1080.) {
+                let pixels = card.image.unwrap().pixels;
+                assert_eq!(pixels.dimensions(), (1920, 1080));
+                assert_eq!(pixels[(10, 20)].0, [i, 10, 20, 255]);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+    };
+    show(0);
+    show(1);
+    let start = Instant::now();
+    for i in 0..10 {
+        show(i % 2);
+    }
+    println!("10 次切换至像素就绪 {:?}", start.elapsed());
+}
+
+#[test]
+fn revisiting_a_static_preview_shares_the_unmodified_pixels_and_checks_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.bmp");
+    let save = |width, red| {
+        RgbaImage::from_pixel(width, 3, image::Rgba([red, 0, 0, 255]))
+            .save(&path)
+            .unwrap();
+    };
+    save(2, 70);
+    let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
+    let show = |viewer: &mut Viewer| {
+        viewer.dispatch(Open(path.clone()));
+        wait_for(viewer, |v| v.preview(100., 100.).is_some());
+        viewer.preview(100., 100.).unwrap().image.unwrap().pixels
+    };
+    let first = show(&mut viewer);
+    viewer.dispatch(RotateLeft);
+    assert_eq!(
+        viewer
+            .preview(100., 100.)
+            .unwrap()
+            .image
+            .unwrap()
+            .pixels
+            .dimensions(),
+        (3, 2)
+    );
+    let again = show(&mut viewer);
+    assert!(Arc::ptr_eq(&first, &again));
+    assert_eq!(again.dimensions(), (2, 3));
+    viewer.dispatch(ClearCache);
+    assert!(!Arc::ptr_eq(&first, &show(&mut viewer)));
+    let before_close = show(&mut viewer);
+    viewer.dispatch(Close);
+    assert!(!Arc::ptr_eq(&before_close, &show(&mut viewer)));
+    save(4, 123);
+    let replacement = show(&mut viewer);
+    assert_eq!(replacement.dimensions(), (4, 3));
+    assert_eq!(replacement[(0, 0)][0], 123);
+    std::fs::write(&path, b"corrupt").unwrap();
+    viewer.dispatch(Open(path.clone()));
+    wait_for(&mut viewer, |v| !v.preview_message().is_empty());
+    assert!(viewer.preview(100., 100.).is_none());
+    save(6, 90);
+    assert_eq!(show(&mut viewer).dimensions(), (6, 3));
+}
+
+#[test]
+fn loading_shows_only_a_matching_thumbnail_until_the_full_frame_arrives() {
+    let mut v = gallery();
+    wait_for(&mut v, |v| v.gallery(1200., 800.)[0].image.is_some());
+    let photo = &v.catalog.photos()[0];
+    let mut changed = crate::media::FileVersion::read(&photo.path).unwrap();
+    let thumbnail = v.thumbs.preview(photo, changed).unwrap().texture;
+    changed.modified += Duration::from_secs(1);
+    assert!(v.thumbs.preview(photo, changed).is_none());
+
+    let (resume, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = Arc::new(std::sync::Mutex::new(Some(blocked)));
+    let frames = v.decoder.start(&photo.path, None, move || {
+        if let Some(receiver) = blocked.lock().unwrap().take() {
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    });
+    v.preview = Some(super::Preview::new(Source::Gallery, 0, frames));
+    wait_for(&mut v, |v| v.preview_or_thumbnail(68., 52.).is_some());
+    let card = v.preview_or_thumbnail(68., 52.).unwrap();
+    assert!(v.preview(68., 52.).is_none());
+    assert_eq!(card.image.unwrap().id, thumbnail.id);
+    assert_eq!((card.x, card.y, card.w, card.h), (2., 2., 64., 48.));
+    assert!(v.title(true).starts_with("正在打开"));
+    resume.send(()).unwrap();
+    wait_for(&mut v, |v| v.title(true).starts_with("Viewer -"));
+    let full = v.preview_or_thumbnail(68., 52.).unwrap();
+    assert_ne!(full.image.unwrap().id, thumbnail.id);
+    assert_eq!((full.x, full.y, full.w, full.h), (2., 2., 64., 48.));
 }

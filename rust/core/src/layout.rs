@@ -98,6 +98,7 @@ pub struct Layout {
     pub cards: Vec<Rect>,
     columns: Vec<Vec<usize>>,
     pending_anchor: Option<Anchor>,
+    last_scroll: Option<(Rect, Option<usize>)>,
     pub(crate) width: f32,
     pub height: f32,
 }
@@ -140,6 +141,7 @@ impl Layout {
         let width = ((available + GAP) / count as f32).floor() - GAP;
         if self.width != width || self.columns.len() != count || photos.len() < self.cards.len() {
             self.cards.clear();
+            self.last_scroll = None;
             self.columns = vec![Vec::new(); count];
             self.width = width;
             self.height = 0.0;
@@ -185,6 +187,42 @@ impl Layout {
                     .copied()
                     .take_while(move |&i| self.cards[i].top() < viewport.bottom())
             })
+    }
+
+    /// 只有连续滚动才预取，保留同一视口的候选，等可见图片全部加载完再提交。
+    pub fn prefetch(&mut self, viewport: Rect) -> Option<usize> {
+        let next = self.last_scroll.and_then(|(previous, candidate)| {
+            if previous == viewport {
+                return candidate;
+            }
+            if previous.size() != viewport.size() || !previous.intersect(viewport).is_positive() {
+                return None;
+            }
+            let down = viewport.top() > previous.top();
+            let mut strip = viewport;
+            let distance = viewport.height() * 0.25;
+            if down {
+                strip.min.y = viewport.bottom();
+                strip.max.y += distance;
+            } else {
+                strip.max.y = viewport.top();
+                strip.min.y -= distance;
+            }
+            self.visible(strip)
+                .filter_map(|i| {
+                    let card = self.cards[i];
+                    let gap = if down {
+                        card.top() - viewport.bottom()
+                    } else {
+                        viewport.top() - card.bottom()
+                    };
+                    (gap >= 0.).then_some((i, gap))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+        });
+        self.last_scroll = Some((viewport, next));
+        next
     }
 
     pub fn neighbor(&self, current: Option<usize>, key: Key, viewport: Rect) -> Option<usize> {

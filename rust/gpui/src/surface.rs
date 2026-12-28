@@ -137,7 +137,10 @@ impl PhotoWindow {
         let local = move |p: Point<Pixels>| [f32::from(p.x), f32::from(p.y) - top];
         let cards = self.session.update(cx, |app, _| {
             if self.preview {
-                app.viewer.preview(width, height).into_iter().collect()
+                app.viewer
+                    .preview_or_thumbnail(width, height)
+                    .into_iter()
+                    .collect()
             } else {
                 let cards = app.viewer.gallery(width, height);
                 if app.viewer.busy() {

@@ -16,6 +16,7 @@ use imageviewer_core::{
 };
 
 use crate::Message;
+use iced_runtime::image::Allocation;
 
 fn texture(picture: &Picture) -> Handle {
     let (w, h) = picture.pixels.dimensions();
@@ -39,6 +40,8 @@ pub struct Surface {
     preview: bool,
     cards: Vec<Card>,
     textures: HashMap<u64, Handle>,
+    recent: Vec<(Picture, Allocation)>,
+    requested: Option<u64>,
 }
 
 impl Surface {
@@ -51,6 +54,8 @@ impl Surface {
             pointer: Cell::default(),
             cards: Vec::new(),
             textures: HashMap::new(),
+            recent: Vec::new(),
+            requested: None,
         }
     }
 
@@ -65,10 +70,60 @@ impl Surface {
                 let handle = self
                     .textures
                     .remove(&image.id)
+                    .or_else(|| {
+                        self.recent
+                            .iter()
+                            .find(|(previous, _)| {
+                                std::sync::Arc::ptr_eq(&previous.pixels, &image.pixels)
+                            })
+                            .map(|(_, a)| a.handle().clone())
+                    })
                     .unwrap_or_else(|| texture(image));
                 (image.id, handle)
             })
             .collect();
+    }
+
+    fn current(&self) -> Option<&Picture> {
+        self.cards.first()?.image.as_ref()
+    }
+
+    pub fn clear_previews(&mut self) {
+        self.recent.clear();
+        self.requested = None;
+    }
+
+    pub fn allocate_preview(&mut self) -> iced::Task<Message> {
+        let Some(picture) = self.current() else {
+            return iced::Task::none();
+        };
+        if !picture.still || picture.pixels.len() > (64 << 20) || self.requested == Some(picture.id)
+        {
+            return iced::Task::none();
+        }
+        let id = picture.id;
+        self.requested = Some(id);
+        let handle = &self.textures[&id];
+        if self
+            .recent
+            .iter()
+            .any(|(_, a)| a.handle().id() == handle.id())
+        {
+            return iced::Task::none();
+        }
+        iced_runtime::image::allocate(handle.clone())
+            .map(move |result| Message::Allocated(id, result.ok()))
+    }
+
+    pub fn retain_preview(&mut self, id: u64, allocation: Allocation) {
+        if self.requested == Some(id)
+            && let Some(picture) = self.current().filter(|p| p.id == id).cloned()
+        {
+            if self.recent.len() == 2 {
+                self.recent.remove(0);
+            }
+            self.recent.push((picture, allocation));
+        }
     }
 
     pub fn view(&self, empty: impl FnOnce() -> Element<'static, Message>) -> Element<'_, Message> {

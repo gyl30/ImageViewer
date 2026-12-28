@@ -7,10 +7,50 @@ use imageviewer_core::view::Change;
 pub use imageviewer_core::view::{Mode, View};
 use imageviewer_core::{media::RgbaImage, view::Region};
 
+use std::sync::{Arc, Weak};
+
+#[derive(Default)]
+pub(super) struct TextureCache {
+    recent: Vec<(Weak<RgbaImage>, TextureHandle)>,
+}
+
+impl TextureCache {
+    pub fn still(&mut self, ctx: &Context, pixels: Arc<RgbaImage>) -> PreviewTexture {
+        const LIMIT: usize = 128 << 20;
+        let key = Arc::downgrade(&pixels);
+        self.recent.retain(|(image, _)| image.strong_count() > 0);
+        if let Some(index) = self.recent.iter().position(|(image, _)| image.ptr_eq(&key)) {
+            let entry = self.recent.remove(index);
+            let texture = PreviewTexture::Single(entry.1.clone());
+            self.recent.push(entry);
+            return texture;
+        }
+        let texture = PreviewTexture::load(ctx, pixels, None);
+        if let PreviewTexture::Single(handle) = &texture
+            && handle.byte_size() <= LIMIT
+        {
+            let bytes = handle.byte_size();
+            while self.recent.len() >= 8
+                || self
+                    .recent
+                    .iter()
+                    .map(|(_, t)| t.byte_size())
+                    .sum::<usize>()
+                    + bytes
+                    > LIMIT
+            {
+                drop(self.recent.remove(0));
+            }
+            self.recent.push((key, handle.clone()));
+        }
+        texture
+    }
+}
+
 pub(super) enum PreviewTexture {
     Single(TextureHandle),
     Large {
-        pixels: RgbaImage,
+        pixels: Arc<RgbaImage>,
         limit: u32,
         cached: Option<(Region, TextureHandle)>,
     },
@@ -24,7 +64,7 @@ fn color_image(pixels: &RgbaImage) -> ColorImage {
 }
 
 impl PreviewTexture {
-    pub fn load(ctx: &Context, pixels: RgbaImage, previous: Option<&mut Self>) -> Self {
+    pub fn load(ctx: &Context, pixels: Arc<RgbaImage>, previous: Option<&mut Self>) -> Self {
         let limit = ctx.input(|i| i.max_texture_side).max(1) as u32;
         if pixels.width().max(pixels.height()) > limit {
             return Self::Large {

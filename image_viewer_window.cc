@@ -17,7 +17,6 @@
 #include <QWheelEvent>
 #include <QApplication>
 #include <QFileInfo>
-#include <QDateTime>
 #include <QFont>
 #include <QLabel>
 #include <QLayout>
@@ -41,10 +40,12 @@ constexpr qreal kZoomStep = 1.2;
 constexpr int kWheelNotch = 120;
 // 触控板一次滑动会产生连续事件，限制翻图频率。
 constexpr int kWheelNavigationIntervalMs = 150;
+constexpr int kWheelGestureTimeoutMs = 400;
 constexpr int kCursorHideDelayMs = 2000;
 constexpr qreal kMinZoom = 0.05;
 constexpr qreal kMaxZoom = 32.0;
 constexpr int kDefaultSlideshowIntervalMs = 3000;
+constexpr qsizetype kPrefetchBytes = 64 * 1024 * 1024;
 
 // 预览区中央的提示文字，绘制时跟随当前主题的文字颜色。
 class message_item : public QGraphicsTextItem
@@ -81,20 +82,7 @@ image_viewer_window::image_viewer_window(QWidget* parent)
     load_settings();
 }
 
-image_viewer_window::~image_viewer_window()
-{
-    clear_movie();
-
-    if (image_watcher_ != nullptr)
-    {
-        image_watcher_->disconnect();
-        if (image_watcher_->isRunning())
-        {
-            image_watcher_->waitForFinished();
-        }
-    }
-
-}
+image_viewer_window::~image_viewer_window() { clear_movie(); }
 
 void image_viewer_window::setup_ui()
 {
@@ -162,12 +150,12 @@ void image_viewer_window::set_image_path(const QString& path)
     open_image(path, image_list_.indexOf(path));
 }
 
-void image_viewer_window::open_at(qsizetype index)
+void image_viewer_window::open_at(qsizetype index, int step)
 {
-    open_image(image_list_.at(index), index);
+    open_image(image_list_.at(index), index, step);
 }
 
-void image_viewer_window::open_image(QString path, qsizetype index)
+void image_viewer_window::open_image(QString path, qsizetype index, int step)
 {
     slideshow_timer_->stop();
     statusBar()->clearMessage();
@@ -178,13 +166,14 @@ void image_viewer_window::open_image(QString path, qsizetype index)
     image_info_label_->clear();
     zoom_label_->clear();
     current_index_ = index;
+    prefetch_target_ = step ? image_list_.value(index + step) : QString();
     update_navigation_buttons();
     emit current_image_changed(path);
     clear_movie();
 
     if (image_watcher_ == nullptr)
     {
-        image_watcher_ = new QFutureWatcher<std::pair<QImage, QString>>(this);
+        image_watcher_ = new QFutureWatcher<preview_result>(this);
     }
 
     scene_->clear();
@@ -192,76 +181,115 @@ void image_viewer_window::open_image(QString path, qsizetype index)
     setWindowTitle(QString("正在打开 %1…").arg(QFileInfo(path).fileName()));
     loading_timer_->start();
 
-    if (is_animated_image(path))
+    load_image(path);
+}
+
+preview_result image_viewer_window::decode_preview(preview_result result, qsizetype prefetch_budget)
+{
+    auto [image, error] = load_image_file(result.source.filePath(), prefetch_budget);
+    result.image = std::move(image);
+    result.error = std::move(error);
+    if (!result.image.isNull()) { result.status = image_status(result.source.filePath(), result.image.size()); }
+    return result;
+}
+
+void image_viewer_window::load_image(const QString& path, bool movie_fallback)
+{
+    if (const auto* cached = preview_cache_.find(path))
+    {
+        display_preview(*cached);
+        return;
+    }
+    preview_result request(path);
+    if (!movie_fallback && is_animated_image(path))
     {
         start_movie(path);
         return;
     }
 
-    load_image(path);
+    if (!loading_path_.isEmpty() || prefetch_path_ == path) { return; }
+    loading_path_ = path;
+    connect(image_watcher_, &QFutureWatcherBase::finished, this, [this, movie_fallback]()
+    {
+        loading_path_.clear();
+        auto result = image_watcher_->future().takeResult();
+        if (current_path_.isEmpty() || image_item_ || movie_) { return; }
+        if (current_path_ != result.source.filePath() || !result.is_current())
+        {
+            load_image(current_path_);
+            return;
+        }
+        if (result.image.isNull())
+        {
+            display_error(result.error);
+            return;
+        }
+        if (!movie_fallback) { preview_cache_.insert(result); }
+        display_preview(result);
+    }, Qt::SingleShotConnection);
+    image_watcher_->setFuture(QtConcurrent::run(decode_preview, std::move(request), 0));
 }
 
-void image_viewer_window::load_image(const QString& path)
+void image_viewer_window::display_preview(const preview_result& result)
 {
-    // 正在进行的解码结束后会改为加载当前图片。
-    if (!loading_path_.isEmpty())
+    const bool allow_prefetch = result.image.sizeInBytes() <= kPreviewCacheBytes / 2;
+    display_image(QPixmap::fromImage(result.image), result.status);
+    if (allow_prefetch) { prefetch_next(); }
+}
+
+void image_viewer_window::clear_preview_cache()
+{
+    preview_cache_.clear();
+    prefetch_target_.clear();
+}
+
+void image_viewer_window::prefetch_next()
+{
+    const QString path = prefetch_target_;
+    if (path.isEmpty() || path == current_path_ || path == loading_path_ || !prefetch_path_.isEmpty() ||
+        preview_cache_.contains(path))
     {
         return;
     }
-    loading_path_ = path;
-    const QFileInfo source(path);
-    const QDateTime modified = source.lastModified();
-    const qint64 file_size = source.size();
+    prefetch_path_ = path;
+    auto* watcher = new QFutureWatcher<preview_result>(this);
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path]()
+    {
+        watcher->deleteLater();
+        prefetch_path_.clear();
+        auto result = watcher->future().takeResult();
+        const bool requested = path == current_path_ && !image_item_ && !movie_;
+        if (!requested && path != prefetch_target_) { return; }
+        if (result.image.isNull() || !result.is_current())
+        {
+            if (requested) { load_image(path); }
+            return;
+        }
+        preview_cache_.insert(result);
+        if (requested) { display_preview(result); }
+    });
+    watcher->setFuture(QtConcurrent::run([path]() { return decode_preview(preview_result(path), kPrefetchBytes); }));
+}
 
-    disconnect(image_watcher_, &QFutureWatcher<std::pair<QImage, QString>>::finished, this, nullptr);
-
-    connect(image_watcher_,
-            &QFutureWatcher<std::pair<QImage, QString>>::finished,
-            this,
-            [this, path, modified, file_size]()
-            {
-                loading_path_.clear();
-                auto result = image_watcher_->future().takeResult();
-                const QFileInfo current(path);
-                if (current_path_ != path || current.lastModified() != modified || current.size() != file_size)
-                {
-                    result.first = QImage();
-                    if (!current_path_.isEmpty() && image_item_ == nullptr && movie_ == nullptr)
-                    {
-                        load_image(current_path_);
-                    }
-                    return;
-                }
-
-                QImage image = std::move(result.first);
-                QString error_msg = std::move(result.second);
-
-                if (image.isNull())
-                {
-                    loading_timer_->stop();
-                    image_info_label_->clear();
-                    setWindowTitle("加载图片失败");
-
-                    scene_->clear();
-                    auto* text_item = new message_item(QString("加载图片失败：\n%1").arg(error_msg), view_->viewport()->width() * 0.8);
-                    scene_->addItem(text_item);
-
-                    QRectF text_rect = text_item->boundingRect();
-                    text_item->setPos(-text_rect.width() / 2, -text_rect.height() / 2);
-                    scene_->setSceneRect(text_item->sceneBoundingRect());
-                    view_->resetTransform();
-                    view_->centerOn(text_item);
-                    update_slideshow_timer();
-                    return;
-                }
-                display_image(QPixmap::fromImage(std::move(image)), path);
-            });
-
-    image_watcher_->setFuture(QtConcurrent::run(load_image_file, path));
+void image_viewer_window::display_error(const QString& error)
+{
+    loading_timer_->stop();
+    image_info_label_->clear();
+    setWindowTitle("加载图片失败");
+    scene_->clear();
+    auto* text_item = new message_item(QString("加载图片失败：\n%1").arg(error), view_->viewport()->width() * 0.8);
+    scene_->addItem(text_item);
+    const QRectF text_rect = text_item->boundingRect();
+    text_item->setPos(-text_rect.width() / 2, -text_rect.height() / 2);
+    scene_->setSceneRect(text_item->sceneBoundingRect());
+    view_->resetTransform();
+    view_->centerOn(text_item);
+    update_slideshow_timer();
 }
 
 void image_viewer_window::set_image_list(const QStringList& paths)
 {
+    prefetch_target_.clear();
     image_list_ = paths;
     current_index_ = image_list_.indexOf(current_path_);
     update_position();
@@ -277,6 +305,7 @@ void image_viewer_window::append_images(const QStringList& paths)
 
 void image_viewer_window::remove_image_path(const QString& path)
 {
+    if (prefetch_target_ == path) { prefetch_target_.clear(); }
     const auto index = image_list_.indexOf(path);
     if (index < 0) { return; }
     image_list_.removeAt(index);
@@ -323,14 +352,14 @@ void image_viewer_window::save_settings() const
     settings.setValue("viewer_window/slideshow_loop_enabled", slideshow_loop_action_->isChecked());
 }
 
-void image_viewer_window::display_image(const QPixmap& pixmap, const QString& path)
+void image_viewer_window::display_image(const QPixmap& pixmap, const QString& status)
 {
     loading_timer_->stop();
     image_item_ = scene_->addPixmap(pixmap);
     orientation_.reset();
     has_manual_zoom_ = false;
     apply_image_transform();
-    update_image_status(path, pixmap.size());
+    image_info_label_->setText(status);
     update_title();
     update_slideshow_timer();
 }
@@ -358,7 +387,7 @@ void image_viewer_window::update_position()
     update_title();
 }
 
-void image_viewer_window::update_image_status(const QString& path, const QSize& image_size)
+QString image_viewer_window::image_status(const QString& path, const QSize& image_size)
 {
     QFileInfo file_info(path);
     QImageReader reader(path);
@@ -418,7 +447,7 @@ void image_viewer_window::update_image_status(const QString& path, const QSize& 
         }
     }
 
-    image_info_label_->setText(info_parts.join(" | "));
+    return info_parts.join(" | ");
 }
 
 void image_viewer_window::update_zoom_status()
@@ -469,7 +498,7 @@ void image_viewer_window::start_movie(const QString& path)
     if (!movie_->isValid())
     {
         clear_movie();
-        load_image(path);
+        load_image(path, true);
         return;
     }
 
@@ -491,7 +520,7 @@ void image_viewer_window::start_movie(const QString& path)
 
                 if (image_item_ == nullptr)
                 {
-                    display_image(pixmap, path);
+                    display_image(pixmap, image_status(path, pixmap.size()));
                     return;
                 }
 
@@ -508,7 +537,7 @@ void image_viewer_window::start_movie(const QString& path)
                 if (image_item_ == nullptr)
                 {
                     clear_movie();
-                    load_image(path);
+                    load_image(path, true);
                 }
             });
 
@@ -784,6 +813,7 @@ bool image_viewer_window::handle_wheel(const QWheelEvent& event)
     }
     if (event.modifiers().testFlag(Qt::ControlModifier))
     {
+        wheel_remainder_ = 0;
         // 触控板和高精度滚轮的位移不足一格，按比例缩放才不会过快。
         zoom_by(std::pow(kZoomStep, static_cast<qreal>(delta) / kWheelNotch));
         return true;
@@ -794,17 +824,28 @@ bool image_viewer_window::handle_wheel(const QWheelEvent& event)
         wheel_remainder_ = 0;
         return false;
     }
-    // 图片完整显示时滚轮用于翻图。
-    if (event.phase() == Qt::ScrollMomentum ||
-        (wheel_navigation_.isValid() && wheel_navigation_.elapsed() < kWheelNavigationIntervalMs))
+    if (event.phase() == Qt::ScrollMomentum) { return true; }
+    const bool positive = delta > 0;
+    if (event.phase() == Qt::ScrollBegin || (wheel_remainder_ > 0) != positive ||
+        (wheel_motion_.isValid() && wheel_motion_.elapsed() >= kWheelGestureTimeoutMs))
+    {
+        wheel_remainder_ = 0;
+    }
+    if (wheel_navigation_.isValid() && positive == last_wheel_positive_ &&
+        wheel_navigation_.elapsed() < kWheelNavigationIntervalMs)
     {
         return true;
     }
-    const auto motion = (wheel_remainder_ > 0) == (delta > 0) ? wheel_remainder_ + delta : delta;
-    if (std::abs(motion) < kWheelNotch) { wheel_remainder_ = static_cast<int>(motion); }
+    const auto motion = wheel_remainder_ + delta;
+    if (std::abs(motion) < kWheelNotch)
+    {
+        wheel_remainder_ = static_cast<int>(motion);
+        wheel_motion_.start();
+    }
     else
     {
         wheel_remainder_ = 0;
+        last_wheel_positive_ = positive;
         wheel_navigation_.start();
         navigate_image(motion > 0 ? -1 : 1);
     }
@@ -933,7 +974,7 @@ void image_viewer_window::advance_slideshow()
         return;
     }
 
-    open_at(at_end ? 0 : current_index_ + 1);
+    open_at(at_end ? 0 : current_index_ + 1, 1);
 }
 
 void image_viewer_window::navigate_image(int delta)
@@ -947,7 +988,7 @@ void image_viewer_window::navigate_image(int delta)
         return;
     }
 
-    open_at(new_idx);
+    open_at(new_idx, delta);
 }
 
 void image_viewer_window::update_navigation_buttons()
@@ -995,6 +1036,7 @@ void image_viewer_window::closeEvent(QCloseEvent* event)
     loading_timer_->stop();
     clear_movie();
 
+    clear_preview_cache();
     scene_->clear();
     image_item_ = nullptr;
     current_path_.clear();

@@ -171,15 +171,27 @@ struct Controller {
     timer: std::rc::Weak<slint::Timer>,
     viewer: RefCell<Viewer>,
     dirty: Cell<bool>,
+    preview_visible: Cell<bool>,
     clipboard: RefCell<Option<arboard::Clipboard>>,
 }
 
 impl Controller {
     fn wake(&self) {
-        if let Some(timer) = self.timer.upgrade()
-            && !timer.running()
-        {
-            timer.restart();
+        self.schedule(if self.preview_visible.get() {
+            Duration::from_millis(2)
+        } else {
+            Duration::from_millis(20)
+        });
+    }
+
+    fn schedule(&self, delay: Duration) {
+        if let Some(timer) = self.timer.upgrade() {
+            if !timer.running() {
+                timer.set_interval(delay);
+                timer.restart();
+            } else if timer.interval() > delay {
+                timer.set_interval(delay);
+            }
         }
     }
 
@@ -487,7 +499,7 @@ impl Controller {
         let app = self.clone();
         let weak = screen.as_weak();
         #[cfg(target_os = "linux")]
-        let restore_position = Cell::new(None);
+        let restore_geometry = Cell::new(None);
         #[cfg(target_os = "linux")]
         let mut zoom_lines = imageviewer_core::platform::X11Wheel::default();
         let drop_handled = Cell::new(false);
@@ -514,7 +526,7 @@ impl Controller {
                 window.with_winit_window(|native| {
                     if preview && viewer.fullscreen() {
                         #[cfg(target_os = "linux")]
-                        restore_position.set(viewer.geometry(true).position);
+                        restore_geometry.set(Some(*viewer.geometry(true)));
                         return;
                     }
                     if native.fullscreen().is_some() || native.is_minimized() == Some(true) {
@@ -541,14 +553,29 @@ impl Controller {
                         }
                     }
                     #[cfg(target_os = "linux")]
-                    if matches!(event, WindowEvent::Resized(_))
-                        && let Some(pos) = restore_position.take()
-                    {
-                        imageviewer_core::platform::x11::restore_outer_position(
-                            native,
-                            scale as f32,
-                            pos,
-                        );
+                    if let Some(saved) = restore_geometry.get() {
+                        if !matches!(event, WindowEvent::Resized(_)) {
+                            return;
+                        }
+                        restore_geometry.set(None);
+                        if let Some(pos) = saved.position {
+                            imageviewer_core::platform::x11::restore_outer_position(
+                                native,
+                                scale as f32,
+                                pos,
+                            );
+                        }
+                        if !saved.maximized
+                            && !native.is_maximized()
+                            && let Some([w, h]) = saved.size
+                        {
+                            let size = slint::winit_030::winit::dpi::LogicalSize::new(w, h)
+                                .to_physical::<u32>(scale);
+                            if native.inner_size() != size {
+                                let _ = native.request_inner_size(size);
+                                return;
+                            }
+                        }
                     }
                     let size = native.inner_size().to_logical::<f32>(scale);
                     let pos = native
@@ -861,7 +888,7 @@ impl Window {
         let (w, h) = self.size;
         if w > 0. && h > 0. {
             let cards = if self.preview {
-                viewer.preview(w, h).into_iter().collect()
+                viewer.preview_or_thumbnail(w, h).into_iter().collect()
             } else {
                 let cards = viewer.gallery(w, h);
                 let scroll = viewer.gallery_scroll();
@@ -893,11 +920,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         timer: Rc::downgrade(&timer),
         viewer: RefCell::new(Viewer::new()?),
         dirty: Cell::new(true),
+        preview_visible: Cell::new(false),
         clipboard: RefCell::default(),
     });
     let mut gallery = Window::new(&app, false)?;
     let wake = gallery.screen.as_weak();
-    app.viewer.borrow_mut().watch_theme(move || {
+    app.viewer.borrow_mut().watch_updates(move || {
         let _ = wake.upgrade_in_event_loop(|screen| screen.invoke_resize());
     });
     let mut preview: Option<Window> = None;
@@ -930,8 +958,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("窗口更新失败，{error}");
                 let _ = slint::quit_event_loop();
             }
-            if viewer.busy() || app.dirty.get() {
+            app.preview_visible.set(preview.is_some());
+            if app.dirty.get() {
                 app.wake();
+            } else if viewer.busy() {
+                app.schedule(Duration::from_millis(20));
             }
         },
     );

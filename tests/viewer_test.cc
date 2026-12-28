@@ -106,6 +106,11 @@ class viewer_test : public QObject
     void title_tracks_list_changes();
     void generated_list_changes();
     void slow_decode_shows_loading_hint();
+    void preview_cache_evicts_by_bytes();
+    void repeat_preview_while_decode_pending();
+    void prefetch_follows_navigation();
+    void prefetch_rechecks_file();
+    void close_discards_pending_prefetch();
     void failure_text_follows_theme();
     void broken_gif_reports_failure();
     void partial_gif_is_displayed();
@@ -488,6 +493,126 @@ void viewer_test::slow_decode_shows_loading_hint()
     QCOMPARE(label->text(), QString());
 }
 
+void viewer_test::preview_cache_evicts_by_bytes()
+{
+    const auto decode = [this](const QString& name, int width)
+    {
+        preview_result result(write_image(name, {width, 100}));
+        result.image = load_image_file(result.source.filePath()).first;
+        return result;
+    };
+    const auto first = decode("first.png", 100);
+    const auto second = decode("second.png", 100);
+    const auto third = decode("third.png", 150);
+    const auto oversized = decode("oversized.png", 500);
+    preview_cache cache(110 * 1024);
+    cache.insert(first);
+    cache.insert(second);
+    QVERIFY(cache.find(first.source.filePath()));
+    cache.insert(third);
+    QVERIFY(!cache.find(second.source.filePath()));
+    QVERIFY(cache.find(first.source.filePath()));
+    QVERIFY(cache.find(third.source.filePath()));
+    cache.insert(oversized);
+    QVERIFY(!cache.find(oversized.source.filePath()));
+    QVERIFY(cache.find(first.source.filePath()));
+
+    const preview_result missing(dir_.filePath("absent.png"));
+    cache.insert(missing);
+    QVERIFY(!cache.find(missing.source.filePath()));
+}
+
+void viewer_test::repeat_preview_while_decode_pending()
+{
+    const auto first = write_image("cached.png", {80, 40});
+    const auto second = write_image("pending.png");
+    image_viewer_window viewer;
+    viewer.set_image_path(first);
+    QTRY_VERIFY(is_displaying(viewer, first));
+    const auto* info = viewer.findChild<QLabel*>("status_image_info");
+    const auto original_status = info->text();
+    {
+        const pool_blocker blocker;
+        viewer.set_image_path(second);
+        viewer.set_image_path(first);
+        QVERIFY(is_displaying(viewer, first));
+        QCOMPARE(info->text(), original_status);
+    }
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(is_displaying(viewer, first));
+
+    const auto modified = QFileInfo(first).lastModified();
+    QCOMPARE(write_image("cached.png", {20, 80}), first);
+    QFile file(first);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    file.close();
+    viewer.set_image_path(first);
+    QTRY_VERIFY(viewer.windowTitle().contains("cached.png (20x80)"));
+}
+
+void viewer_test::prefetch_follows_navigation()
+{
+    const QStringList paths = {write_image("prev.png"), write_image("center.png"), write_image("next.png")};
+    for (const int step : {1, -1})
+    {
+        image_viewer_window viewer;
+        viewer.open_from_list(paths, 1 - step);
+        QTRY_VERIFY(is_displaying(viewer, paths[1 - step]));
+        const auto key = step > 0 ? Qt::Key_Right : Qt::Key_Left;
+        QTest::keyClick(&viewer, key);
+        QTRY_VERIFY(is_displaying(viewer, paths[1]));
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::sendPostedEvents();
+        const pool_blocker blocker;
+        QTest::keyClick(&viewer, key);
+        QVERIFY(is_displaying(viewer, paths[1 + step]));
+    }
+}
+
+void viewer_test::prefetch_rechecks_file()
+{
+    const QStringList paths = {write_image("left.png"), write_image("middle.png"), write_image("right.png")};
+    image_viewer_window viewer;
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCOMPARE(write_image("right.png", {120, 60}), paths[2]);
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(viewer.windowTitle().contains("right.png (120x60)"));
+}
+
+void viewer_test::close_discards_pending_prefetch()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png"), write_image("c.png")};
+    image_viewer_window viewer;
+    viewer.open_from_list(paths, 1);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    viewer.set_image_path(paths[0]);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    {
+        const pool_blocker blocker;
+        QTest::keyClick(&viewer, Qt::Key_Right);
+        QVERIFY(is_displaying(viewer, paths[1]));
+        QTest::keyClick(&viewer, Qt::Key_Right);
+        QCOMPARE(viewer.current_image_path(), paths[2]);
+        QVERIFY(viewer.close());
+    }
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(viewer.current_image_path().isEmpty());
+    QVERIFY(viewer.findChild<QGraphicsView*>()->scene()->items().isEmpty());
+    {
+        const pool_blocker blocker;
+        viewer.set_image_path(paths[2]);
+        QVERIFY(!is_displaying(viewer, paths[2]));
+    }
+    QTRY_VERIFY(is_displaying(viewer, paths[2]));
+}
+
 void viewer_test::failure_text_follows_theme()
 {
     const QPalette saved = QApplication::palette();
@@ -700,6 +825,11 @@ void viewer_test::wheel_turns_page_when_image_fits()
     QCOMPARE(viewer.current_image_path(), paths[0]);
     scroll(-60);
     QCOMPARE(viewer.current_image_path(), paths[1]);
+    scroll(-120);
+    QCOMPARE(viewer.current_image_path(), paths[1]);
+    scroll(120);
+    QCOMPARE(viewer.current_image_path(), paths[0]);
+    scroll(-120);
     QTRY_VERIFY(is_displaying(viewer, paths[1]));
     // 图片超出窗口时滚轮只滚动画面。
     find_action(viewer, "1:1")->trigger();

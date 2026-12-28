@@ -1,11 +1,6 @@
-use crate::{
-    catalog::Catalog,
-    media,
-    preview::Preview,
-    worker::{Results, Worker},
-};
+use crate::{catalog::Catalog, media, preview::Preview};
 use eframe::egui;
-use std::{path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
+use std::{sync::mpsc::TryRecvError, time::Instant};
 
 pub use imageviewer_core::source::Source;
 pub struct Session {
@@ -15,32 +10,20 @@ pub struct Session {
     pub window: egui::ViewportBuilder,
     #[cfg(target_os = "linux")]
     _accessibility: crate::accessibility::PreviewAccess,
-    frames: Results<Result<media::Frame, String>>,
+    frames: media::PreviewStream,
     deadline: Instant,
-}
-
-fn decode(
-    worker: &Worker,
-    ctx: &egui::Context,
-    path: PathBuf,
-) -> Results<Result<media::Frame, String>> {
-    worker.start(crate::repaint(ctx), move |_, send| {
-        if let Err(e) = media::full_preview(&path, |frame| send(Ok(frame))) {
-            send(Err(e));
-        }
-    })
 }
 
 impl Session {
     pub fn new(
-        worker: &Worker,
+        decoder: &media::PreviewDecoder,
         ctx: &egui::Context,
         catalog: &Catalog,
         source: Source,
         index: usize,
         window: egui::ViewportBuilder,
     ) -> Self {
-        let frames = decode(worker, ctx, source.path(catalog, index).to_owned());
+        let frames = decoder.start(source.path(catalog, index), None, crate::repaint(ctx));
         Self {
             source,
             index,
@@ -55,21 +38,26 @@ impl Session {
 
     pub fn navigate(
         &mut self,
-        worker: &Worker,
+        decoder: &media::PreviewDecoder,
         ctx: &egui::Context,
         catalog: &Catalog,
         index: usize,
     ) {
+        let adjacent = self.source.adjacent(catalog, self.index, index);
+        self.frames = decoder.start(
+            self.source.path(catalog, index),
+            adjacent,
+            crate::repaint(ctx),
+        );
         self.index = index;
         self.view.reset();
-        self.frames = decode(worker, ctx, self.source.path(catalog, index).to_owned());
         self.deadline = Instant::now();
     }
 
-    pub fn update(&mut self, ctx: &egui::Context) {
+    pub fn update(&mut self, ctx: &egui::Context, catalog: &Catalog, gallery: &crate::Gallery) {
         let now = Instant::now();
         if now >= self.deadline {
-            match self.frames.messages.try_recv() {
+            match self.frames.try_recv() {
                 Ok(Ok(frame)) => {
                     if let Some(delay) = frame.delay {
                         self.deadline = now + delay;
@@ -77,7 +65,18 @@ impl Session {
                     self.view.loaded(ctx, frame);
                 }
                 Ok(Err(error)) => self.view.failed(error),
-                Err(TryRecvError::Disconnected | TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => {
+                    if self.view.needs_thumbnail()
+                        && let Some(version) = self.frames.loading_version()
+                        && let Some(i) = self.source.gallery_index(catalog, self.index)
+                        && let Some(thumb) =
+                            gallery.thumbnails.preview(&catalog.photos()[i], version)
+                    {
+                        self.view.show_thumbnail(thumb);
+                    }
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => return,
             }
         }
         if self.deadline > now {

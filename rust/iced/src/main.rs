@@ -44,6 +44,7 @@ enum Message {
     #[cfg(target_os = "linux")]
     WindowBackend(window::Id, Option<x11::Frame>),
     Tick,
+    Allocated(u64, Option<iced_runtime::image::Allocation>),
     SheetSize(imageviewer_core::viewer::shortcuts::Panel),
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -174,7 +175,7 @@ impl App {
     fn new(mut viewer: Viewer) -> (Self, Task<Message>) {
         let (gallery, task) = Window::open(&mut viewer, false);
         let (wake, events) = iced::futures::channel::mpsc::unbounded();
-        viewer.watch_theme(move || {
+        viewer.watch_updates(move || {
             let _ = wake.unbounded_send(());
         });
         let task = Task::batch([task, Task::run(events, |_| Message::Tick)]);
@@ -343,7 +344,7 @@ impl App {
             window.surface.auto_hide_cursor = self.viewer.fullscreen();
             window
                 .surface
-                .replace(self.viewer.preview(size.width, size.height));
+                .replace(self.viewer.preview_or_thumbnail(size.width, size.height));
         }
     }
 
@@ -527,6 +528,14 @@ impl App {
                 self.sheet = sheet;
                 return Task::none();
             }
+            Message::Allocated(id, allocation) => {
+                if let Some(window) = &mut self.preview
+                    && let Some(allocation) = allocation
+                {
+                    window.surface.retain_preview(id, allocation);
+                }
+                return Task::none();
+            }
             Message::Tick => {
                 #[cfg(target_os = "linux")]
                 if let Some(window) = &mut self.preview
@@ -578,7 +587,14 @@ impl App {
                 self.cursor = None;
                 self.context = None;
             }
-            Message::Action(action) => self.viewer.dispatch(action),
+            Message::Action(action) => {
+                if action == Action::ClearCache
+                    && let Some(window) = &mut self.preview
+                {
+                    window.surface.clear_previews();
+                }
+                self.viewer.dispatch(action);
+            }
             Message::Resized(id, size) => {
                 if id == self.gallery.id {
                     self.gallery.size = size;
@@ -665,7 +681,11 @@ impl App {
         } else {
             Task::none()
         };
-        Task::batch([task, effect, reset])
+        let allocate = self
+            .preview
+            .as_mut()
+            .map_or_else(Task::none, |window| window.surface.allocate_preview());
+        Task::batch([task, effect, reset, allocate])
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {

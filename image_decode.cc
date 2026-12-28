@@ -1,6 +1,7 @@
 #include "image_decode.h"
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QFile>
 #include <QImageReader>
 #include <QtEndian>
@@ -111,6 +112,32 @@ std::pair<QImage, QString> read_pam(QFile& file)
 }
 }
 
+bool preview_result::is_current() const
+{
+    const QFileInfo current(source.filePath());
+    return current.lastModified() == source.lastModified() && current.size() == source.size();
+}
+
+const preview_result* preview_cache::find(const QString& path)
+{
+    const auto* item = entries_.object(path);
+    if (item && !item->is_current())
+    {
+        entries_.remove(path);
+        return nullptr;
+    }
+    return item;
+}
+
+void preview_cache::insert(const preview_result& result)
+{
+    if (result.image.isNull()) { return; }
+    const auto path = result.source.filePath();
+    const qint64 bytes = result.image.sizeInBytes() + sizeof(preview_result) +
+                         (qint64{path.size()} + result.status.size()) * sizeof(QChar);
+    if (bytes <= entries_.maxCost()) { entries_.insert(path, new preview_result(result), bytes); }
+}
+
 bool fits_decode_budget(QImageReader& reader, QSize size)
 {
     const auto format = reader.format();
@@ -145,11 +172,13 @@ bool is_animated_image(const QString& path)
     return reader.supportsAnimation() && pixels(reader.size()) <= kMaxPixels && reader.imageCount() != 1;
 }
 
-std::pair<QImage, QString> load_image_file(const QString& path)
+std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
+    if (prefetch_budget && file.size() > prefetch_budget) { return {}; }
     const auto header = file.peek(10);
+    if (prefetch_budget && (header.startsWith("P7") || header.startsWith("\x1f\x8b"))) { return {}; }
     if (header.startsWith("P7\n") || header.startsWith("P7\r\n")) { return read_pam(file); }
 
     QBuffer svg;
@@ -165,11 +194,17 @@ std::pair<QImage, QString> load_image_file(const QString& path)
         reader.setAutoDetectImageFormat(false);
     }
     const auto format = reader.format();
+    if (prefetch_budget && format != "jpeg" && format != "png" && format != "webp" && format != "bmp") { return {}; }
     if (is_document(format) && file.size() > kDocumentLimit) { return {{}, kTooLarge}; }
     reader.setAutoTransform(true);
     const QSize size = reader.size();
     if (!size.isValid() && reader.error() != QImageReader::UnknownError) { return {{}, reader.errorString()}; }
     if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
+    if (prefetch_budget && (size.isEmpty() || pixels(size) > prefetch_budget / 4 ||
+                            (reader.supportsAnimation() && reader.imageCount() != 1)))
+    {
+        return {};
+    }
     if (pixels(size) > kMaxPixels)
     {
         for (int numerator = 7; numerator >= 1; --numerator)
@@ -190,5 +225,6 @@ std::pair<QImage, QString> load_image_file(const QString& path)
         return {{}, QString("无法读取图片数据：%1").arg(error.isEmpty() ? kCorrupt : error)};
     }
     if (pixels(image.size()) > kMaxPixels || image.sizeInBytes() > kMaxPixels * 4) { return {{}, kTooLarge}; }
+    if (prefetch_budget && image.sizeInBytes() > prefetch_budget) { return {}; }
     return {image.transformed(orientation.correction), {}};
 }

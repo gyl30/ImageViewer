@@ -156,7 +156,7 @@ async fn open(
 fn launch(mut viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
     let (wake, pending) = async_channel::bounded(1);
     let notify = wake.clone();
-    viewer.watch_theme(move || {
+    viewer.watch_updates(move || {
         let _ = notify.try_send(());
     });
     let session = cx.new(|_| Session {
@@ -229,9 +229,11 @@ fn launch(mut viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
                 });
             }
             if session.read_with(cx, |app, _| app.viewer.busy()) {
-                cx.background_executor()
-                    .timer(Duration::from_millis(24))
-                    .await;
+                let poll = cx.background_executor().timer(Duration::from_millis(24));
+                futures_lite::future::or(poll, async {
+                    let _ = pending.recv().await;
+                })
+                .await;
             } else if pending.recv().await.is_err() {
                 break;
             }

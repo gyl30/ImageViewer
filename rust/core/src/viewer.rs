@@ -17,6 +17,7 @@ mod tests;
 use crate::{
     catalog::{self, Catalog, SortKey, State, name},
     layout::{Layout, SelectionScroll},
+    media::PreviewDecoder,
     platform::{self, Settings},
     source::{Removal, Source},
     thumbnails::Thumbnails,
@@ -39,6 +40,7 @@ use std::{
 pub struct Picture {
     pub id: u64,
     pub pixels: Arc<RgbaImage>,
+    pub still: bool,
 }
 
 impl AsRef<[u8]> for Picture {
@@ -59,11 +61,12 @@ impl Picture {
         }
     }
 
-    fn new(pixels: RgbaImage) -> Self {
+    fn new(pixels: impl Into<Arc<RgbaImage>>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            pixels: Arc::new(pixels),
+            pixels: pixels.into(),
+            still: false,
         }
     }
 }
@@ -181,6 +184,7 @@ impl Notice {
 
 pub struct Viewer {
     system_theme: Option<crate::theme::SystemTheme>,
+    wake: Arc<dyn Fn() + Send + Sync>,
     settings: Settings,
     dialog: Option<Dialog>,
     catalog: Catalog,
@@ -194,7 +198,7 @@ pub struct Viewer {
     thumbs: Thumbnails<Picture>,
     preview: Option<Preview>,
     scanner: Worker,
-    decoder: Worker,
+    decoder: PreviewDecoder,
 }
 
 impl Viewer {
@@ -210,6 +214,7 @@ impl Viewer {
     fn with_settings(settings: Settings, cache: Option<PathBuf>) -> io::Result<Self> {
         Ok(Self {
             system_theme: None,
+            wake: Arc::new(|| {}),
             settings,
             dialog: None,
             catalog: Catalog::default(),
@@ -223,7 +228,7 @@ impl Viewer {
             thumbs: Thumbnails::new(cache)?,
             preview: None,
             scanner: Worker::new("scanner")?,
-            decoder: Worker::new("preview")?,
+            decoder: PreviewDecoder::new()?,
         })
     }
 
@@ -241,8 +246,10 @@ impl Viewer {
         }
     }
 
-    pub fn watch_theme(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        self.system_theme = Some(crate::theme::SystemTheme::watch(wake));
+    pub fn watch_updates(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake = Arc::new(wake);
+        let notify = self.wake.clone();
+        self.system_theme = Some(crate::theme::SystemTheme::watch(move || notify()));
     }
 
     pub fn update_theme(&mut self) -> bool {
@@ -398,7 +405,7 @@ impl Viewer {
             };
         }
         if let Some(p) = &mut self.preview {
-            changed.preview |= p.tick(now);
+            changed.preview |= p.tick(now, &self.catalog, &self.thumbs);
             if self.dialog.is_none() && p.due(now, &self.settings.preview, preview_menu_open) {
                 let n = p.source.count(&self.catalog);
                 if p.index + 1 < n {
@@ -441,8 +448,14 @@ impl Viewer {
             self.selection = None;
         }
         let visible: Vec<_> = self.layout.visible(self.viewport).collect();
-        self.thumbs
-            .request(photos, &visible, self.layout.width, 8192, || {});
+        self.thumbs.request(
+            photos,
+            &visible,
+            self.layout.prefetch(self.viewport),
+            self.layout.width,
+            8192,
+            || {},
+        );
         visible
             .into_iter()
             .map(|i| {
@@ -470,11 +483,21 @@ impl Viewer {
             .collect()
     }
 
+    /// 只返回已就绪的预览帧。加载期间不提供可缩放、旋转的原图。
     pub fn preview(&mut self, width: f32, height: f32) -> Option<Card> {
         let viewport = Rect::from_min_size(pos2(0., 0.), vec2(width.max(1.), height.max(1.)));
         self.preview
             .as_mut()?
             .card(viewport, self.settings.preview.mode)
+    }
+
+    /// 画布在适应窗口模式下可先显示匹配的缩略图。
+    pub fn preview_or_thumbnail(&mut self, width: f32, height: f32) -> Option<Card> {
+        let frame = self.preview(width, height);
+        if frame.is_none() && self.settings.preview.mode == crate::view::Mode::Fit {
+            return self.preview.as_ref()?.thumbnail_card();
+        }
+        frame
     }
 
     fn scan(&mut self, path: PathBuf) {
@@ -529,7 +552,16 @@ impl Viewer {
         if let Some(index) = source.gallery_index(&self.catalog, i) {
             self.select(index, SelectionScroll::Center);
         }
-        let mut next = Preview::new(source, i, &self.catalog, &self.decoder);
+        let adjacent = self
+            .preview
+            .as_ref()
+            .filter(|_| !activate)
+            .and_then(|p| source.adjacent(&self.catalog, p.index, i));
+        let wake = self.wake.clone();
+        let frames = self
+            .decoder
+            .start(source.path(&self.catalog, i), adjacent, move || wake());
+        let mut next = Preview::new(source, i, frames);
         if let Some(p) = &self.preview {
             next.focus_requested = activate || p.focus_requested;
             next.playing = p.playing;
@@ -568,7 +600,10 @@ impl Viewer {
         let Some(p) = &mut self.preview else { return };
         match p.source.removed(&self.catalog, removed, path, &mut p.index) {
             Removal::Keep => {}
-            Removal::Close => self.preview = None,
+            Removal::Close => {
+                self.preview = None;
+                self.decoder.clear();
+            }
             Removal::Navigate(i) => self.navigate(i),
         }
     }
@@ -631,6 +666,7 @@ impl Viewer {
             SetTheme(theme) => self.settings.set_theme(theme),
             ClearCache => {
                 self.thumbs.clear();
+                self.decoder.clear();
                 self.notice = Some(Notice::cache_cleared());
             }
             Help(preview) => self.dialog = Some(Dialog::help(preview)),
@@ -672,6 +708,7 @@ impl Viewer {
                     self.dialog = None;
                 }
                 self.preview = None;
+                self.decoder.clear();
             }
             Next | Previous | First | Last => {
                 if let Some(p) = &mut self.preview {

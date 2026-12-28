@@ -211,7 +211,7 @@ impl Screen {
         self.status.set_text(&status);
         let (w, h) = (size.0 as f32, size.1 as f32);
         let cards = if self.preview {
-            v.preview(w, h).into_iter().collect()
+            v.preview_or_thumbnail(w, h).into_iter().collect()
         } else {
             v.gallery(w, h)
         };
@@ -364,7 +364,11 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                 preview.canvas.grab_focus();
             }
             if viewer.busy() {
-                glib::timeout_future(Duration::from_millis(20)).await;
+                futures_lite::future::or(
+                    glib::timeout_future(Duration::from_millis(20)),
+                    style.notified(),
+                )
+                .await;
             } else {
                 next = futures_lite::future::or(async { events.recv().await.ok() }, async {
                     style.notified().await;

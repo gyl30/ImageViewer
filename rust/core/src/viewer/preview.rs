@@ -1,15 +1,15 @@
 use super::{Action, Card, Picture};
 use crate::{
     catalog::{Catalog, name},
-    media::{self, Frame},
+    media::PreviewStream,
     source::Source,
+    thumbnails::{PreviewThumbnail, Thumbnails},
     view::{Change, Mode, PreviewSettings, Region, View, zoom_label},
-    worker::{Results, Worker},
 };
 use emath::{Rect, Vec2, pos2, vec2};
 use image::{RgbaImage, imageops};
 use std::{
-    sync::mpsc::TryRecvError,
+    sync::{Arc, mpsc::TryRecvError},
     time::{Duration, Instant},
 };
 
@@ -21,7 +21,7 @@ pub(super) struct Preview {
     pub wheel: super::PageWheel,
     status: String,
     pub notice: Option<super::Notice>,
-    frames: Option<Results<Result<Frame, String>>>,
+    frames: PreviewStream,
     next_frame: Instant,
     slide_start: Option<Instant>,
     menu_open: bool,
@@ -29,6 +29,7 @@ pub(super) struct Preview {
     hint_at: Option<Instant>,
     view: View,
     image: Option<Picture>,
+    thumbnail: Option<PreviewThumbnail<Picture>>,
     cached_region: Option<(Region, Picture)>,
     original: Vec2,
     viewport: Rect,
@@ -36,16 +37,7 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub fn new(source: Source, index: usize, catalog: &Catalog, worker: &Worker) -> Self {
-        let path = source.path(catalog, index).to_owned();
-        let frames = worker.start(
-            || {},
-            move |_, send| {
-                if let Err(e) = media::full_preview(&path, |f| send(Ok(f))) {
-                    send(Err(e));
-                }
-            },
-        );
+    pub fn new(source: Source, index: usize, frames: PreviewStream) -> Self {
         Self {
             source,
             index,
@@ -54,7 +46,7 @@ impl Preview {
             wheel: Default::default(),
             status: String::new(),
             notice: None,
-            frames: Some(frames),
+            frames,
             next_frame: Instant::now(),
             slide_start: None,
             menu_open: false,
@@ -62,6 +54,7 @@ impl Preview {
             hint_at: Some(Instant::now() + Duration::from_millis(200)),
             view: View::default(),
             image: None,
+            thumbnail: None,
             cached_region: None,
             original: Vec2::ZERO,
             viewport: Rect::ZERO,
@@ -72,7 +65,7 @@ impl Preview {
     pub fn status(&self, catalog: &Catalog) -> String {
         if self.image.is_some() {
             self.status.clone()
-        } else if self.frames.is_some() && self.hint_at.is_none() {
+        } else if self.frames.pending() && self.hint_at.is_none() {
             self.title(catalog)
         } else {
             String::new()
@@ -80,7 +73,7 @@ impl Preview {
     }
 
     pub fn message(&self) -> String {
-        if self.image.is_none() && self.frames.is_none() {
+        if self.image.is_none() && !self.frames.pending() {
             self.status.clone()
         } else {
             String::new()
@@ -92,13 +85,13 @@ impl Preview {
     }
 
     pub fn busy(&self) -> bool {
-        self.frames.is_some() || self.playing || self.notice.is_some()
+        self.frames.pending() || self.playing || self.notice.is_some()
     }
 
     pub fn title(&self, catalog: &Catalog) -> String {
         let file = name(self.source.path(catalog, self.index));
         if self.image.is_none() {
-            return if self.frames.is_some() {
+            return if self.frames.pending() {
                 format!("正在打开 {file}…")
             } else {
                 "加载图片失败".into()
@@ -113,39 +106,47 @@ impl Preview {
         )
     }
 
-    pub fn tick(&mut self, now: Instant) -> bool {
+    pub fn tick(&mut self, now: Instant, catalog: &Catalog, thumbs: &Thumbnails<Picture>) -> bool {
         let expired = self.notice.take_if(|n| now >= n.until).is_some();
         let hint = self.image.is_none() && self.hint_at.take_if(|t| now >= *t).is_some();
-        self.receive_frame(now) || expired || hint
+        if self.receive_frame(now) {
+            self.thumbnail = None;
+            return true;
+        }
+        if self.image.is_none()
+            && self.thumbnail.is_none()
+            && self.frames.pending()
+            && let Some(version) = self.frames.loading_version()
+            && let Some(i) = self.source.gallery_index(catalog, self.index)
+            && let Some(thumbnail) = thumbs.preview(&catalog.photos()[i], version)
+        {
+            self.thumbnail = Some(thumbnail);
+            return true;
+        }
+        expired || hint
     }
 
     fn receive_frame(&mut self, now: Instant) -> bool {
         if now < self.next_frame {
             return false;
         }
-        let Some(frames) = &self.frames else {
-            return false;
-        };
-        match frames.messages.try_recv() {
+        match self.frames.try_recv() {
             Ok(Ok(frame)) => {
                 self.original = vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
                 self.cached_region = None;
-                self.image = Some(Picture::new(oriented(frame.pixels, &self.view)));
+                let mut picture = Picture::new(oriented(frame.pixels, &self.view));
+                picture.still = frame.delay.is_none();
+                self.image = Some(picture);
                 self.status = frame.status;
                 if let Some(delay) = frame.delay {
                     self.next_frame = now + delay;
-                } else {
-                    self.frames = None;
                 }
             }
             Ok(Err(e)) => {
                 self.status = e;
-                self.frames = None;
             }
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => {
-                self.frames = None;
-            }
+            Err(TryRecvError::Disconnected) => {}
         }
         self.slide_start.get_or_insert(now);
         true
@@ -164,6 +165,17 @@ impl Preview {
             && self.slide_start.is_some_and(|start| {
                 now.duration_since(start) >= Duration::from_secs_f64(settings.seconds)
             })
+    }
+
+    pub fn thumbnail_card(&self) -> Option<Card> {
+        let thumb = self.thumbnail.as_ref()?;
+        Some(Card::new(
+            self.index,
+            thumb.bounds(self.viewport),
+            false,
+            String::new(),
+            Some(thumb.texture.clone()),
+        ))
     }
 
     pub fn card(&mut self, viewport: Rect, mode: Mode) -> Option<Card> {
@@ -201,11 +213,12 @@ impl Preview {
         let overflow = self.view.size(self.original) * self.scale - self.viewport.size();
         if overflow.max_elem() > 0.5 {
             self.wheel.reset_motion();
-            if overflow.y > 0.5 {
-                self.view.offset.y -= dy;
+            let delta = if overflow.y > 0.5 {
+                vec2(0., -dy)
             } else {
-                self.view.offset.x -= dy;
-            }
+                vec2(-dy, 0.)
+            };
+            self.view.pan(delta, overflow);
             return None;
         }
 
@@ -235,11 +248,13 @@ impl Preview {
             }
             Pan(x, y) if self.image.is_some() => {
                 self.wheel.reset_motion();
-                self.view.offset += vec2(x, y);
+                let overflow = self.view.size(self.original) * self.scale - self.viewport.size();
+                self.view.pan(vec2(x, y), overflow);
                 return None;
             }
             _ => action.view_change(self.image.is_some())?,
         };
+        self.wheel.reset_motion();
         if matches!(
             change,
             Change::Left | Change::Right | Change::Horizontal | Change::Vertical
@@ -248,10 +263,7 @@ impl Preview {
             self.cached_region = None;
             let mut operation = View::default();
             operation.change(change, &mut settings.mode, 1., Vec2::ZERO);
-            self.image = Some(Picture::new(oriented(
-                std::sync::Arc::unwrap_or_clone(old.pixels),
-                &operation,
-            )));
+            self.image = Some(Picture::new(oriented(old.pixels, &operation)));
         }
         self.view
             .change(change, &mut settings.mode, self.scale, anchor);
@@ -265,23 +277,23 @@ impl Preview {
 }
 
 // 用左上和右上两点确定八种朝向，动图的后续帧沿用相同变换。
-fn oriented(mut pixels: RgbaImage, view: &View) -> RgbaImage {
+fn oriented(mut pixels: Arc<RgbaImage>, view: &View) -> Arc<RgbaImage> {
     let [a, b, ..] = view.uv();
     if a.x == b.x {
-        pixels = if a.x == 0. {
-            imageops::rotate90(&pixels)
+        pixels = Arc::new(if a.x == 0. {
+            imageops::rotate90(&*pixels)
         } else {
-            imageops::rotate270(&pixels)
-        };
+            imageops::rotate270(&*pixels)
+        });
         if a.x == a.y {
-            imageops::flip_horizontal_in_place(&mut pixels);
+            imageops::flip_horizontal_in_place(Arc::make_mut(&mut pixels));
         }
     } else {
         if a.x == 1. {
-            imageops::flip_horizontal_in_place(&mut pixels);
+            imageops::flip_horizontal_in_place(Arc::make_mut(&mut pixels));
         }
         if a.y == 1. {
-            imageops::flip_vertical_in_place(&mut pixels);
+            imageops::flip_vertical_in_place(Arc::make_mut(&mut pixels));
         }
     }
     pixels

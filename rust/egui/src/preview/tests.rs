@@ -82,7 +82,7 @@ fn rapid_rotation_and_flip_follow_screen_axes_in_press_order() {
     window.preview.loaded(
         &window.ctx,
         Frame {
-            pixels: image::RgbaImage::new(128, 96),
+            pixels: image::RgbaImage::new(128, 96).into(),
             delay: None,
             status: String::new(),
         },
@@ -107,6 +107,41 @@ fn rapid_rotation_and_flip_follow_screen_axes_in_press_order() {
 }
 
 #[test]
+fn zoom_uses_the_pointer_at_the_event_even_if_it_moves_before_redraw() {
+    let mut window = Window {
+        width: Some(800.),
+        ..Default::default()
+    };
+    window.preview.loaded(
+        &window.ctx,
+        Frame {
+            pixels: image::RgbaImage::new(1200, 800).into(),
+            delay: None,
+            status: String::new(),
+        },
+    );
+    window.update(0., None);
+    window.events(
+        1.,
+        vec![
+            Event::PointerMoved(egui::pos2(300., 300.)),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: egui::vec2(0., 1.),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::PointerMoved(egui::pos2(500., 300.)),
+        ],
+    );
+    assert!(
+        (window.preview.view.offset.x - 20.).abs() < 0.01,
+        "{:?}",
+        window.preview.view.offset
+    );
+}
+
+#[test]
 fn rapid_zoom_keeps_each_key_press_and_wheel_notch() {
     let mut window = Window {
         width: Some(800.),
@@ -115,7 +150,7 @@ fn rapid_zoom_keeps_each_key_press_and_wheel_notch() {
     window.preview.loaded(
         &window.ctx,
         Frame {
-            pixels: image::RgbaImage::new(128, 96),
+            pixels: image::RgbaImage::new(128, 96).into(),
             delay: None,
             status: String::new(),
         },
@@ -157,7 +192,7 @@ fn x11_zoom_counts_notches_and_keeps_interleaved_key_presses() {
     window.preview.loaded(
         &window.ctx,
         Frame {
-            pixels: image::RgbaImage::new(128, 96),
+            pixels: image::RgbaImage::new(128, 96).into(),
             delay: None,
             status: String::new(),
         },
@@ -289,7 +324,7 @@ fn title_keeps_filename_and_updates_on_navigation() {
     window.preview.loaded(
         &window.ctx,
         Frame {
-            pixels: image::RgbaImage::new(32, 12),
+            pixels: image::RgbaImage::new(32, 12).into(),
             delay: None,
             status: String::new(),
         },
@@ -305,4 +340,36 @@ fn title_keeps_filename_and_updates_on_navigation() {
     assert!(commands.iter().any(
         |cmd| matches!(cmd,ViewportCommand::Title(t) if t=="Viewer - foo%1.jpg (32x12) [3/3]")
     ));
+}
+
+#[test]
+fn static_texture_reuse_requires_matching_decoded_pixels() {
+    let mut preview = Preview::default();
+    let ctx = Context::default();
+    let load = |preview: &mut Preview, pixels| {
+        preview.reset();
+        preview.loaded(
+            &ctx,
+            Frame {
+                pixels,
+                delay: None,
+                status: String::new(),
+            },
+        );
+        let Content::Image {
+            texture: PreviewTexture::Single(texture),
+            ..
+        } = &preview.content
+        else {
+            panic!("小图片应当使用单个纹理");
+        };
+        texture.id()
+    };
+    let pixels = std::sync::Arc::new(image::RgbaImage::new(2, 3));
+    let first = load(&mut preview, pixels.clone());
+    let other = load(&mut preview, image::RgbaImage::new(2, 3).into());
+    assert_ne!(first, other);
+    assert_eq!(first, load(&mut preview, pixels.clone()));
+    preview.clear_cache();
+    assert_ne!(first, load(&mut preview, pixels));
 }

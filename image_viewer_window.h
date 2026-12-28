@@ -10,8 +10,8 @@
 #include <QString>
 #include <QStringList>
 #include <QTransform>
-#include <utility>
 #include "app_theme.h"
+#include "image_decode.h"
 
 class QMenu;
 class QGraphicsView;
@@ -43,6 +43,7 @@ class image_viewer_window : public QMainWindow
     void set_image_list(const QStringList& paths);
     void append_images(const QStringList& paths);
     void remove_image_path(const QString& path);
+    void clear_preview_cache();
     [[nodiscard]] qsizetype current_image_index() const { return current_index_; }
     [[nodiscard]] QString current_image_path() const { return current_path_; }
 
@@ -76,11 +77,16 @@ class image_viewer_window : public QMainWindow
    private:
     static constexpr int kMinSlideshowIntervalMs = 100;
     static constexpr int kMaxSlideshowIntervalMs = 60 * 1000;
+    static constexpr qsizetype kPreviewCacheBytes = 256 * 1024 * 1024;
 
     void setup_ui();
     void setup_toolbar();
     void set_slideshow_interval(int milliseconds);
-    void load_image(const QString& path);
+    void load_image(const QString& path, bool movie_fallback = false);
+    static preview_result decode_preview(preview_result result, qsizetype prefetch_budget);
+    void prefetch_next();
+    void display_preview(const preview_result& result);
+    void display_error(const QString& error);
     void navigate_image(int delta);
     void apply_auto_view();
     void zoom_by(qreal factor);
@@ -91,17 +97,17 @@ class image_viewer_window : public QMainWindow
     void track_full_screen_pointer(const QMouseEvent& event);
     void load_settings();
     void save_settings() const;
-    void display_image(const QPixmap& pixmap, const QString& path);
+    void display_image(const QPixmap& pixmap, const QString& status);
     void change_orientation(const QTransform& screen_change);
     void apply_image_transform();
     void clear_movie();
     void start_movie(const QString& path);
-    void update_image_status(const QString& path, const QSize& image_size);
+    static QString image_status(const QString& path, const QSize& image_size);
     void update_zoom_status();
     void set_view_mode(view_mode mode);
     void update_view_mode_actions();
-    void open_at(qsizetype index);
-    void open_image(QString path, qsizetype index);
+    void open_at(qsizetype index, int step = 0);
+    void open_image(QString path, qsizetype index, int step = 0);
     void update_navigation_buttons();
     void update_title();
     void update_position();
@@ -141,11 +147,16 @@ class image_viewer_window : public QMainWindow
     QMenu* context_menu_ = nullptr;
     QAction* trash_action_ = nullptr;
     int wheel_remainder_ = 0;
+    QElapsedTimer wheel_motion_;
     QElapsedTimer wheel_navigation_;
+    bool last_wheel_positive_ = false;
     QPoint pointer_position_;
     QMovie* movie_ = nullptr;
 
-    QFutureWatcher<std::pair<QImage, QString>>* image_watcher_ = nullptr;
+    preview_cache preview_cache_{kPreviewCacheBytes};
+    QString prefetch_target_;
+    QString prefetch_path_;
+    QFutureWatcher<preview_result>* image_watcher_ = nullptr;
 };
 
 #endif

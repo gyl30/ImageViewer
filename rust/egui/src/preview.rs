@@ -8,7 +8,7 @@ use std::{
 };
 
 use crate::ui::{menu, window};
-use crate::{Action, catalog::name, media::Frame};
+use crate::{Action, catalog::name, media::SharedFrame as Frame};
 use eframe::egui::{
     self, Align, Context, CursorIcon, Event, Layout, MouseWheelUnit, Popup, Sense, Ui, Vec2,
     ViewportCommand,
@@ -19,10 +19,12 @@ use imageviewer_core::viewer::{
     Action as Input, Command, Command::Run, Controls, Notice, PageWheel, PreviewControls,
     preview_shortcut,
 };
-use view::{Mode, PreviewTexture, View};
+use view::{Mode, PreviewTexture, TextureCache, View};
+
+type Thumbnail = imageviewer_core::thumbnails::PreviewThumbnail<egui::TextureHandle>;
 
 enum Content {
-    Loading(Instant),
+    Loading(Instant, Option<Thumbnail>),
     Image {
         texture: PreviewTexture,
         status: String,
@@ -32,7 +34,7 @@ enum Content {
 
 impl Default for Content {
     fn default() -> Self {
-        Self::Loading(Instant::now())
+        Self::Loading(Instant::now(), None)
     }
 }
 
@@ -94,6 +96,7 @@ pub struct Preview {
     pub wheel_buttons: bool,
     zoom_lines: imageviewer_core::platform::X11Wheel,
     content: Content,
+    textures: TextureCache,
     title: String,
     view: View,
     slideshow: Slideshow,
@@ -105,15 +108,34 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub fn needs_thumbnail(&self) -> bool {
+        matches!(self.content, Content::Loading(_, None))
+    }
+
+    pub fn show_thumbnail(&mut self, thumb: Thumbnail) {
+        if let Content::Loading(_, slot) = &mut self.content {
+            *slot = Some(thumb);
+        }
+    }
+
     pub fn loaded(&mut self, ctx: &Context, frame: Frame) {
-        let previous = match &mut self.content {
-            Content::Image { texture, .. } => Some(texture),
-            _ => None,
+        let texture = if frame.delay.is_none() {
+            self.textures.still(ctx, frame.pixels)
+        } else {
+            let previous = match &mut self.content {
+                Content::Image { texture, .. } => Some(texture),
+                _ => None,
+            };
+            PreviewTexture::load(ctx, frame.pixels, previous)
         };
         self.content = Content::Image {
-            texture: PreviewTexture::load(ctx, frame.pixels, previous),
+            texture,
             status: frame.status,
         };
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.textures = TextureCache::default();
     }
 
     pub fn failed(&mut self, error: String) {
@@ -134,7 +156,7 @@ impl Preview {
     fn update_title(&mut self, ctx: &Context, path: &Path, index: usize, count: usize) {
         let file = name(path);
         let title = match &self.content {
-            Content::Loading(_) => format!("正在打开 {file}…"),
+            Content::Loading(..) => format!("正在打开 {file}…"),
             Content::Failed(_) => "加载图片失败".into(),
             Content::Image { texture, .. } => {
                 let [w, h] = texture.size();
@@ -251,7 +273,7 @@ impl Preview {
                 }
             }
             if let Event::Zoom(factor) = event {
-                commands.push(Run(Input::Zoom(*factor)));
+                commands.push(Run(Input::ZoomAt(*factor, point.into())));
                 continue;
             }
             let Event::MouseWheel {
@@ -274,16 +296,17 @@ impl Preview {
                 {
                     continue;
                 }
-                commands.push(Run(Input::Zoom(1.2_f32.powf(turns.y))));
+                commands.push(Run(Input::ZoomAt(1.2_f32.powf(turns.y), point.into())));
                 continue;
             }
             if overflow.max_elem() > 0.5 || !modifiers.is_none() {
                 self.wheel.reset_motion();
-                if modifiers.shift || overflow.y <= 0.5 {
-                    self.view.offset.x += (turns.x + turns.y) * 60.;
+                let motion = if modifiers.shift || overflow.y <= 0.5 {
+                    egui::vec2(turns.x + turns.y, 0.)
                 } else {
-                    self.view.offset += turns * 60.;
-                }
+                    turns
+                };
+                self.view.pan(motion * 60., overflow);
             } else if let Some(action) = self.wheel.turn(-turns.y * 60., now) {
                 commands.push(Run(action));
             }
@@ -302,7 +325,7 @@ impl Preview {
         let text = match (&self.content, &self.notice) {
             (_, Some(notice)) => notice.text.as_str(),
             (Content::Image { status, .. }, _) => status,
-            (Content::Loading(start), _) => {
+            (Content::Loading(start, _), _) => {
                 let wait = Duration::from_millis(200).saturating_sub(start.elapsed());
                 if wait.is_zero() {
                     &self.title
@@ -386,7 +409,7 @@ impl Preview {
         }
         if commands.is_empty() {
             let waiting = !interactive
-                || matches!(self.content, Content::Loading(_))
+                || matches!(self.content, Content::Loading(..))
                 || Popup::is_any_open(&ctx);
             commands.extend(command.or_else(|| {
                 self.slideshow
@@ -445,7 +468,11 @@ impl Preview {
                     if let Some(change) =
                         input.view_change(matches!(self.content, Content::Image { .. }))
                     {
-                        let anchor = response.hover_pos().unwrap_or(rect.center()) - rect.center();
+                        self.wheel.reset_motion();
+                        let anchor = match input {
+                            Input::ZoomAt(_, p) | Input::ToggleFit(p) => egui::Pos2::from(p),
+                            _ => response.hover_pos().unwrap_or(rect.center()),
+                        } - rect.center();
                         let scale = self.view.scale(settings.mode, size, available);
                         self.view.change(change, &mut settings.mode, scale, anchor);
                     }
@@ -480,7 +507,15 @@ impl Preview {
                     ui.visuals().text_color(),
                 );
             }
-            Content::Loading(_) => {}
+            Content::Loading(_, Some(thumb)) if mode == Mode::Fit => {
+                painter.image(
+                    thumb.texture.id(),
+                    thumb.bounds(rect),
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                    egui::Color32::WHITE,
+                );
+            }
+            Content::Loading(..) => {}
         }
         if bars {
             window::status(ui, true, |ui| self.status(ui, scale));

@@ -22,6 +22,24 @@ impl Source {
         }
     }
 
+    /// 仅在相邻翻页后沿同一方向预取一张，打开与跳转不猜测方向。
+    pub fn adjacent<'a>(
+        &'a self,
+        catalog: &'a Catalog,
+        previous: usize,
+        index: usize,
+    ) -> Option<&'a Path> {
+        if previous.abs_diff(index) != 1 {
+            return None;
+        }
+        let next = if previous < index {
+            index + 1
+        } else {
+            index.checked_sub(1)?
+        };
+        (next < self.count(catalog)).then(|| self.path(catalog, next))
+    }
+
     pub fn gallery_index(&self, catalog: &Catalog, index: usize) -> Option<usize> {
         match self {
             Self::Gallery => (index < catalog.photos().len()).then_some(index),
@@ -165,6 +183,27 @@ mod tests {
                 prop_assert_eq!(source.count(&catalog), expected.len());
                 prop_assert_eq!(source.path(&catalog, current), &expected[wanted]);
             }
+        }
+    }
+
+    #[test]
+    fn adjacent_path_follows_only_single_steps_within_the_source() {
+        let mut catalog = Catalog::default();
+        catalog.extend((0..5).map(photo));
+        let mut source = Source::Gallery;
+        for _ in 0..2 {
+            assert_eq!(
+                source.adjacent(&catalog, 1, 2),
+                Some(photo(3).path.as_path())
+            );
+            assert_eq!(
+                source.adjacent(&catalog, 3, 2),
+                Some(photo(1).path.as_path())
+            );
+            for (from, to) in [(1, 0), (3, 4), (2, 2), (0, 3)] {
+                assert!(source.adjacent(&catalog, from, to).is_none());
+            }
+            source.detach(std::mem::take(&mut catalog));
         }
     }
 
