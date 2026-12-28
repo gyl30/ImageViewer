@@ -6,7 +6,7 @@ pub use commands::{
 mod dialog;
 pub use dialog::Dialog;
 mod keys;
-pub use keys::preview_shortcut;
+pub use keys::{help_shortcut, preview_shortcut};
 mod preview;
 mod scroll;
 pub use scroll::{GalleryDrag, GalleryScroll, PageWheel};
@@ -171,7 +171,7 @@ impl Notice {
     }
 
     pub fn cache_cleared() -> Self {
-        Self::new("已清理缩略图缓存", 3)
+        Self::new("已清空缓存", 3)
     }
 
     pub fn error(text: impl Into<String>) -> Self {

@@ -2407,7 +2407,7 @@ void correctness_test::compact_preview_controls()
         }
     }
     QCOMPARE(top, QStringList({"全屏", "缩放", "旋转与翻转", "幻灯片", "播放设置",
-                               "复制路径", "定位文件", "主题", "快捷键", "移到回收站"}));
+                               "复制路径", "定位文件", "主题", "移到回收站"}));
     for (const auto* command : {"缩小", "放大", "适应窗口", "1:1", "适应宽度", "左转", "右转",
                                 "水平翻转", "垂直翻转", "自定义…", "循环播放"})
     {
@@ -2745,6 +2745,7 @@ void correctness_test::shortcuts_open_table()
     apply_app_theme(theme);
     auto* action = owner->findChild<QAction*>("show_shortcuts", Qt::FindDirectChildrenOnly);
     QVERIFY(action != nullptr);
+    QCOMPARE(action->shortcuts(), QList<QKeySequence>{QKeySequence(Qt::Key_Question)});
     bool table_seen = false;
     QTimer::singleShot(0, owner.get(), [&]()
     {
@@ -2909,11 +2910,7 @@ void correctness_test::sorting_is_in_context_menu()
             QVERIFY(!action->isIconVisibleInMenu());
             top.append(action->text());
         }
-        QCOMPARE(top.size(), 6);
-        for (const auto* name : {"打开…", "最近打开", "排序", "快捷键", "主题", "清理缩略图缓存"})
-        {
-            QCOMPARE(top.count(name), 1);
-        }
+        QCOMPARE(top, QStringList({"打开", "最近", "排序", "主题", "清空缓存"}));
         auto* sort = window.findChild<QMenu*>("sort_menu");
         QVERIFY(sort && actions.contains(sort->menuAction()));
         QStringList labels;

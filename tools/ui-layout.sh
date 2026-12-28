@@ -108,7 +108,7 @@ capture_zoom() {
     import -window "$1" -crop 46x24+394+292 -depth 8 rgb:- >"$work/$2.rgb"
 }
 capture_zoom "$preview" short
-xdotool key F1
+xdotool key shift+slash
 sleep 0.5
 case "${binary##*/}" in
     ImageViewer|imageviewer-gtk4) wait_for focused '快捷键' ;;

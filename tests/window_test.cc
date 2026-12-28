@@ -854,6 +854,8 @@ void window_test::reveal_falls_back_to_parent_on_error()
 
 void window_test::shortcut_table_lists_preview_shortcuts()
 {
+    window_->show();
+    QVERIFY(QTest::qWaitForWindowActive(window_));
     QStringList actual;
     QTimer::singleShot(0, window_, [&actual]()
     {
@@ -869,7 +871,7 @@ void window_test::shortcut_table_lists_preview_shortcuts()
         }
         dialog->reject();
     });
-    window_->findChild<QAction*>("show_shortcuts")->trigger();
+    QTest::keyClick(window_, Qt::Key_Question);
 
     QStringList expected;
     for (const auto& entry : preview_shortcuts())

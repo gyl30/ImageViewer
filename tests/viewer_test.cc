@@ -940,6 +940,7 @@ void viewer_test::shortcut_table_is_complete()
 {
     image_viewer_window viewer;
     viewer.show();
+    QVERIFY(QTest::qWaitForWindowActive(&viewer));
     QStringList actual;
     QTimer::singleShot(0, &viewer, [&]()
     {
@@ -955,7 +956,7 @@ void viewer_test::shortcut_table_is_complete()
         }
         dialog->reject();
     });
-    find_action(viewer, "快捷键")->trigger();
+    QTest::keyClick(&viewer, Qt::Key_Question);
     QStringList expected;
     for (const auto& entry : preview_shortcuts())
     {
@@ -963,7 +964,7 @@ void viewer_test::shortcut_table_is_complete()
     }
     expected.append("复制图片路径=Ctrl+C");
     expected.append("打开右键菜单=Shift+F10");
-    expected.append("显示快捷键=F1");
+    expected.append("显示快捷键=?");
     QCOMPARE(actual, expected);
 }
 

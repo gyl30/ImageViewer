@@ -104,7 +104,7 @@ QMenu* main_window::create_gallery_menu()
 {
     auto* menu = new QMenu(this);
     menu->setObjectName("gallery_context");
-    auto* open = addAction("打开…", this, [this]()
+    auto* open = addAction("打开", this, [this]()
     {
         open_dialog dialog(last_open_dir_, this);
         if (dialog.exec() == QDialog::Accepted) { open_path(dialog.selected_path()); }
@@ -112,7 +112,7 @@ QMenu* main_window::create_gallery_menu()
     open->setObjectName("gallery_open");
     open->setShortcuts({QKeySequence::Open, QKeySequence("Ctrl+Shift+O")});
     menu->addAction(open);
-    auto* recent = menu->addMenu("最近打开");
+    auto* recent = menu->addMenu("最近");
     recent->setObjectName("recent_menu");
     recent->setToolTipsVisible(true);
     connect(recent, &QMenu::aboutToShow, this, [this, recent]() { populate_recent_menu(*recent); });
@@ -133,23 +133,7 @@ QMenu* main_window::create_gallery_menu()
     menu->addMenu(create_theme_menu(menu, [this](app_theme theme) { set_theme(theme); }));
     menu->addSeparator();
 
-    auto* act_shortcuts = addAction("快捷键", QKeySequence(Qt::Key_F1), this, [this]()
-    {
-        const QList<shortcut_entry> gallery_shortcuts = {
-            {"图库", "打开图片或文件夹", "Ctrl+O"},
-            {"图库", "最近打开", "Ctrl+Alt+O"},
-            {"图库", "打开所选图片", "Enter / Space"},
-            {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
-            {"图库", "选择首张 / 末张", "Home / End"},
-            {"图库", "移到回收站", "Delete"},
-            {"图库", "向上 / 向下滚动", "K / J"},
-            {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
-            {"图库", "打开最近列表中的项目", "Alt+1…9"}};
-        show_shortcuts_dialog(this, gallery_shortcuts + preview_shortcuts() + common_shortcuts());
-    });
-    act_shortcuts->setObjectName("show_shortcuts");
-    menu->addAction(act_shortcuts);
-    menu->addAction("清理缩略图缓存", scene_, &waterfall_scene::request_clear_thumbnail_cache);
+    menu->addAction("清空缓存", scene_, &waterfall_scene::request_clear_thumbnail_cache);
     simplify_menu_labels(*menu);
     return menu;
 }
@@ -158,6 +142,16 @@ void main_window::setup_ui()
 {
     setWindowTitle("ImageViewer");
     scene_ = new waterfall_scene(this);
+    install_shortcuts(this, {
+        {"图库", "打开图片或文件夹", "Ctrl+O"},
+        {"图库", "最近", "Ctrl+Alt+O"},
+        {"图库", "打开所选图片", "Enter / Space"},
+        {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
+        {"图库", "选择首张 / 末张", "Home / End"},
+        {"图库", "移到回收站", "Delete"},
+        {"图库", "向上 / 向下滚动", "K / J"},
+        {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
+        {"图库", "打开最近列表中的项目", "Alt+1…9"}});
     auto* gallery_menu = create_gallery_menu();
     connect(scene_, &waterfall_scene::gallery_menu_requested, gallery_menu, [gallery_menu](const QPoint& pos)
     {
@@ -343,7 +337,7 @@ void main_window::setup_connections()
             this,
             [this]()
             {
-                statusBar()->showMessage("已清理缩略图缓存", 3000);
+                statusBar()->showMessage("已清空缓存", 3000);
             });
     connect(scene_, &waterfall_scene::path_copied, this, [this]() { statusBar()->showMessage("已复制图片路径", 2000); });
     connect(scene_, &QGraphicsScene::selectionChanged, this, &main_window::on_selection_changed);

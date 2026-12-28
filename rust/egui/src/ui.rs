@@ -14,7 +14,7 @@ use icons::raster;
 pub use imageviewer_core::icons;
 use imageviewer_core::{
     theme::{self, Theme},
-    viewer::{Action as SharedAction, Command, Controls, Menu},
+    viewer::{Action as SharedAction, Command, Controls, Menu, help_shortcut},
 };
 
 fn load_font(ctx: &Context) {
@@ -244,8 +244,8 @@ pub fn toolbar(
             }
             if i.events.iter().any(|event| {
                 matches!(event, egui::Event::Key {
-                    key: Key::F1, pressed: true, modifiers, ..
-                } if modifiers.is_none())
+                    key, pressed: true, modifiers, ..
+                } if help_shortcut(&key.name().to_ascii_lowercase(), modifiers.command || modifiers.ctrl, modifiers.shift, modifiers.alt))
             }) {
                 action = Some(Action::Help);
             }

@@ -45,10 +45,10 @@ def check(x, y, width, height):
     if actual != target:
         raise SystemExit(f"{role} ({x},{y}) 预期 {target.hex()}，得到 {actual.hex()}")
 
-if role in {"F1", "Delete"}:
+if role in {"shift+slash", "Delete"}:
     if (w,h)==(900,560) and sample(22,455,64,40)==target:
         raise SystemExit("未检测到应用内弹窗遮罩")
-    if theme in ("XP", "Mac") and role=="F1":
+    if theme in ("XP", "Mac") and role=="shift+slash":
         # 经典主题表格为白底，Mac 隔行使用浅蓝色。
         if theme=="Mac" and sample(w//2-75, h//2-32, 150, 64)==bytes.fromhex("edf3fc"):
             sys.exit(0)
@@ -72,7 +72,7 @@ toggle_theme() {
     xdotool mousemove --window "$gallery" 240 408 click 3
     sleep 0.25
     xdotool mousemove 1800 960
-    xdotool key --delay 160 Up Up Up Right
+    xdotool key --delay 160 Up Up Right
     case "$next" in
         Light) ;;
         Dark) xdotool key Down ;;
@@ -114,7 +114,7 @@ for theme in Light Dark XP Mac; do
     xdotool key Escape
     wait_for focused ImageViewer
     xdotool key Home
-    for key in F1 Delete; do
+    for key in shift+slash Delete; do
         xdotool key "$key"
         sleep 0.6
         check_colors "$(xdotool getwindowfocus)" "$next" "$key"

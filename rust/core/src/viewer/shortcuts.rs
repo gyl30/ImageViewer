@@ -3,7 +3,7 @@ pub type Row = (&'static str, &'static str, &'static str);
 
 const GALLERY: &[Row] = &[
     ("图库", "打开图片或文件夹", "Ctrl+O"),
-    ("图库", "最近打开", "Ctrl+Alt+O"),
+    ("图库", "最近", "Ctrl+Alt+O"),
     ("图库", "打开所选图片", "Enter / Space"),
     ("图库", "选择相邻图片", "↑ / ↓ / ← / →"),
     ("图库", "选择首张 / 末张", "Home / End"),
@@ -38,7 +38,7 @@ const PREVIEW: &[Row] = &[
 const COMMON: &[Row] = &[
     ("通用", "复制图片路径", "Ctrl+C"),
     ("通用", "打开右键菜单", "Shift+F10"),
-    ("通用", "显示快捷键", "F1"),
+    ("通用", "显示快捷键", "?"),
 ];
 
 pub fn rows(preview: bool) -> impl Iterator<Item = Row> {

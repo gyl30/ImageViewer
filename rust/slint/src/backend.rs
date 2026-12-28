@@ -133,7 +133,6 @@ fn key_name(text: &str) -> String {
         (Key::PageUp, "pageup"),
         (Key::PageDown, "pagedown"),
         (Key::Delete, "delete"),
-        (Key::F1, "f1"),
         (Key::F5, "f5"),
         (Key::F10, "f10"),
         (Key::F11, "f11"),

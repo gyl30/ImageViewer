@@ -3,6 +3,7 @@
 #include "window_title_bar.h"
 
 #include <algorithm>
+#include <QAction>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHeaderView>
@@ -32,9 +33,9 @@ QList<shortcut_entry> preview_shortcuts()
             {"预览", "移到回收站", "Delete"}};
 }
 
-QList<shortcut_entry> common_shortcuts()
+static QList<shortcut_entry> common_shortcuts()
 {
-    return {{"通用", "复制图片路径", "Ctrl+C"}, {"通用", "打开右键菜单", "Shift+F10"}, {"通用", "显示快捷键", "F1"}};
+    return {{"通用", "复制图片路径", "Ctrl+C"}, {"通用", "打开右键菜单", "Shift+F10"}, {"通用", "显示快捷键", "?"}};
 }
 
 namespace
@@ -104,7 +105,7 @@ class shortcut_table final : public QTableWidget
 };
 }
 
-void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries)
+static void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries)
 {
     QDialog dialog(parent);
     dialog.setObjectName("shortcut_dialog");
@@ -139,4 +140,14 @@ void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries
     const QSize available = dialog.screen()->availableGeometry().size() * 0.9;
     dialog.resize(dialog.sizeHint().boundedTo(available));
     dialog.exec();
+}
+
+void install_shortcuts(QWidget* parent, const QList<shortcut_entry>& gallery)
+{
+    auto* action = parent->addAction("快捷键", QKeySequence(Qt::Key_Question), parent, [parent, gallery]()
+    {
+        // 同一范围的条目须相邻，表格会合并它们的范围单元格。
+        show_shortcuts_dialog(parent, gallery + preview_shortcuts() + common_shortcuts());
+    });
+    action->setObjectName("show_shortcuts");
 }

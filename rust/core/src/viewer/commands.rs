@@ -291,7 +291,6 @@ impl Controls<'_> {
                 Tool::new("复制路径", Command::Copy(None)).group(),
                 run("定位文件", Reveal),
                 show("主题", Menu::Themes).group(),
-                run("快捷键", Help(true)),
                 run("移到回收站", Trash).group(),
             ],
             Menu::Context if let Some(path) = self.selected => vec![
@@ -301,12 +300,11 @@ impl Controls<'_> {
                 run("移到回收站", TrashPath(path.into())).group(),
             ],
             Menu::Context | Menu::Background => vec![
-                run("打开…", Choose),
-                show("最近打开", Menu::Recent),
+                run("打开", Choose),
+                show("最近", Menu::Recent),
                 show("排序", Menu::Sort).group(),
                 show("主题", Menu::Themes),
-                run("快捷键", Help(false)).group(),
-                run("清理缩略图缓存", ClearCache),
+                run("清空缓存", ClearCache).group(),
             ],
         }
     }

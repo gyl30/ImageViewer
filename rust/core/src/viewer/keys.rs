@@ -1,6 +1,17 @@
 use super::{Action, Action::*, Viewer};
 use crate::layout::{Key, SelectionScroll, scroll_step};
 
+/// 各后端可能上报问号字符、按键名或带 Shift 的斜杠。
+pub fn help_shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> bool {
+    !ctrl
+        && !alt
+        && match key {
+            "?" | "question" | "questionmark" => true,
+            "/" | "slash" => shift,
+            _ => false,
+        }
+}
+
 impl Viewer {
     pub fn key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool, preview: bool) -> bool {
         let key = key.to_ascii_lowercase();
@@ -24,7 +35,7 @@ impl Viewer {
                 _ => return false,
             },
             ("o", true, _) => Choose,
-            ("f1", false, false) => Help(false),
+            _ if help_shortcut(&key, ctrl, shift, alt) => Help(false),
             ("delete", false, false) => TrashSelection,
             ("enter" | "return" | "space" | " ", false, false) => match self.selection {
                 Some(i) => Preview(i),
@@ -78,7 +89,7 @@ pub fn preview_shortcut(
         ("escape" | "esc", _, _) if fullscreen => Fullscreen,
         ("escape" | "esc", _, _) => Close,
         _ if alt => return None,
-        ("f1", false, false) => Help(true),
+        _ if help_shortcut(key, ctrl, shift, alt) => Help(true),
         ("delete", false, false) => Trash,
         ("up" | "arrowup" | "down" | "arrowdown" | "pageup" | "pagedown", false, false) => {
             ScrollPreview {

@@ -60,14 +60,7 @@ fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
             .iter()
             .map(|t| t.label.as_str())
             .collect::<Vec<_>>(),
-        [
-            "打开…",
-            "最近打开",
-            "排序",
-            "主题",
-            "快捷键",
-            "清理缩略图缓存"
-        ]
+        ["打开", "最近", "排序", "主题", "清空缓存"]
     );
     assert!(background.iter().all(|t| t.icon.is_none()));
     assert!(!background.iter().any(|t| matches!(
@@ -933,10 +926,43 @@ fn switching_themes_preserves_gallery_and_preview_state() {
 }
 
 #[test]
+fn help_is_keyboard_only_in_both_windows() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    for preview in [false, true] {
+        for menu in [Menu::Background, Menu::Context] {
+            assert!(
+                !v.menu(menu, preview)
+                    .iter()
+                    .any(|t| matches!(t.command, Command::Run(Help(_))))
+            );
+        }
+        for key in ["F1", "/"] {
+            assert!(!v.key(key, false, false, false, preview));
+            assert!(v.dialog().is_none());
+        }
+        for (key, shift) in [
+            ("?", false),
+            ("question", true),
+            ("Questionmark", true),
+            ("/", true),
+            ("Slash", true),
+        ] {
+            assert!(!v.key(key, true, shift, false, preview));
+            assert!(!v.key(key, false, shift, true, preview));
+            assert!(v.dialog().is_none());
+            assert!(v.key(key, false, shift, false, preview));
+            assert_eq!(v.dialog().unwrap().preview, preview);
+            v.dialog_key(preview, "escape");
+        }
+    }
+}
+
+#[test]
 fn help_handles_keys_only_in_its_own_window() {
     let mut v = gallery();
     v.dispatch(Preview(0));
-    v.key("F1", false, false, false, true);
+    assert!(v.key("?", false, true, false, true));
     let help = v.dialog().unwrap();
     assert_eq!(help.title(), "快捷键");
     assert!(help.rows().unwrap().all(|(scope, _, _)| scope != "图库"));
@@ -1024,17 +1050,18 @@ fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
     assert_eq!(toolbar[0].command, Command::Label);
     assert_eq!(toolbar[0].label, "ImageViewer");
     let menu = v.menu(Menu::Background, false);
-    assert!(menu.iter().any(|t| t.command == Command::Run(Help(false))));
+    assert_eq!(menu.last().unwrap().command, Command::Run(ClearCache));
     assert!(menu.iter().any(|t| t.command == Command::Show(Menu::Sort)));
     assert_eq!(
         navigate_controls(&menu, Some(Menu::Background), Some(3), "right", false),
         Navigation::Activate(Command::Show(Menu::Themes))
     );
-    v.dispatch(Help(false));
+    assert!(v.key("?", false, false, false, false));
     let rows: Vec<_> = v.dialog().unwrap().rows().unwrap().collect();
     assert!(rows.contains(&("图库", "打开图片或文件夹", "Ctrl+O")));
     assert!(rows.contains(&("预览", "幻灯片", "F5")));
     assert!(rows.contains(&("通用", "打开右键菜单", "Shift+F10")));
+    assert!(rows.contains(&("通用", "显示快捷键", "?")));
     v.dialog_key(false, "escape");
     v.dispatch(Select(Some(0)));
     v.dispatch(TrashSelection);

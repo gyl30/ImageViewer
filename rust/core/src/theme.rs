@@ -121,7 +121,7 @@ pub fn system_dark() -> bool {
         .is_some_and(|p| p.color_scheme == ColorScheme::Dark)
 }
 
-pub const OPEN_HINT: &str = "右键选择「打开…」，或按 Ctrl+O";
+pub const OPEN_HINT: &str = "右键选择「打开」，或按 Ctrl+O";
 pub const WELCOME: &str = "把图片或文件夹拖到这里";
 
 #[cfg(test)]
