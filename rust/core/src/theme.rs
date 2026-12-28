@@ -33,6 +33,17 @@ impl Theme {
         matches!(self, Self::Xp | Self::Mac)
     }
 
+    /// iced 和 GPUI 的标题栏共用按钮组宽度与两侧留白。
+    pub fn toolbar_width(self, width: f32, window_buttons: bool) -> f32 {
+        let reserved = match self {
+            _ if !window_buttons => 0.,
+            Self::Mac => 66.,
+            Self::Xp => 88.,
+            _ => 112.,
+        };
+        (width - reserved - 14.).max(0.)
+    }
+
     pub const fn palette(self) -> Palette {
         match self {
             Self::Light => Palette::LIGHT,

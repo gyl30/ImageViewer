@@ -443,6 +443,28 @@ fn preview_menu_keeps_the_target_until_a_full_interval_after_dismissal() {
 }
 
 #[test]
+fn preview_menu_restarts_the_timer_at_millisecond_precision() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    v.dispatch(Slideshow);
+    use proptest::prelude::*;
+    let slide = std::cell::RefCell::new(v.preview.take().unwrap());
+    proptest!(|(ms in 100u64..=60000, hold in 0u64..120000)| {
+        let mut slide = slide.borrow_mut();
+        let settings = crate::view::PreviewSettings { seconds: ms as f64 / 1000., ..Default::default() };
+        let start = Instant::now();
+        let closed = start + Duration::from_millis(hold);
+        slide.restart_slide(start);
+        prop_assert!(!slide.due(start, &settings, true));
+        prop_assert!(!slide.due(closed, &settings, true));
+        prop_assert!(!slide.due(closed, &settings, false));
+        prop_assert!(!slide.due(closed + Duration::from_millis(ms - 1), &settings, false));
+        prop_assert!(slide.due(closed + Duration::from_millis(ms), &settings, false));
+    });
+}
+
+#[test]
 fn changing_the_interval_restarts_the_countdown_before_wrapping() {
     let mut v = gallery();
     v.settings.preview.looping = true;
@@ -1237,6 +1259,24 @@ fn keyboard_context_always_offers_the_window_menu() {
 }
 
 #[test]
+fn context_menu_commands_keep_the_original_photo_during_navigation() {
+    use proptest::prelude::*;
+    let session = std::cell::RefCell::new(gallery());
+    proptest!(|(target in 0usize..5, navigation in prop::collection::vec(0usize..5, 1..10))| {
+        let mut v = session.borrow_mut();
+        v.dispatch(SelectContext(target));
+        let path = v.current(false).unwrap().to_owned();
+        let expected = [Command::Run(PreviewPath(path.clone())), Command::Copy(Some(path.clone())),
+                        Command::Run(RevealPath(path.clone())), Command::Run(TrashPath(path))];
+        for selection in navigation {
+            v.dispatch(Select(Some(selection)));
+            let commands = v.menu(Menu::Context, false).into_iter().map(|tool| tool.command);
+            prop_assert!(commands.eq(expected.iter().cloned()));
+        }
+    });
+}
+
+#[test]
 fn gallery_menu_keeps_the_clicked_file_when_preview_advances() {
     let mut v = gallery();
     v.dispatch(Preview(0));
@@ -1354,4 +1394,29 @@ fn chooser_only_updates_history_on_confirmation() {
     assert_eq!(v.current(true), Some(image.as_path()));
     assert_eq!(v.settings.images, [image]);
     assert_eq!(v.settings.folders, [album]);
+}
+
+proptest::proptest! {
+    #[test]
+    fn page_wheel_counts_direction_changes_and_cooldown(
+        events in proptest::collection::vec((-120i32..=120, 0u64..=200, proptest::bool::ANY), 1..80),
+    ) {
+        let mut wheel = PageWheel::default();
+        let start = Instant::now();
+        let (mut t, mut allowed, mut pending) = (0, 0, 0i32);
+        for (dy, delay, reset) in events {
+            t += delay;
+            if reset { wheel.reset_motion(); pending = 0; }
+            let mut expected = None;
+            if t >= allowed && dy != 0 {
+                pending = if pending * dy < 0 { dy } else { pending + dy };
+                if pending.abs() >= 60 {
+                    expected = Some(if pending > 0 { Next } else { Previous });
+                    pending = 0;
+                    allowed = t + 150;
+                }
+            }
+            proptest::prop_assert_eq!(wheel.turn(dy as f32, start + Duration::from_millis(t)), expected);
+        }
+    }
 }

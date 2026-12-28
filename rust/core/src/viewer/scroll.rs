@@ -1,4 +1,43 @@
 use super::{Action, Viewer};
+use std::time::{Duration, Instant};
+
+/// 翻图每格为 60 像素，正方向向后。切图只清除未满一格的位移，保留去抖时间。
+#[derive(Default, Clone, Copy)]
+pub struct PageWheel {
+    remainder: f32,
+    last: Option<Instant>,
+}
+
+impl PageWheel {
+    pub fn reset_motion(&mut self) {
+        self.remainder = 0.;
+    }
+
+    pub fn turn(&mut self, dy: f32, now: Instant) -> Option<Action> {
+        if !dy.is_finite()
+            || dy == 0.
+            || self
+                .last
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(150))
+        {
+            return None;
+        }
+        if self.remainder.signum() != dy.signum() {
+            self.reset_motion();
+        }
+        self.remainder += dy;
+        if self.remainder.abs() < 60. {
+            return None;
+        }
+        self.reset_motion();
+        self.last = Some(now);
+        Some(if dy > 0. {
+            Action::Next
+        } else {
+            Action::Previous
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct GalleryScroll {

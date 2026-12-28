@@ -165,11 +165,9 @@ impl Accessibility {
                             Node::new(Role::Toolbar),
                             viewer.toolbar(
                                 preview,
-                                crate::frame::available(
-                                    width,
-                                    preview && viewer.fullscreen(),
-                                    viewer.theme(),
-                                ),
+                                viewer
+                                    .theme()
+                                    .toolbar_width(width, !(preview && viewer.fullscreen())),
                             ),
                         ),
                         Some(m) => (NodeId(4), Node::new(Role::Menu), viewer.menu(m, preview)),

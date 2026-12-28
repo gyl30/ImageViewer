@@ -128,7 +128,7 @@ pub fn bars(
     if !fullscreen && theme == Theme::Mac {
         bar = bar.push(frame::controls(id, maximized, theme, icons));
     }
-    let items = viewer.toolbar(preview, frame::available(width, fullscreen, theme));
+    let items = viewer.toolbar(preview, theme.toolbar_width(width, !fullscreen));
     let focus = focus.and_then(|cmd| focus_index(&items, cmd));
     let label = focus
         .map(|i| items[i].label.clone())

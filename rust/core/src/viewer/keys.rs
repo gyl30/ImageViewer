@@ -1,4 +1,4 @@
-use super::{Action::*, Viewer};
+use super::{Action, Action::*, Viewer};
 use crate::layout::{Key, SelectionScroll, scroll_step};
 
 impl Viewer {
@@ -8,52 +8,24 @@ impl Viewer {
             return true;
         }
         let action = match (key.as_str(), ctrl, shift) {
-            ("o", true, _) if alt || preview => return false,
-            ("o", true, _) => Choose,
-            ("left" | "arrowleft" | "backspace", _, _) if preview => Previous,
-            ("right" | "arrowright" | "space" | " ", _, _) if preview => Next,
-            ("home", _, _) if preview => First,
-            ("end", _, _) if preview => Last,
-            ("escape" | "esc", _, _) if preview && self.fullscreen() => Fullscreen,
-            ("escape" | "esc", _, _) if preview => Close,
-            (_, _, _) if alt && (preview || ctrl || shift) => return false,
+            _ if preview => {
+                let Some(action) = preview_shortcut(&key, ctrl, shift, alt, self.fullscreen())
+                else {
+                    return false;
+                };
+                if matches!(action, ScrollPreview { .. }) && !self.has_preview() {
+                    return false;
+                }
+                action
+            }
+            _ if alt && (ctrl || shift) => return false,
             (k, _, _) if alt => match k.parse::<usize>() {
                 Ok(i @ 1..=9) => Recent(i - 1),
                 _ => return false,
             },
-            ("f1", false, false) => Help(preview),
-            ("delete", false, false) => {
-                if preview {
-                    Trash
-                } else {
-                    TrashSelection
-                }
-            }
-            input if preview => match input {
-                ("up" | "arrowup" | "down" | "arrowdown" | "pageup" | "pagedown", false, false) => {
-                    let Some(p) = &self.preview else {
-                        return false;
-                    };
-                    let direction = if key.ends_with("up") { 1. } else { -1. };
-                    p.scroll_key(direction, key.starts_with("page"))
-                }
-                ("h", false, false) => Previous,
-                ("l", false, false) => Next,
-                ("q", false, false) => Close,
-                ("f11" | "f", false, false) => Fullscreen,
-                ("f5", false, false) => Slideshow,
-                ("l", true, false) => RotateLeft,
-                ("r", true, false) => RotateRight,
-                ("h", true, true) => FlipV,
-                ("h", true, false) => FlipH,
-                ("0", _, false) => Fit,
-                ("1", true, false) => Original,
-                ("2", true, false) => FitWidth,
-                ("+" | "plus", _, _) => Zoom(1.2),
-                ("=" | "equal", _, _) if !ctrl || shift => Zoom(1.2),
-                ("-" | "minus", _, false) => Zoom(1. / 1.2),
-                _ => return false,
-            },
+            ("o", true, _) => Choose,
+            ("f1", false, false) => Help(false),
+            ("delete", false, false) => TrashSelection,
             ("enter" | "return" | "space" | " ", false, false) => match self.selection {
                 Some(i) => Preview(i),
                 None => return false,
@@ -88,4 +60,47 @@ impl Viewer {
         self.dispatch(action);
         true
     }
+}
+
+/// 各后端先将按键名转成小写。翻图和退出键在检查修饰键之前处理。
+pub fn preview_shortcut(
+    key: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    fullscreen: bool,
+) -> Option<Action> {
+    Some(match (key, ctrl, shift) {
+        ("left" | "arrowleft" | "backspace", _, _) => Previous,
+        ("right" | "arrowright" | "space" | " ", _, _) => Next,
+        ("home", _, _) => First,
+        ("end", _, _) => Last,
+        ("escape" | "esc", _, _) if fullscreen => Fullscreen,
+        ("escape" | "esc", _, _) => Close,
+        _ if alt => return None,
+        ("f1", false, false) => Help(true),
+        ("delete", false, false) => Trash,
+        ("up" | "arrowup" | "down" | "arrowdown" | "pageup" | "pagedown", false, false) => {
+            ScrollPreview {
+                up: key.ends_with("up"),
+                page: key.starts_with("page"),
+            }
+        }
+        ("h", false, false) => Previous,
+        ("l", false, false) => Next,
+        ("q", false, false) => Close,
+        ("f11" | "f", false, false) => Fullscreen,
+        ("f5", false, false) => Slideshow,
+        ("l", true, false) => RotateLeft,
+        ("r", true, false) => RotateRight,
+        ("h", true, true) => FlipV,
+        ("h", true, false) => FlipH,
+        ("0", _, false) => Fit,
+        ("1", true, false) => Original,
+        ("2", true, false) => FitWidth,
+        ("+" | "plus", _, _) => Zoom(1.2),
+        ("=" | "equal" | "equals", _, _) if !ctrl || shift => Zoom(1.2),
+        ("-" | "minus", _, false) => Zoom(1. / 1.2),
+        _ => return None,
+    })
 }

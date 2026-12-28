@@ -1,0 +1,83 @@
+; 每组先检查前提可满足，再检查结论的否定不可满足。数值为整数，路径为抽象标识。
+(set-logic QF_LIA)
+(declare-const n Int)
+(declare-const i Int)
+(declare-const j Int)
+(declare-const old Int)
+(declare-const added Int)
+(declare-const hits Int)
+
+; 旧前缀有 n 项，本次追加 added 项。-1 表示没有匹配，j 为批内首次位置。
+(push)
+(assert (and (>= n 0) (>= added 0) (>= old (- 1)) (< old n) (>= j (- 1)) (< j added)))
+(define-fun first () Int (ite (>= old 0) old (ite (< j 0) (- 1) (+ n j))))
+(check-sat)
+(assert (not (and (= (= first (- 1)) (and (< old 0) (< j 0)))
+                  (=> (>= old 0) (= old first))
+                  (=> (>= j 0) (and (>= first 0) (<= first (+ n j))))
+                  (< first (+ n added)))))
+(check-sat)
+(pop)
+
+; 任意分页选择始终在当前页。到达首尾页后翻页保持原选择。
+(push)
+(assert (and (>= i 0) (< i n)))
+(define-fun base () Int (* 10 (div i 10)))
+(define-fun forward () Int (ite (< (+ base 10) n) (+ base 10) i))
+(define-fun back () Int (ite (>= base 10) (- base 10) i))
+(check-sat)
+(assert (not (and (<= base i) (< i (+ base 10)) (<= 0 back) (<= back i)
+                  (<= i forward) (< forward n)
+                  (=> (> forward i) (= (div forward 10) (+ 1 (div i 10))))
+                  (=> (< back i) (= (div back 10) (- (div i 10) 1)))) ))
+(check-sat)
+(pop)
+
+; 最近列表按顺序过滤。一次处理一个有效且尚未见过的目标，最多保留十个。
+(push)
+(assert (and (>= n 0) (<= n 10) (>= hits 0) (<= hits 1)))
+(define-fun kept () Int (ite (< n 10) (+ n hits) n))
+(check-sat)
+(assert (not (and (<= n kept) (<= kept 10) (= (> kept n) (and (= hits 1) (< n 10))))))
+(check-sat)
+(pop)
+
+; 同向累计、反向重置。以整数像素建模，一次事件最多触发一次翻图。
+(push)
+(assert (and (> old (- 60)) (< old 60) (not (= i 0))))
+(define-fun total () Int (ite (= (> old 0) (> i 0)) (+ old i) i))
+(define-fun fired () Bool (or (<= total (- 60)) (>= total 60)))
+(define-fun rest () Int (ite fired 0 total))
+(check-sat)
+(assert (not (and (> rest (- 60)) (< rest 60) (= (> total 0) (> i 0))
+                  (=> (>= i 60) fired) (=> (<= i (- 60)) fired))))
+(check-sat)
+(pop)
+
+; 触发后 150 ms 内所有事件均不改变上次翻图时间。连续两次成功须至少相隔 150 ms。
+(push)
+(assert (and (<= old i) (<= i j) (< (- i old) 150)))
+(define-fun last () Int (ite (>= (- i old) 150) i old))
+(check-sat)
+(assert (not (and (= last old) (= (>= (- j last) 150) (>= j (+ old 150))))))
+(check-sat)
+(pop)
+
+; 关闭菜单时重设计时，打开期间已经经过的时间不能计入新间隔。
+(push)
+(assert (and (<= old i) (<= i j) (<= 100 n) (<= n 60000)))
+(define-fun elapsed () Int (- j i))
+(check-sat)
+(assert (not (and (=> (< j (+ i n)) (< elapsed n)) (=> (= j (+ i n)) (= elapsed n)))))
+(check-sat)
+(pop)
+
+; 文件大小用百分之一 MB 显示，最近舍入且半数向上。误差在 (-0.5, 0.5]。
+(push)
+(assert (and (>= n 1048576) (<= n 18446744073709551615)))
+(define-fun hundredths () Int (div (+ (* n 100) 524288) 1048576))
+(define-fun error () Int (- (* hundredths 1048576) (* n 100)))
+(check-sat)
+(assert (not (and (> error (- 524288)) (<= error 524288))))
+(check-sat)
+(pop)

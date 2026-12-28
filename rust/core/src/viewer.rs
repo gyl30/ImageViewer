@@ -6,9 +6,10 @@ pub use commands::{
 mod dialog;
 pub use dialog::Dialog;
 mod keys;
+pub use keys::preview_shortcut;
 mod preview;
 mod scroll;
-pub use scroll::{GalleryDrag, GalleryScroll};
+pub use scroll::{GalleryDrag, GalleryScroll, PageWheel};
 pub mod shortcuts;
 #[cfg(test)]
 mod tests;
@@ -118,6 +119,7 @@ pub enum Action {
     Preview(usize),
     Scroll(f32),
     ScrollTo(f32),
+    ScrollPreview { up: bool, page: bool },
     Close,
     Next,
     Previous,
@@ -514,7 +516,8 @@ impl Viewer {
         if let Some(p) = &self.preview {
             next.focus_requested = activate || p.focus_requested;
             next.playing = p.playing;
-            next.last_page = p.last_page;
+            next.wheel = p.wheel;
+            next.wheel.reset_motion();
         }
         self.preview = Some(next);
     }

@@ -12,19 +12,6 @@ use imageviewer_core::{
     theme::Theme,
 };
 
-pub fn available(width: f32, fullscreen: bool, theme: Theme) -> f32 {
-    let reserved = if fullscreen {
-        0.
-    } else {
-        match theme {
-            Theme::Mac => 66.,
-            Theme::Xp => 88.,
-            _ => 112.,
-        }
-    };
-    (width - reserved - 14.).max(0.)
-}
-
 pub fn title(theme: Theme) -> container::Style {
     let style = container::Style::default();
     match theme {

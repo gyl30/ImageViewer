@@ -198,7 +198,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
             Action::PreviewPath(path) => {
-                if let Some(index) = self.catalog.photos().iter().position(|p| p.path == path) {
+                if let Some(index) = self.catalog.index(&path) {
                     self.show(ctx, Source::Gallery, index);
                 }
             }

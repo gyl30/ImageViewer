@@ -1,4 +1,3 @@
-mod controls;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -10,15 +9,17 @@ use std::{
 
 use crate::ui::{menu, window};
 use crate::{Action, catalog::name, media::Frame};
-use controls::Command;
 use eframe::egui::{
     self, Align, Context, CursorIcon, Event, Layout, MouseWheelUnit, Popup, Sense, Ui, Vec2,
     ViewportCommand,
 };
 use imageviewer_core::layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars};
 use imageviewer_core::view::{PreviewSettings, zoom_label};
-use imageviewer_core::viewer::{Controls, Notice, PreviewControls};
-use view::{Change, Mode, PreviewTexture, View};
+use imageviewer_core::viewer::{
+    Action as Input, Command, Command::Run, Controls, Notice, PageWheel, PreviewControls,
+    preview_shortcut,
+};
+use view::{Mode, PreviewTexture, View};
 
 enum Content {
     Loading(Instant),
@@ -73,13 +74,13 @@ impl Slideshow {
         }
         *since = None;
         if index + 1 < count {
-            return Some(Command::Next);
+            return Some(Run(Input::Next));
         }
         if !settings.looping {
             *self = Self::Stopped;
             ctx.request_repaint();
         } else if count > 1 {
-            return Some(Command::First);
+            return Some(Run(Input::First));
         } else {
             *since = Some(now);
             ctx.request_repaint_after(Duration::from_secs_f64(interval));
@@ -97,8 +98,7 @@ pub struct Preview {
     view: View,
     slideshow: Slideshow,
     notice: Option<Notice>,
-    wheel_remainder: f32,
-    last_page: Option<Instant>,
+    wheel: PageWheel,
     last_motion: Option<Instant>,
     reveal: bool,
     was_maximized: bool,
@@ -125,7 +125,7 @@ impl Preview {
         self.view = View::default();
         self.notice = None;
         self.zoom_lines = Default::default();
-        self.wheel_remainder = 0.;
+        self.wheel.reset_motion();
         if self.slideshow.playing() {
             self.slideshow = Slideshow::Playing { since: None };
         }
@@ -214,11 +214,24 @@ impl Preview {
         let mut point = input.pointer.hover_pos().unwrap_or_default();
         for (index, event) in input.events.iter().enumerate() {
             if crate::ui::copy_requested(input, index) {
-                commands.push(Command::Copy);
+                commands.push(Command::Copy(None));
                 continue;
             }
-            if let Some(command) = controls::shortcut(event, fullscreen) {
-                commands.push(command);
+            if let Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                ..
+            } = event
+                && let Some(action) = preview_shortcut(
+                    &key.name().to_ascii_lowercase(),
+                    modifiers.command || modifiers.ctrl,
+                    modifiers.shift,
+                    modifiers.alt,
+                    fullscreen,
+                )
+            {
+                commands.push(Run(action));
                 continue;
             }
             let Some(overflow) = overflow else { continue };
@@ -232,13 +245,13 @@ impl Preview {
             } = event
             {
                 match button {
-                    egui::PointerButton::Extra1 => commands.push(Command::Previous),
-                    egui::PointerButton::Extra2 => commands.push(Command::Next),
+                    egui::PointerButton::Extra1 => commands.push(Run(Input::Previous)),
+                    egui::PointerButton::Extra2 => commands.push(Run(Input::Next)),
                     _ => {}
                 }
             }
             if let Event::Zoom(factor) = event {
-                commands.push(Command::View(Change::Zoom(*factor)));
+                commands.push(Run(Input::Zoom(*factor)));
                 continue;
             }
             let Event::MouseWheel {
@@ -261,33 +274,18 @@ impl Preview {
                 {
                     continue;
                 }
-                commands.push(Command::View(Change::Zoom(1.2_f32.powf(turns.y))));
+                commands.push(Run(Input::Zoom(1.2_f32.powf(turns.y))));
                 continue;
             }
             if overflow.max_elem() > 0.5 || !modifiers.is_none() {
-                self.wheel_remainder = 0.;
+                self.wheel.reset_motion();
                 if modifiers.shift || overflow.y <= 0.5 {
                     self.view.offset.x += (turns.x + turns.y) * 60.;
                 } else {
                     self.view.offset += turns * 60.;
                 }
-            } else if self
-                .last_page
-                .is_none_or(|time| time.elapsed() >= Duration::from_millis(150))
-            {
-                if self.wheel_remainder * turns.y < 0. {
-                    self.wheel_remainder = 0.;
-                }
-                self.wheel_remainder += turns.y;
-                if self.wheel_remainder.abs() >= 1. {
-                    self.last_page = Some(Instant::now());
-                    self.wheel_remainder = 0.;
-                    commands.push(if turns.y > 0. {
-                        Command::Previous
-                    } else {
-                        Command::Next
-                    });
-                }
+            } else if let Some(action) = self.wheel.turn(-turns.y * 60., now) {
+                commands.push(Run(action));
             }
         }
     }
@@ -373,7 +371,7 @@ impl Preview {
             command = menu::show(ui, &controls).or(command);
         }
         let settings = &mut app_settings.preview;
-        let command = command.and_then(controls::from_control);
+
         let scale = self.view.scale(settings.mode, size, available);
         let mut commands = Vec::new();
         if interactive && command.is_none() && !Popup::is_any_open(&ctx) {
@@ -381,7 +379,9 @@ impl Preview {
             let overflow = hovered.then(|| self.view.size(size) * scale - available);
             ctx.input(|i| self.input_commands(i, fullscreen, overflow, &mut commands));
             if hovered && response.double_clicked() {
-                commands.push(Command::View(Change::ToggleSize));
+                commands.push(Run(Input::ToggleFit(
+                    response.hover_pos().unwrap_or(rect.center()).into(),
+                )));
             }
         }
         if commands.is_empty() {
@@ -402,59 +402,55 @@ impl Preview {
                 (None, _) => index,
                 (
                     Some(Action::Navigate(next)),
-                    Command::First | Command::Last | Command::Next | Command::Previous,
+                    Run(Input::First | Input::Last | Input::Next | Input::Previous),
                 ) => *next,
                 _ => break,
             };
             match command {
-                Command::Scroll(key) => {
-                    use egui::Key;
+                Run(Input::ScrollPreview { up, page }) => {
                     let distance = imageviewer_core::layout::preview_scroll_step(
                         available,
                         self.view.size(size) * scale,
-                        matches!(key, Key::PageUp | Key::PageDown),
+                        page,
                     );
-                    self.view.offset.y += if matches!(key, Key::ArrowUp | Key::PageUp) {
-                        distance
-                    } else {
-                        -distance
-                    };
+                    self.view.offset.y += if up { distance } else { -distance };
                 }
-                Command::View(change) => {
-                    let anchor = response.hover_pos().unwrap_or(rect.center()) - rect.center();
-                    if matches!(change, Change::Mode(_))
-                        || matches!(self.content, Content::Image { .. })
-                    {
-                        let scale = self.view.scale(settings.mode, size, available);
-                        self.view.change(change, &mut settings.mode, scale, anchor);
-                    }
-                }
-                Command::Back => action = Some(Action::ClosePreview),
-                Command::First => action = Some(Action::Navigate(0)),
-                Command::Last => action = Some(Action::Navigate(count - 1)),
-                Command::Next if index + 1 < count => action = Some(Action::Navigate(index + 1)),
-                Command::Previous if index > 0 => action = Some(Action::Navigate(index - 1)),
-                Command::Next => self.notice = Some(Notice::feedback("已经是最后一张")),
-                Command::Previous => self.notice = Some(Notice::feedback("已经是第一张")),
-                Command::Fullscreen => self.toggle_fullscreen(&ctx, fullscreen),
-                Command::Play => {
+                Run(Input::Close) => action = Some(Action::ClosePreview),
+                Run(Input::First) => action = Some(Action::Navigate(0)),
+                Run(Input::Last) => action = Some(Action::Navigate(count - 1)),
+                Run(Input::Next) if index + 1 < count => action = Some(Action::Navigate(index + 1)),
+                Run(Input::Previous) if index > 0 => action = Some(Action::Navigate(index - 1)),
+                Run(Input::Next) => self.notice = Some(Notice::feedback("已经是最后一张")),
+                Run(Input::Previous) => self.notice = Some(Notice::feedback("已经是第一张")),
+                Run(Input::Fullscreen) => self.toggle_fullscreen(&ctx, fullscreen),
+                Run(Input::Slideshow) => {
                     self.slideshow = if self.slideshow.playing() {
                         Slideshow::Stopped
                     } else {
                         Slideshow::Playing { since: None }
                     }
                 }
-                Command::Copy => {
+                Command::Copy(_) => {
                     ctx.copy_text(path.to_string_lossy().into_owned());
                     self.notice = Some(Notice::feedback("已复制图片路径"));
                 }
-                Command::Help => action = Some(Action::Help),
-                Command::SetTheme(theme) => action = Some(Action::SetTheme(theme)),
-                Command::Loop => settings.looping = !settings.looping,
-                Command::Interval(seconds) => settings.seconds = seconds.into(),
-                Command::CustomInterval => action = Some(Action::CustomInterval),
-                Command::Reveal => action = Some(Action::Reveal(path.to_owned())),
-                Command::Trash => action = Some(Action::Trash(path.to_owned())),
+                Run(Input::Help(_)) => action = Some(Action::Help),
+                Run(Input::SetTheme(theme)) => action = Some(Action::SetTheme(theme)),
+                Run(Input::Loop) => settings.looping = !settings.looping,
+                Run(Input::Interval(seconds)) => settings.seconds = seconds.into(),
+                Run(Input::CustomInterval) => action = Some(Action::CustomInterval),
+                Run(Input::Reveal) => action = Some(Action::Reveal(path.to_owned())),
+                Run(Input::Trash) => action = Some(Action::Trash(path.to_owned())),
+                Run(input) => {
+                    if let Some(change) =
+                        input.view_change(matches!(self.content, Content::Image { .. }))
+                    {
+                        let anchor = response.hover_pos().unwrap_or(rect.center()) - rect.center();
+                        let scale = self.view.scale(settings.mode, size, available);
+                        self.view.change(change, &mut settings.mode, scale, anchor);
+                    }
+                }
+                Command::Label | Command::Show(_) => {}
             }
         }
         self.draw(ui, rect, settings.mode, size, bars);

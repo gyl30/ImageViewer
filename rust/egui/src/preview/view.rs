@@ -2,7 +2,9 @@ use eframe::egui::{
     Color32, ColorImage, Context, Mesh, Rect, TextureHandle, TextureId, TextureOptions,
     epaint::Vertex,
 };
-pub use imageviewer_core::view::{Change, Mode, View};
+#[cfg(test)]
+use imageviewer_core::view::Change;
+pub use imageviewer_core::view::{Mode, View};
 use imageviewer_core::{media::RgbaImage, view::Region};
 
 pub(super) enum PreviewTexture {

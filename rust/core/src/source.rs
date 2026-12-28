@@ -97,23 +97,26 @@ mod tests {
         #[test]
         fn snapshot_selection_matches_first_surviving_path(
             ids in prop::collection::vec(0usize..24, 0..64),
-            actions in prop::collection::vec((0usize..24, any::<bool>()), 1..48),
+            actions in prop::collection::vec((0usize..24, 0u8..3), 1..48),
         ) {
             let source = Source::Snapshot((0..24).map(photo).collect());
             let mut catalog = Catalog::default();
             catalog.extend(ids.iter().copied().map(photo));
             let mut expected = ids;
-            for (id, delete) in actions {
+            for (id, op) in actions {
                 let index = expected.iter().position(|&v| v == id);
                 prop_assert_eq!(source.gallery_index(&catalog, id), index);
-                if delete {
+                if op == 1 {
+                    catalog.extend([photo(id)]);
+                    expected.push(id);
+                } else if op == 2 {
                     prop_assert_eq!(catalog.remove(&photo(id).path), index);
                     if let Some(i) = index {
                         expected.remove(i);
                     }
-                    prop_assert_eq!(source.gallery_index(&catalog, id),
-                        expected.iter().position(|&v| v == id));
                 }
+                prop_assert_eq!(source.gallery_index(&catalog, id),
+                    expected.iter().position(|&v| v == id));
             }
         }
 

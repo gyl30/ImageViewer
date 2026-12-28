@@ -7,7 +7,7 @@ proptest! {
     fn gallery_and_preview_agree_on_generated_photos(
         format in prop::sample::select(vec![
             ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::Bmp,
-            ImageFormat::Gif, ImageFormat::WebP,
+            ImageFormat::Gif, ImageFormat::WebP, ImageFormat::Tiff, ImageFormat::Ico, ImageFormat::Pnm,
         ]),
         (width, height) in (1u32..=64, 1u32..=64),
         side in 1u32..=64,

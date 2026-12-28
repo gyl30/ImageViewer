@@ -5,16 +5,7 @@ use gpui::{
 use imageviewer_core::theme::Theme;
 
 pub fn available(window: &Window, custom: bool, theme: Theme) -> f32 {
-    let reserved = if !custom {
-        0.
-    } else {
-        match theme {
-            Theme::Mac => 66.,
-            Theme::Xp => 88.,
-            _ => 112.,
-        }
-    };
-    (f32::from(window.viewport_size().width) - reserved - 14.).max(0.)
+    theme.toolbar_width(window.viewport_size().width.into(), custom)
 }
 
 pub fn gradient(top: u32, bottom: u32) -> Background {

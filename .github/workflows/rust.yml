@@ -29,13 +29,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libgl1-mesa-dev libgtk-4-dev libfontconfig1-dev libxfixes-dev mesa-vulkan-drivers \
-            fonts-noto-cjk zenity xvfb xauth x11-utils xdotool xclip i3-wm imagemagick python3 python3-dbus at-spi2-core dbus-daemon libz3-dev \
+            fonts-noto-cjk zenity xvfb xauth x11-utils xdotool xclip i3-wm imagemagick python3 python3-dbus at-spi2-core dbus-daemon libz3-dev z3 \
             zlib1g-dev qt6-base-dev qt6-svg-dev qt6-image-formats-plugins rpm rpm2cpio cpio desktop-file-utils netpbm
-      - name: 验证布局、选图和缩放的数学模型
+      - name: 验证布局、选图、缩放和交互的数学模型
         if: runner.os == 'Linux'
         run: |
           c++ -std=c++17 tools/verify_invariants.cc -lz3 -o "$RUNNER_TEMP/verify-invariants"
           "$RUNNER_TEMP/verify-invariants"
+          z3 tools/verify_interactions.smt2 > "$RUNNER_TEMP/interactions"
+          for i in {1..7}; do printf 'sat\nunsat\n'; done | diff -u - "$RUNNER_TEMP/interactions"
       - name: 检查格式
         if: runner.os == 'Linux'
         run: cargo fmt --all --check

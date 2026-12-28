@@ -263,11 +263,9 @@ impl App {
             } else {
                 self.viewer.toolbar(
                     preview,
-                    frame::available(
-                        size.width,
-                        preview && self.viewer.fullscreen(),
-                        self.viewer.theme(),
-                    ),
+                    self.viewer
+                        .theme()
+                        .toolbar_width(size.width, !(preview && self.viewer.fullscreen())),
                 )
             };
             match navigate_focused(&items, popup.map(|p| p.menu), focus, key, mods.shift()) {

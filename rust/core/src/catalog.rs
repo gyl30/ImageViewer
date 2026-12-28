@@ -8,7 +8,7 @@ use icu_collator::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, RefCell},
     collections::HashSet,
     hash::BuildHasher,
     path::{Path, PathBuf},
@@ -188,7 +188,33 @@ pub struct Catalog {
     photos: Vec<Photo>,
     pub state: State,
     selected_size: Cell<Option<(usize, u64)>>,
-    positions: OnceCell<(DefaultHashBuilder, HashTable<usize>)>,
+    positions: RefCell<Positions>,
+}
+
+// 只在查询时补齐新批次。重复路径只占一个槽，因此不能用表长推断已索引的前缀。
+#[derive(Default)]
+struct Positions {
+    hasher: DefaultHashBuilder,
+    table: HashTable<usize>,
+    indexed: usize,
+}
+
+impl Positions {
+    fn find(&mut self, photos: &[Photo], path: &Path) -> Option<usize> {
+        let hash = |&i: &usize| self.hasher.hash_one(&photos[i].path);
+        if self.indexed < photos.len() {
+            self.table.reserve(photos.len() - self.indexed, hash);
+            for i in self.indexed..photos.len() {
+                self.table
+                    .entry(hash(&i), |&j| photos[i].path == photos[j].path, hash)
+                    .or_insert(i);
+            }
+            self.indexed = photos.len();
+        }
+        self.table
+            .find(self.hasher.hash_one(path), |&i| photos[i].path == path)
+            .copied()
+    }
 }
 
 impl Catalog {
@@ -246,7 +272,6 @@ impl Catalog {
             match stream.messages.try_recv() {
                 Ok(Batch::Prepared(count)) => *expected = count,
                 Ok(Batch::Images(images)) => {
-                    self.positions.take();
                     self.photos
                         .extend(images.into_iter().filter(|p| !removed.contains(&p.path)));
                 }
@@ -260,28 +285,7 @@ impl Catalog {
     }
 
     pub fn index(&self, path: &Path) -> Option<usize> {
-        // 扫描期间批次频繁追加，避免反复建表。索引只保存位置，不复制路径。
-        if matches!(self.state, State::Scanning { .. }) {
-            return self.photos.iter().position(|p| p.path == path);
-        }
-        let (hasher, table) = self.positions.get_or_init(|| {
-            let hasher = DefaultHashBuilder::default();
-            let mut table = HashTable::with_capacity(self.photos.len());
-            let hash = |&i: &usize| hasher.hash_one(&self.photos[i].path);
-            for i in 0..self.photos.len() {
-                table
-                    .entry(
-                        hash(&i),
-                        |&j| self.photos[i].path == self.photos[j].path,
-                        hash,
-                    )
-                    .or_insert(i);
-            }
-            (hasher, table)
-        });
-        table
-            .find(hasher.hash_one(path), |&i| self.photos[i].path == path)
-            .copied()
+        self.positions.borrow_mut().find(&self.photos, path)
     }
 
     pub fn remove(&mut self, path: &Path) -> Option<usize> {
@@ -299,7 +303,6 @@ impl Catalog {
 #[cfg(test)]
 impl Extend<Photo> for Catalog {
     fn extend<T: IntoIterator<Item = Photo>>(&mut self, iter: T) {
-        self.positions.take();
         self.photos.extend(iter);
     }
 }
@@ -326,6 +329,27 @@ mod tests {
             );
             assert_eq!(found, expected, "{key:?} descending={descending}");
             expected.reverse();
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn equal_name_paths_have_a_total_order(dirs in proptest::array::uniform3("[AaΖζ0-9中𐀀]{1,8}")) {
+            let [a, b, c] = dirs.map(|d| PathBuf::from(d).join("same.bmp"));
+            let ab = compare_paths(&a, &b);
+            proptest::prop_assert_eq!(ab, compare_paths(&b, &a).reverse());
+            proptest::prop_assert_eq!(ab.is_eq(), a == b);
+            if ab.is_le() && compare_paths(&b, &c).is_le() {
+                proptest::prop_assert!(compare_paths(&a, &c).is_le());
+            }
+        }
+
+        #[test]
+        fn sort_timestamps_match_qt_millisecond_precision(micros in -2_000_000i64..=2_000_000) {
+            let delta = Duration::from_micros(micros.unsigned_abs());
+            let epoch = SystemTime::UNIX_EPOCH;
+            let time = if micros < 0 { epoch - delta } else { epoch + delta };
+            proptest::prop_assert_eq!(modified_millis(time), i128::from(micros / 1000));
         }
     }
 
@@ -447,29 +471,40 @@ mod tests {
     #[test]
     fn queued_batch_cannot_restore_a_trashed_photo() {
         let worker = crate::worker::Worker::new("test-scan").unwrap();
-        let stream = worker.start(
-            || {},
-            |_, send| {
-                let photos = ["removed", "visible"].map(|path| Photo {
-                    path: path.into(),
-                    width: 1,
-                    height: 1,
-                    bytes: 1,
-                });
-                send(Batch::Images(photos.into()));
+        use proptest::prelude::*;
+        proptest!(|(ids in prop::collection::vec(0u8..8, 0..40), batch in 1usize..10, deleted in 0u8..8)| {
+            let mut paths = vec![deleted, (deleted + 1) % 8];
+            paths.extend(ids);
+            let queued = paths.clone();
+            let stream = worker.start(|| {}, move |_, send| {
+                for group in queued.chunks(batch) {
+                    let photos = group.iter().map(|id| Photo {
+                        path: id.to_string().into(), width: 1, height: 1, bytes: 1,
+                    }).collect();
+                    if !send(Batch::Images(photos)) { return; }
+                }
                 send(Batch::Finished(Duration::ZERO));
-            },
-        );
-        let mut catalog = Catalog::new("gallery".into(), stream);
-        assert_eq!(catalog.remove(Path::new("removed")), None);
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while matches!(catalog.state, State::Scanning { .. }) {
-            assert!(Instant::now() < deadline);
-            catalog.update();
-            std::thread::yield_now();
-        }
-        assert!(matches!(catalog.state, State::Ready(_)));
-        assert_eq!(catalog.photos.len(), 1);
-        assert_eq!(catalog.photos[0].path, Path::new("visible"));
+            });
+            let mut catalog = Catalog::new("gallery".into(), stream);
+            let removed = PathBuf::from(deleted.to_string());
+            prop_assert_eq!(catalog.remove(&removed), None);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while matches!(catalog.state, State::Scanning { .. }) {
+                prop_assert!(Instant::now() < deadline);
+                if catalog.update() {
+                    prop_assert_eq!(catalog.index(&removed), None);
+                    for (i, photo) in catalog.photos().iter().enumerate() {
+                        prop_assert_eq!(catalog.index(&photo.path), catalog.photos()[..=i].iter()
+                            .position(|p| p.path == photo.path));
+                    }
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            prop_assert!(matches!(catalog.state, State::Ready(_)));
+            let expected: Vec<_> = paths.into_iter().filter(|&id| id != deleted)
+                .map(|id| PathBuf::from(id.to_string())).collect();
+            prop_assert!(catalog.photos().iter().map(|p| &p.path).eq(&expected));
+        });
     }
 }

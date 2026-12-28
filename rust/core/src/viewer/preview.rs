@@ -18,14 +18,13 @@ pub(super) struct Preview {
     pub index: usize,
     pub playing: bool,
     pub focus_requested: bool,
-    pub last_page: Option<Instant>,
+    pub wheel: super::PageWheel,
     status: String,
     pub notice: Option<super::Notice>,
     frames: Option<Results<Result<Frame, String>>>,
     next_frame: Instant,
     slide_start: Option<Instant>,
     menu_open: bool,
-    wheel_remainder: f32,
     pub pointer: Option<[f32; 2]>,
     hint_at: Option<Instant>,
     view: View,
@@ -52,14 +51,13 @@ impl Preview {
             index,
             playing: false,
             focus_requested: false,
-            last_page: None,
+            wheel: Default::default(),
             status: String::new(),
             notice: None,
             frames: Some(frames),
             next_frame: Instant::now(),
             slide_start: None,
             menu_open: false,
-            wheel_remainder: 0.,
             pointer: None,
             hint_at: Some(Instant::now() + Duration::from_millis(200)),
             view: View::default(),
@@ -202,7 +200,7 @@ impl Preview {
     fn wheel(&mut self, dy: f32) -> Option<Action> {
         let overflow = self.view.size(self.original) * self.scale - self.viewport.size();
         if overflow.max_elem() > 0.5 {
-            self.wheel_remainder = 0.;
+            self.wheel.reset_motion();
             if overflow.y > 0.5 {
                 self.view.offset.y -= dy;
             } else {
@@ -211,36 +209,7 @@ impl Preview {
             return None;
         }
 
-        let now = Instant::now();
-        if self
-            .last_page
-            .is_some_and(|time| now.duration_since(time) < Duration::from_millis(150))
-        {
-            return None;
-        }
-        if self.wheel_remainder * dy < 0. {
-            self.wheel_remainder = 0.;
-        }
-        self.wheel_remainder += dy;
-        if self.wheel_remainder.abs() < 60. {
-            return None;
-        }
-        self.wheel_remainder = 0.;
-        self.last_page = Some(now);
-        Some(if dy > 0. {
-            Action::Next
-        } else {
-            Action::Previous
-        })
-    }
-
-    pub fn scroll_key(&self, direction: f32, page: bool) -> Action {
-        let distance = crate::layout::preview_scroll_step(
-            self.viewport.size(),
-            self.view.size(self.original) * self.scale,
-            page,
-        );
-        Action::Pan(0., direction * distance)
+        self.wheel.turn(dy, Instant::now())
     }
 
     pub fn input(&mut self, action: Action, settings: &mut PreviewSettings) -> Option<Action> {
@@ -256,24 +225,20 @@ impl Preview {
                 return None;
             }
             Wheel(dy) if dy.is_finite() && dy != 0. => return self.wheel(dy),
-            Original => Change::Mode(Mode::Actual),
-            Fit => Change::Mode(Mode::Fit),
-            FitWidth => Change::Mode(Mode::Width),
-            _ if self.image.is_none() => return None,
-            Pan(x, y) => {
-                self.wheel_remainder = 0.;
+            ScrollPreview { up, page } => {
+                let step = crate::layout::preview_scroll_step(
+                    self.viewport.size(),
+                    self.view.size(self.original) * self.scale,
+                    page,
+                );
+                return Some(Pan(0., if up { step } else { -step }));
+            }
+            Pan(x, y) if self.image.is_some() => {
+                self.wheel.reset_motion();
                 self.view.offset += vec2(x, y);
                 return None;
             }
-            Zoom(factor) | ZoomAt(factor, _) if factor.is_finite() && factor > 0. => {
-                Change::Zoom(factor)
-            }
-            ToggleFit(_) => Change::ToggleSize,
-            RotateLeft => Change::Left,
-            RotateRight => Change::Right,
-            FlipH => Change::Horizontal,
-            FlipV => Change::Vertical,
-            _ => return None,
+            _ => action.view_change(self.image.is_some())?,
         };
         if matches!(
             change,
@@ -320,4 +285,26 @@ fn oriented(mut pixels: RgbaImage, view: &View) -> RgbaImage {
         }
     }
     pixels
+}
+
+impl Action {
+    /// 加载期间也允许改变显示模式，变换像素则必须等到首帧到达。
+    pub fn view_change(&self, loaded: bool) -> Option<Change> {
+        use Action::*;
+        Some(match *self {
+            Original => Change::Mode(Mode::Actual),
+            Fit => Change::Mode(Mode::Fit),
+            FitWidth => Change::Mode(Mode::Width),
+            _ if !loaded => return None,
+            Zoom(factor) | ZoomAt(factor, _) if factor.is_finite() && factor > 0. => {
+                Change::Zoom(factor)
+            }
+            ToggleFit(_) => Change::ToggleSize,
+            RotateLeft => Change::Left,
+            RotateRight => Change::Right,
+            FlipH => Change::Horizontal,
+            FlipV => Change::Vertical,
+            _ => return None,
+        })
+    }
 }

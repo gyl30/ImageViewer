@@ -64,6 +64,45 @@ fn changed_animation_stops_before_sending_stale_frames() {
 
 proptest::proptest! {
     #[test]
+    fn file_size_rounding_is_nearest_with_ties_up(bytes in proptest::prop_oneof![
+        0u64..2_097_153, proptest::num::u64::ANY
+    ]) {
+        let text = crate::file_size(bytes);
+        if bytes < 1024 {
+            proptest::prop_assert_eq!(text, format!("{bytes} B"));
+        } else {
+            let (unit, divisor, digits) = if bytes < 1_048_576 { ("KB", 1024, 1) } else { ("MB", 1_048_576, 2) };
+            let (number, label) = text.split_once(' ').unwrap();
+            proptest::prop_assert_eq!(label, unit);
+            proptest::prop_assert_eq!(number.split_once('.').unwrap().1.len(), digits);
+            let scaled = number.replace('.', "").parse::<i128>().unwrap();
+            let error = scaled * divisor - i128::from(bytes) * 10i128.pow(digits as u32);
+            proptest::prop_assert!(-divisor < 2 * error && 2 * error <= divisor);
+        }
+    }
+
+    #[test]
+    fn gif_delays_match_qt_for_each_frame(ticks in proptest::collection::vec(0u16..=30, 2..9)) {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("animation.gif");
+        let mut encoder = image::codecs::gif::GifEncoder::new(File::create(&path)?);
+        for (i, &tick) in ticks.iter().enumerate() {
+            encoder.encode_frame(image::Frame::from_parts(
+                RgbaImage::from_pixel(2, 2, image::Rgba([i as u8, 0, 0, 255])), 0, 0,
+                image::Delay::from_numer_denom_ms(u32::from(tick) * 10, 1),
+            )).unwrap();
+        }
+        drop(encoder);
+        let mut delays = Vec::new();
+        full_preview(&path, |frame| {
+            delays.push(frame.delay.unwrap().as_millis());
+            delays.len() <= ticks.len()
+        }).unwrap();
+        let expected: Vec<_> = ticks.iter().map(|&t| if t <= 1 { 100 } else { u128::from(t) * 10 }).collect();
+        proptest::prop_assert_eq!(delays, expected);
+    }
+
+    #[test]
     fn png_metadata_and_literal_filename(
         stem in "[a-zA-Z0-9%&,中_ ]{1,16}",
         make in "[A-Z][a-z]{1,6}",

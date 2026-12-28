@@ -99,6 +99,8 @@ fn classic_theme<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Th
     Ok(Theme::deserialize(value).ok().filter(|t| t.is_classic()))
 }
 
+const RECENT_LIMIT: usize = 10;
+
 impl Settings {
     pub fn theme(&self) -> Theme {
         self.classic_theme
@@ -146,8 +148,20 @@ impl Settings {
     }
 
     pub fn prune(&mut self) {
-        self.folders.retain(|path| path.is_dir());
-        self.images.retain(|path| path.is_file());
+        fn clean(paths: &mut Vec<PathBuf>, valid: fn(&Path) -> bool) {
+            let mut recent = Vec::new();
+            for path in paths.drain(..) {
+                if !recent.contains(&path) && valid(&path) {
+                    recent.push(path);
+                    if recent.len() == RECENT_LIMIT {
+                        break;
+                    }
+                }
+            }
+            *paths = recent;
+        }
+        clean(&mut self.folders, Path::is_dir);
+        clean(&mut self.images, Path::is_file);
     }
 
     pub fn remember(&mut self, path: &Path, folder: bool) {
@@ -164,7 +178,7 @@ impl Settings {
         .into();
         list.retain(|entry| entry != path);
         list.insert(0, path.into());
-        list.truncate(10);
+        list.truncate(RECENT_LIMIT);
     }
 
     pub fn rescan_folder(&mut self, root: &Path) -> Result<(), &'static str> {
@@ -340,22 +354,51 @@ mod tests {
     }
 
     #[test]
-    fn restoring_a_maximized_window_preserves_its_normal_bounds() {
-        let mut geometry = Geometry::default();
-        geometry.record([720., 480.], Some([-800., 70.]), false);
-        geometry.record([1920., 1080.], Some([0., 0.]), true);
-        let mut restored: Geometry =
-            serde_json::from_str(&serde_json::to_string(&geometry).unwrap()).unwrap();
-        restored.validate();
-        assert!(restored.maximized);
-        assert_eq!(restored.size, Some([720., 480.]));
-        restored.record([620., 260.], None, false);
-        assert_eq!(restored.size, Some([620., 260.]));
-        assert_eq!(restored.position, Some([-800., 70.]));
-        assert!(!restored.maximized);
+    fn imported_history_preserves_only_the_first_ten_distinct_live_targets_per_kind() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..12 {
+            fs::create_dir(root.path().join(format!("dir{i}"))).unwrap();
+            fs::write(root.path().join(format!("file{i}")), []).unwrap();
+        }
+        proptest!(|(ids in prop::collection::vec(0usize..15, 0..45))| {
+            let paths = |kind: &str| ids.iter().map(|i| root.path().join(format!("{kind}{i}"))).collect();
+            let mut settings = Settings { folders: paths("dir"), images: paths("file"), ..Default::default() };
+            settings.folders.insert(0, root.path().join("file0"));
+            settings.images.insert(0, root.path().join("dir0"));
+            let mut live = Vec::new();
+            for &id in &ids {
+                if id < 12 && !live.contains(&id) { live.push(id); }
+            }
+            let expected: Vec<_> = ["dir", "file"].into_iter().flat_map(|kind|
+                live.iter().take(10).map(move |id| format!("{kind}{id}"))).collect();
+            for _ in 0..2 {
+                settings.prune();
+                prop_assert!(settings.recent().map(|p| p.file_name().unwrap().to_string_lossy()).eq(expected.iter().map(String::as_str)));
+            }
+        });
     }
 
     proptest! {
+        #[test]
+        fn restoring_a_maximized_window_preserves_its_normal_bounds(
+            w in 420u16..=32768, h in 260u16..=32768, x in -65536i32..=65536, y in -65536i32..=65536,
+            widths in prop::collection::vec(0u16..=65535, 1..15),
+        ) {
+            let mut geometry = Geometry::default();
+            let size = [w.into(), h.into()];
+            let pos = Some([x as f32, y as f32]);
+            geometry.record(size, pos, false);
+            for width in widths { geometry.record([width.into(), 1080.], Some([0., 0.]), true); }
+            let mut restored: Geometry = serde_json::from_slice(&serde_json::to_vec(&geometry).unwrap()).unwrap();
+            restored.validate();
+            prop_assert!(restored.maximized);
+            prop_assert_eq!(restored.size, Some(size));
+            restored.record([620., 260.], None, false);
+            prop_assert_eq!(restored.size, Some([620., 260.]));
+            prop_assert_eq!(restored.position, pos);
+            prop_assert!(!restored.maximized);
+        }
+
         #[test]
         fn recent_lists_are_separate_bounded_and_most_recent_first(
             history in prop::collection::vec((0u8..20, any::<bool>()), 0..80)

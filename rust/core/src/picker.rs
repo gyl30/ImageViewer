@@ -313,6 +313,45 @@ mod tests {
     }
 
     #[test]
+    fn navigation_always_shows_the_accepted_path() {
+        use proptest::prelude::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut picker = Picker::new(dir.path()).unwrap();
+        loaded(&mut picker);
+        let picker = std::cell::RefCell::new(picker);
+        proptest!(|(count in 0usize..55, keys in prop::collection::vec(0usize..8, 1..50))| {
+            let mut picker = picker.borrow_mut();
+            picker.apply(Pick::Clear);
+            let path = |i| dir.path().join(format!("{i:02}\n.jpg"));
+            picker.entries = (0..count).map(|i| Entry { path: path(i), folder: false }).collect();
+            let mut cursor: Option<usize> = None;
+            for k in keys {
+                let key = ["home", "end", "up", "down", "pageup", "pagedown", "page_up", "page_down"][k];
+                let action = picker.key(key).unwrap();
+                picker.apply(action);
+                let page = cursor.unwrap_or_default() / PAGE;
+                cursor = match k {
+                    _ if count == 0 => None,
+                    0 => Some(0),
+                    1 => Some(count - 1),
+                    2 => cursor.unwrap_or(count).checked_sub(1),
+                    3 => Some(cursor.map_or(0, |i| (i+1).min(count-1))),
+                    4 | 6 if page > 0 => Some((page-1)*PAGE),
+                    5 | 7 if page+1 < count.div_ceil(PAGE) => Some((page+1)*PAGE),
+                    _ => cursor,
+                };
+                let expected = cursor.map_or_else(|| dir.path().to_owned(), path);
+                prop_assert_eq!(picker.apply(Pick::Accept), Some(expected));
+                let rows: Vec<_> = picker.rows().collect();
+                prop_assert!(rows.len() <= PAGE);
+                prop_assert!(rows.iter().all(|row| !row.label.contains(char::is_control)));
+                prop_assert!(rows.iter().filter(|row| row.selected).map(|row| row.action)
+                    .eq(cursor.map(Pick::Click)));
+            }
+        });
+    }
+
+    #[test]
     fn filters_and_pages_preserve_the_exact_selected_path() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
