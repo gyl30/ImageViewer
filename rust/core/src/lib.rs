@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod icons;
 pub mod layout;
 pub mod media;
+pub mod picker;
 pub mod platform;
 pub mod source;
 pub mod theme;

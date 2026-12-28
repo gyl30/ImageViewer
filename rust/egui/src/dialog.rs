@@ -1,23 +1,14 @@
 use crate::{Action, catalog::name};
 use eframe::egui::{self, Context, Ui};
+use imageviewer_core::picker::Picker;
 use std::{
-    future::Future,
     path::{Path, PathBuf},
-    pin::Pin,
-    sync::{Arc, mpsc},
-    task::{Poll, Wake, Waker},
+    sync::mpsc,
+    time::Duration,
 };
 
-struct Repaint(Context);
-
-impl Wake for Repaint {
-    fn wake(self: Arc<Self>) {
-        self.0.request_repaint_of(egui::ViewportId::ROOT);
-    }
-}
-
 pub enum Dialog {
-    Picker(Pin<Box<dyn Future<Output = Option<rfd::FileHandle>>>>),
+    Picker(Box<Picker>),
     Help { offset: f32 },
     Interval { seconds: String, initial: bool },
     Confirm { path: PathBuf, initial: bool },
@@ -26,20 +17,10 @@ pub enum Dialog {
 }
 
 impl Dialog {
-    pub fn picker(last_dir: &Path, folder: bool) -> Self {
-        let mut dialog = rfd::AsyncFileDialog::new();
-        if !last_dir.as_os_str().is_empty() {
-            dialog = dialog.set_directory(last_dir);
-        }
-        if folder {
-            Self::Picker(Box::pin(dialog.set_title("打开文件夹").pick_folder()))
-        } else {
-            Self::Picker(Box::pin(
-                dialog
-                    .set_title("打开图片")
-                    .add_filter("图片", crate::media::FILE_EXTENSIONS)
-                    .pick_file(),
-            ))
+    pub fn picker(last_dir: &Path) -> Self {
+        match Picker::new(last_dir) {
+            Ok(picker) => Self::Picker(Box::new(picker)),
+            Err(e) => Self::Error(format!("无法打开选择窗口，{e}")),
         }
     }
 
@@ -64,23 +45,7 @@ impl Dialog {
             ui.spacing_mut().item_spacing.y = 10.;
             ui.add_space(6.);
             match self {
-                Self::Picker(dialog) => {
-                    let waker = Waker::from(Arc::new(Repaint(ctx.clone())));
-                    return match dialog
-                        .as_mut()
-                        .poll(&mut std::task::Context::from_waker(&waker))
-                    {
-                        Poll::Ready(Some(file)) => Some(Action::Open(file.path().to_owned())),
-                        Poll::Ready(None) => Some(Action::Dismiss),
-                        Poll::Pending => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("正在选择路径…");
-                            });
-                            None
-                        }
-                    };
-                }
+                Self::Picker(dialog) => return choose(ui, dialog),
                 Self::Moving(rx) => {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -177,7 +142,7 @@ impl Dialog {
             ui.add_space(6.);
             result
         });
-        if !matches!(self, Self::Picker(_) | Self::Moving(_)) && modal.should_close() {
+        if !matches!(self, Self::Moving(_)) && modal.should_close() {
             Some(Action::Dismiss)
         } else {
             modal.inner
@@ -194,7 +159,7 @@ fn shortcuts(ui: &mut Ui, preview: bool, offset: &mut f32) -> bool {
     let rect = ui.ctx().content_rect();
     let width = (rect.width() - 54.).clamp(210., 580.);
     ui.set_width(width);
-    if window::dialog_title(ui) {
+    if window::dialog_title(ui, "快捷键") {
         return true;
     }
     let height = (rect.height() - 178.).clamp(80., 760.);
@@ -282,4 +247,82 @@ fn shortcuts(ui: &mut Ui, preview: bool, offset: &mut f32) -> bool {
             *offset = result.state.offset.y;
         });
     false
+}
+
+fn choose(ui: &mut Ui, picker: &mut Picker) -> Option<Action> {
+    use egui::{Button, Key};
+    let rect = ui.ctx().content_rect();
+    ui.set_width((rect.width() - 48.).clamp(220., 580.));
+    if crate::ui::window::dialog_title(ui, "打开图片或文件夹") {
+        return Some(Action::Dismiss);
+    }
+    picker.poll();
+    let key = ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Key {
+                key, pressed: true, ..
+            } => picker.key(&key.name().to_ascii_lowercase()),
+            _ => None,
+        })
+    });
+    if let Some(key) = key
+        && let Some(path) = picker.apply(key)
+    {
+        return Some(Action::Open(path));
+    }
+    if picker.busy() {
+        ui.ctx().request_repaint_after(Duration::from_millis(20));
+    }
+    let mut input = None;
+    ui.add(egui::Label::new(picker.heading()).truncate());
+    ui.horizontal_wrapped(|ui| {
+        for item in picker.navigation() {
+            if ui
+                .add(Button::selectable(item.selected, item.label))
+                .clicked()
+            {
+                input = Some(item.action);
+            }
+        }
+    });
+    let height = (rect.height() - 210.).clamp(60., 290.);
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| {
+            ui.set_min_height(height);
+            ui.spacing_mut().item_spacing.y = 1.;
+            for item in picker.rows() {
+                let row = ui.add(
+                    Button::selectable(item.selected, item.label)
+                        .truncate()
+                        .min_size(egui::vec2(ui.available_width(), 26.)),
+                );
+                if item.selected && key.is_some() {
+                    row.scroll_to_me(None);
+                }
+                if row.clicked() {
+                    input = Some(item.action);
+                }
+            }
+        });
+    let mut cancel = false;
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        for &(accept, label) in picker.buttons().iter().rev() {
+            if ui.button(label).clicked() {
+                if accept {
+                    input = Some(imageviewer_core::picker::Pick::Accept);
+                } else {
+                    cancel = true;
+                }
+            }
+        }
+    });
+    if cancel || ui.input(|i| i.key_pressed(Key::Escape)) {
+        return Some(Action::Dismiss);
+    }
+    if let Some(input) = input {
+        ui.ctx().request_repaint();
+        return picker.apply(input).map(Action::Open);
+    }
+    None
 }

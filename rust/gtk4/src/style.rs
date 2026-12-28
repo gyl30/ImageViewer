@@ -71,5 +71,7 @@ pub fn apply(provider: &gtk::CssProvider, theme: Theme) {
         scrollbar slider {{background: #{scrollbar:06x};}}
         scrollbar slider:hover {{background: #{accent:06x};}}
         {classic}
+        button.picker {{padding: 3px 8px; min-height: 22px;}}
+        button.picker.selected {{background: #{accent:06x}; color: #{on_accent:06x};}}
     "));
 }

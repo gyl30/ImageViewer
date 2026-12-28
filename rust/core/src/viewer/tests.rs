@@ -61,8 +61,7 @@ fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
             .map(|t| t.label.as_str())
             .collect::<Vec<_>>(),
         [
-            "打开文件夹",
-            "打开图片",
+            "打开…",
             "最近打开",
             "排序",
             "主题",
@@ -762,7 +761,7 @@ fn invalid_focus_does_not_activate_the_first_item() {
     let mut viewer = gallery();
     viewer.dispatch(Preview(0));
     let bar = viewer.toolbar(true, 420.);
-    for command in [Command::Run(Previous), Command::Label, Command::Run(Folder)] {
+    for command in [Command::Run(Previous), Command::Label, Command::Run(Choose)] {
         assert_eq!(
             navigate_focused(&bar, None, Some(&command), "return", false),
             Navigation::Dismiss
@@ -999,18 +998,19 @@ fn gallery_navigation_reserves_only_the_scrollbar() {
 fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
     let mut v = gallery();
     let toolbar = v.toolbar(false, 440.);
-    assert_eq!(toolbar.len(), 1);
-    assert_eq!(toolbar[0].label, "ImageViewer");
+    assert_eq!(toolbar.len(), 2);
+    assert_eq!(toolbar[0].command, Command::Run(Choose));
+    assert_eq!(toolbar[1].label, "ImageViewer");
     let menu = v.menu(Menu::Background, false);
     assert!(menu.iter().any(|t| t.command == Command::Run(Help(false))));
     assert!(menu.iter().any(|t| t.command == Command::Show(Menu::Sort)));
     assert_eq!(
-        navigate_controls(&menu, Some(Menu::Background), Some(4), "right", false),
+        navigate_controls(&menu, Some(Menu::Background), Some(3), "right", false),
         Navigation::Activate(Command::Show(Menu::Themes))
     );
     v.dispatch(Help(false));
     let rows: Vec<_> = v.dialog().unwrap().rows().unwrap().collect();
-    assert!(rows.contains(&("图库", "打开图片", "Ctrl+Shift+O")));
+    assert!(rows.contains(&("图库", "打开图片或文件夹", "Ctrl+O")));
     assert!(rows.contains(&("预览", "幻灯片", "F5")));
     assert!(rows.contains(&("通用", "打开右键菜单", "Shift+F10")));
     v.dialog_key(false, "escape");
@@ -1228,13 +1228,13 @@ fn keyboard_context_always_offers_the_window_menu() {
         );
     }
     let tools = v.toolbar(false, 420.);
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
     assert_eq!(
-        tools[1].command,
+        tools[2].command,
         Command::Copy(Some(fixtures().join("color.jpg")))
     );
     assert_eq!(
-        tools[2].command,
+        tools[3].command,
         Command::Run(RevealPath(fixtures().join("color.jpg")))
     );
 }
@@ -1294,4 +1294,67 @@ fn resort_uses_gallery_folder_without_reordering_history() {
     wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
     assert_eq!(v.settings.last_dir, fixtures());
     assert!(v.settings.recent().eq(&before));
+}
+
+#[test]
+fn chooser_only_updates_history_on_confirmation() {
+    use crate::picker::Pick as Input;
+    let dir = tempfile::tempdir().unwrap();
+    let album = dir.path().join("旅行相册");
+    std::fs::create_dir(&album).unwrap();
+    let image = album.join("山景.JPG");
+    std::fs::copy(fixtures().join("color.jpg"), &image).unwrap();
+    let mut v = Viewer::with_settings(
+        Settings {
+            last_dir: dir.path().to_owned(),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let loaded = |v: &mut Viewer| {
+        v.dialog()
+            .and_then(Dialog::picker)
+            .is_some_and(|p| !p.busy())
+    };
+    assert_eq!(
+        v.menu(Menu::Background, false)[0].command,
+        Command::Run(Choose)
+    );
+    for shift in [false, true] {
+        assert!(v.key("o", true, shift, false, false));
+        wait_for(&mut v, loaded);
+        v.dispatch(Pick(Input::Click(0)));
+        v.dispatch(Pick(Input::Click(0)));
+        wait_for(&mut v, loaded);
+        assert!(
+            v.dialog()
+                .unwrap()
+                .picker()
+                .unwrap()
+                .rows()
+                .next()
+                .unwrap()
+                .label
+                .ends_with("山景.JPG")
+        );
+        v.dialog_key(false, "escape");
+        assert!(v.settings.recent().next().is_none());
+        assert_eq!(v.settings.last_dir, dir.path());
+        assert!(!v.has_preview());
+    }
+    v.dispatch(Choose);
+    wait_for(&mut v, loaded);
+    v.dialog_key(false, "home");
+    v.dialog_key(false, "enter");
+    wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+    assert_eq!(v.catalog.root, album);
+    assert_eq!(v.settings.last_dir, album);
+    v.dispatch(Choose);
+    wait_for(&mut v, loaded);
+    v.dialog_key(false, "end");
+    v.dispatch(Respond(true));
+    assert_eq!(v.current(true), Some(image.as_path()));
+    assert_eq!(v.settings.images, [image]);
+    assert_eq!(v.settings.folders, [album]);
 }

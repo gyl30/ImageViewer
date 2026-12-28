@@ -200,7 +200,7 @@ fn controls(ui: &mut Ui, theme: Theme) {
     }
 }
 
-pub fn dialog_title(ui: &mut Ui) -> bool {
+pub fn dialog_title(ui: &mut Ui, title: &str) -> bool {
     let theme = active_theme(ui.ctx());
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 32.),
@@ -215,13 +215,17 @@ pub fn dialog_title(ui: &mut Ui) -> bool {
                 ui.painter().text(
                     ui.max_rect().center(),
                     egui::Align2::CENTER_CENTER,
-                    "快捷键",
+                    title,
                     egui::FontId::proportional(15.),
                     ui.visuals().text_color(),
                 );
                 close
             } else {
-                ui.strong("快捷键");
+                ui.label(
+                    egui::RichText::new(title)
+                        .strong()
+                        .color(ui.visuals().text_color()),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(5.);
                     window_button(ui, theme, icons::CLOSE, "关闭")

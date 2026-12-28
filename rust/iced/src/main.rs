@@ -203,7 +203,7 @@ impl App {
         mods: keyboard::Modifiers,
     ) -> Option<Task<Message>> {
         if let Some(dialog) = self.viewer.dialog() {
-            if dialog.preview != preview {
+            if dialog.preview != preview || dialog.picker().is_some() {
                 return None;
             }
             let window = if preview {

@@ -101,8 +101,8 @@ impl Card {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Open(PathBuf),
-    Folder,
-    File,
+    Choose,
+    Pick(crate::picker::Pick),
     Recent(usize),
     Sort(SortKey),
     Reverse,
@@ -251,11 +251,11 @@ impl Viewer {
     pub fn welcome(&self) -> Option<(&'static str, &'static str)> {
         match self.catalog.state {
             State::Scanning { .. } => None,
-            State::Welcome => Some((crate::theme::WELCOME, "打开文件夹")),
+            State::Welcome => Some((crate::theme::WELCOME, "打开…")),
             State::Ready(_) if self.catalog.photos().is_empty() => {
-                Some(("此文件夹没有可读取的图片", "打开其他文件夹"))
+                Some(("此文件夹没有可读取的图片", "打开…"))
             }
-            State::Failed => Some(("无法读取此文件夹", "打开其他文件夹")),
+            State::Failed => Some(("无法读取此文件夹", "打开…")),
             _ => None,
         }
     }
@@ -302,7 +302,7 @@ impl Viewer {
         let count = self.catalog.photos().len();
         let folder = name(&self.catalog.root);
         match &self.catalog.state {
-            State::Welcome => "打开文件夹，或按 Ctrl+O 开始浏览".into(),
+            State::Welcome => "按 Ctrl+O 打开图片或文件夹".into(),
             State::Scanning { .. } => format!("{folder} · 正在读取图片信息… {count} 张"),
             State::Failed => "无法读取文件夹".into(),
             State::Ready(_) if count == 0 => format!("{folder} · 此文件夹没有可读取的图片"),
@@ -354,6 +354,10 @@ impl Viewer {
     pub fn busy(&self) -> bool {
         matches!(self.catalog.state, State::Scanning { .. })
             || self.thumbs.busy()
+            || self
+                .dialog()
+                .and_then(Dialog::picker)
+                .is_some_and(crate::picker::Picker::busy)
             || self.notice.is_some()
             || self.preview.as_ref().is_some_and(Preview::busy)
     }
@@ -368,6 +372,7 @@ impl Viewer {
             gallery: catalog | self.thumbs.receive(Picture::thumbnail),
             preview: catalog && self.has_preview(),
         };
+        changed.gallery |= self.poll_picker();
         if self.notice.as_ref().is_some_and(|n| now >= n.until) {
             self.notice = None;
             changed = Updates {
@@ -569,28 +574,16 @@ impl Viewer {
 
     pub fn dispatch(&mut self, action: Action) {
         use Action::*;
-        if self.dialog.is_some() && !matches!(action, Respond(_) | Close) {
+        if self.dialog.is_some() && !matches!(action, Respond(_) | Pick(_) | Close) {
             return;
         }
         match action {
             Open(p) => self.open(p),
-            Folder | File => {
-                let mut dialog = rfd::FileDialog::new();
-                if self.settings.last_dir.is_dir() {
-                    dialog = dialog.set_directory(&self.settings.last_dir);
-                }
-                let path = if matches!(action, Folder) {
-                    dialog.set_title("打开文件夹").pick_folder()
-                } else {
-                    dialog
-                        .set_title("打开图片")
-                        .add_filter("图片", crate::media::FILE_EXTENSIONS)
-                        .pick_file()
-                };
-                if let Some(p) = path {
-                    self.open(p);
-                }
-            }
+            Choose => match crate::picker::Picker::new(&self.settings.last_dir) {
+                Ok(picker) => self.dialog = Some(Dialog::choose(picker)),
+                Err(e) => self.notify(false, format!("无法打开选择窗口，{e}")),
+            },
+            Pick(input) => self.pick(input),
             Recent(i) => {
                 self.settings.prune();
                 let path = self.settings.recent().nth(i).cloned();

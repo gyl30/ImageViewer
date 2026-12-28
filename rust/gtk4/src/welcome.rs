@@ -30,7 +30,7 @@ impl Welcome {
         open.set_halign(gtk::Align::Center);
         open.add_css_class("suggested-action");
         let send = queue.clone();
-        open.connect_clicked(move |_| send.action(Action::Folder));
+        open.connect_clicked(move |_| send.action(Action::Choose));
         root.append(&image);
         root.append(&title);
         root.append(&hint);

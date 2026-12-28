@@ -9,8 +9,7 @@ impl Viewer {
         }
         let action = match (key.as_str(), ctrl, shift) {
             ("o", true, _) if alt || preview => return false,
-            ("o", true, true) => File,
-            ("o", true, false) => Folder,
+            ("o", true, _) => Choose,
             ("left" | "arrowleft" | "backspace", _, _) if preview => Previous,
             ("right" | "arrowright" | "space" | " ", _, _) if preview => Next,
             ("home", _, _) if preview => First,

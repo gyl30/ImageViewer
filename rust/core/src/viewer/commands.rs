@@ -125,7 +125,10 @@ impl Controls<'_> {
     pub fn toolbar(&self, preview: bool, width: f32) -> Vec<Tool> {
         use Action::*;
         if !preview {
-            let mut items = vec![Tool::new("ImageViewer", Command::Label)];
+            let mut items = vec![
+                run("打开图片或文件夹", Choose).icon(icons::OPEN),
+                Tool::new("ImageViewer", Command::Label),
+            ];
             if let Some(path) = self.selected {
                 items.push(
                     Tool::new("复制图片路径", Command::Copy(Some(path.into())))
@@ -302,8 +305,7 @@ impl Controls<'_> {
                 run("移到回收站", TrashPath(path.into())).group(),
             ],
             Menu::Context | Menu::Background => vec![
-                run("打开文件夹", Folder),
-                run("打开图片", File),
+                run("打开…", Choose),
                 show("最近打开", Menu::Recent),
                 show("排序", Menu::Sort).group(),
                 show("主题", Menu::Themes),

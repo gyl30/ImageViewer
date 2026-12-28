@@ -1,16 +1,16 @@
 //! 模态操作只由发起窗口响应。删除确认期间锁定路径，Enter 默认取消。
 use super::{Action, Viewer, name, platform, shortcuts};
+use crate::picker::{Pick, Picker};
 use std::{path::PathBuf, time::Instant};
 
-#[derive(Debug)]
 enum Content {
+    Picker(Box<Picker>),
     Trash(PathBuf),
     TrashFailed(PathBuf),
     Shortcuts,
     Interval { value: String, selected: bool },
 }
 
-#[derive(Debug)]
 pub struct Dialog {
     pub preview: bool,
     pub alternate: bool,
@@ -18,6 +18,28 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    pub(super) fn choose(picker: Picker) -> Self {
+        Self {
+            preview: false,
+            alternate: true,
+            content: Content::Picker(Box::new(picker)),
+        }
+    }
+
+    pub fn picker(&self) -> Option<&Picker> {
+        match &self.content {
+            Content::Picker(picker) => Some(picker),
+            _ => None,
+        }
+    }
+
+    fn picker_mut(&mut self) -> Option<&mut Picker> {
+        match &mut self.content {
+            Content::Picker(picker) => Some(picker),
+            _ => None,
+        }
+    }
+
     pub(super) fn trash(preview: bool, path: PathBuf) -> Self {
         Self {
             preview,
@@ -54,6 +76,7 @@ impl Dialog {
 
     pub fn title(&self) -> &'static str {
         match self.content {
+            Content::Picker(_) => "打开图片或文件夹",
             Content::Trash(_) => "移到回收站",
             Content::TrashFailed(_) => "移到回收站失败",
             Content::Shortcuts => "快捷键",
@@ -69,13 +92,15 @@ impl Dialog {
         match &self.content {
             Content::Trash(path) => format!("确认将“{}”移到回收站吗？", name(path)),
             Content::TrashFailed(path) => format!("无法将“{}”移到回收站。", name(path)),
+            Content::Picker(picker) => picker.heading(),
             Content::Shortcuts => String::new(),
             Content::Interval { value, .. } => format!("每张图片显示的秒数（0.1 至 60）\n{value}"),
         }
     }
 
     pub fn buttons(&self) -> &'static [(bool, &'static str)] {
-        match self.content {
+        match &self.content {
+            Content::Picker(picker) => picker.buttons(),
             Content::TrashFailed(_) => &[(false, "确定")],
             Content::Trash(_) => &[(true, "移到回收站"), (false, "取消")],
             Content::Shortcuts => &[(false, "关闭")],
@@ -85,6 +110,22 @@ impl Dialog {
 }
 
 impl Viewer {
+    pub fn poll_picker(&mut self) -> bool {
+        self.dialog
+            .as_mut()
+            .and_then(Dialog::picker_mut)
+            .is_some_and(Picker::poll)
+    }
+
+    pub(super) fn pick(&mut self, input: Pick) {
+        if let Some(picker) = self.dialog.as_mut().and_then(Dialog::picker_mut)
+            && let Some(path) = picker.apply(input)
+        {
+            self.respond(false);
+            self.open(path);
+        }
+    }
+
     pub fn set_interval_input(&mut self, input: &str) {
         if let Some(Dialog {
             content: Content::Interval { value, selected },
@@ -105,6 +146,17 @@ impl Viewer {
             return false;
         };
         if dialog.preview != preview {
+            return true;
+        }
+        if let Some(picker) = dialog.picker()
+            && let Some(input) = picker.key(key)
+        {
+            if input == Pick::Accept && !dialog.alternate {
+                self.respond(false);
+            } else {
+                dialog.alternate = true;
+                self.pick(input);
+            }
             return true;
         }
         if let Content::Interval { value, selected } = &mut dialog.content {
@@ -147,6 +199,10 @@ impl Viewer {
     }
 
     pub(super) fn respond(&mut self, alternate: bool) {
+        if alternate && self.dialog().and_then(Dialog::picker).is_some() {
+            self.pick(Pick::Accept);
+            return;
+        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -166,7 +222,7 @@ impl Viewer {
                     self.dialog = Some(dialog);
                 }
             }
-            Content::Shortcuts | Content::TrashFailed(_) => {}
+            Content::Picker(_) | Content::Shortcuts | Content::TrashFailed(_) => {}
             Content::Trash(path) => {
                 if self.current(dialog.preview) != Some(path.as_path()) {
                     self.notify(dialog.preview, "选中图片已改变，已取消操作");

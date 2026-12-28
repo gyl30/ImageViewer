@@ -111,7 +111,7 @@ pub fn system_dark() -> bool {
 }
 
 pub const FORMATS_HINT: &str = "支持 JPEG、PNG、WebP、GIF、BMP";
-pub const WELCOME: &str = "把文件夹拖到这里";
+pub const WELCOME: &str = "把图片或文件夹拖到这里";
 
 #[cfg(test)]
 mod tests {

@@ -2,6 +2,7 @@ mod canvas;
 mod dialog;
 mod geometry;
 mod input;
+mod picker;
 mod style;
 mod toolbar;
 mod welcome;
@@ -328,6 +329,10 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                     } else {
                         &gallery.window
                     };
+                    if prompt.picker().is_some() {
+                        picker::choose(parent, &mut viewer).await;
+                        continue;
+                    }
                     let (alternate, seconds) = dialog::show(parent, prompt, viewer.theme()).await;
                     if let Some(s) = seconds {
                         viewer.set_interval_input(&s);

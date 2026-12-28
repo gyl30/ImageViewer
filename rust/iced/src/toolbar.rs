@@ -287,7 +287,7 @@ pub fn welcome(
             button(text(label).size(15))
                 .style(style::primary)
                 .padding([8, 22])
-                .on_press(Message::Action(Action::Folder))
+                .on_press(Message::Action(Action::Choose))
         ]
         .align_x(Alignment::Center)
         .spacing(8)
@@ -375,7 +375,40 @@ pub fn modal<'a>(
             .padding([5, 6])
         };
         let mut contents = column![].spacing(6).padding([8, 12]);
-        let body: Element<'_, Message> = if let Some(rows) = d.rows() {
+        let body: Element<'_, Message> = if let Some(picker) = d.picker() {
+            let nav = iced::widget::row(picker.navigation().into_iter().map(|item| {
+                button(text(item.label).size(14))
+                    .style(style::control(item.selected))
+                    .on_press(Message::Action(Action::Pick(item.action)))
+                    .into()
+            }))
+            .spacing(4);
+            contents = contents
+                .push(
+                    container(
+                        text(picker.heading())
+                            .size(14)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .width(Fill)
+                    .clip(true),
+                )
+                .push(nav);
+            column(picker.rows().map(|item| {
+                button(
+                    container(text(item.label).size(14).wrapping(text::Wrapping::None))
+                        .width(Fill)
+                        .clip(true),
+                )
+                .width(Fill)
+                .height(28)
+                .style(style::menu_item(item.selected))
+                .on_press(Message::Action(Action::Pick(item.action)))
+                .into()
+            }))
+            .height(280)
+            .into()
+        } else if let Some(rows) = d.rows() {
             contents = contents
                 .push(row("范围", "操作", "快捷键", p.muted))
                 .push(rule::horizontal(1));
@@ -424,7 +457,11 @@ pub fn modal<'a>(
                         .style(style::scrollbar)
                         .spacing(6),
                 )
-                .max_height(body_height(size)),
+                .max_height(if d.picker().is_some() {
+                    (size.height - 190.).max(50.)
+                } else {
+                    body_height(size)
+                }),
             )
             .push(container(buttons).align_right(Fill));
         container(column![title, contents])

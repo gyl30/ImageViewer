@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::{Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
+use crate::{Choice, Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
 use imageviewer_core::{
     icons,
     layout::{BarHeights, SCROLLBAR},
@@ -259,7 +259,26 @@ impl Controller {
         let app = self.clone();
         screen.on_resize(move || app.wake());
         let app = self.clone();
-        screen.on_folder(move || app.act(Action::Folder));
+        screen.on_folder(move || app.act(Action::Choose));
+        let app = self.clone();
+        screen.on_pick(move |index| {
+            let input = app
+                .viewer
+                .borrow()
+                .dialog()
+                .and_then(|d| d.picker())
+                .and_then(|picker| {
+                    picker
+                        .navigation()
+                        .into_iter()
+                        .chain(picker.rows())
+                        .nth(index as usize)
+                        .map(|item| item.action)
+                });
+            if let Some(input) = input {
+                app.act(Action::Pick(input));
+            }
+        });
         let app = self.clone();
         screen.on_answer(move |alt| app.act(Action::Respond(alt)));
         let app = self.clone();
@@ -734,7 +753,23 @@ impl Window {
                         }
                     })))
                 });
+                let choice = |item: imageviewer_core::picker::Item| Choice {
+                    label: item.label.into(),
+                    selected: item.selected,
+                };
                 Prompt {
+                    navigation: d
+                        .picker()
+                        .map(|p| {
+                            ModelRc::new(VecModel::from_iter(
+                                p.navigation().into_iter().map(choice),
+                            ))
+                        })
+                        .unwrap_or_default(),
+                    choices: d
+                        .picker()
+                        .map(|p| ModelRc::new(VecModel::from_iter(p.rows().map(choice))))
+                        .unwrap_or_default(),
                     blocked: true,
                     title: d.title().into(),
                     interval: d.interval_input().is_some(),

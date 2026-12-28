@@ -8,7 +8,9 @@ export struct Colors {
 
 export struct Shortcut { scope: string, action: string, keys: string }
 export struct Response { label: string, alternate: bool }
+export struct Choice { label: string, selected: bool }
 export struct Prompt {
+    navigation: [Choice], choices: [Choice],
     blocked: bool, title: string, body: string, rows: [Shortcut],
     buttons: [Response], alternate: bool, interval: bool,
 }
@@ -178,6 +180,7 @@ export component Screen inherits Window {
     in property <string> welcome-button;
     in property <string> formats;
     callback folder();
+    callback pick(int);
     callback answer(bool);
     callback edit-interval(string);
     changed prompt => {
@@ -248,7 +251,7 @@ export component Screen inherits Window {
 
     keyboard := FocusScope {
         key-pressed(event) => {
-            if root.prompt.title != "" && root.scroll-prompt(event.text) {
+            if root.prompt.title != "" && root.prompt.navigation.length == 0 && root.scroll-prompt(event.text) {
                 return accept;
             }
             if root.key(event.text) {
@@ -535,7 +538,7 @@ export component Screen inherits Window {
         TouchArea { scroll-event(e) => { return accept; } }
         Rectangle {
             visible: root.prompt.title != "";
-            width: min(root.prompt.rows.length > 0 ? 600px : 440px, parent.width - 24px);
+            width: min(root.prompt.rows.length > 0 || root.prompt.navigation.length > 0 ? 600px : 440px, parent.width - 24px);
             height: content.preferred-height;
             border-width: root.colors.xp ? 3px : 1px;
             border-color: root.frame;
@@ -565,8 +568,25 @@ export component Screen inherits Window {
                         triggered => { root.answer(false); }
                     }
                 }
+                if root.prompt.navigation.length > 0: VerticalLayout {
+                    height: 56px;
+                    Text {
+                        text: root.prompt.body;
+                        overflow: elide;
+                        font-size: 14px;
+                        color: root.ink;
+                    }
+                    HorizontalLayout {
+                        for choice[i] in root.prompt.navigation: Tool {
+                            colors: root.colors;
+                            label: choice.label;
+                            highlighted: choice.selected;
+                            triggered => { root.pick(i); }
+                        }
+                    }
+                }
                 Rectangle {
-                    height: min(body.preferred-height + heading.height + 2px, root.height - 132px);
+                    height: min(body.preferred-height + heading.height + 2px, root.height - (root.prompt.navigation.length > 0 ? 198px : 132px));
                     width: parent.width - 24px;
                     background: (root.colors.xp || root.colors.mac) && root.prompt.rows.length > 0 ? white : root.surface;
                     border-width: root.prompt.rows.length > 0 ? 1px : 0;
@@ -630,7 +650,20 @@ export component Screen inherits Window {
                                     }
                                 }
                             }
-                            if !root.prompt.interval && root.prompt.body != "": Text {
+                            if root.prompt.navigation.length > 0: VerticalLayout {
+                                height: 280px;
+                                alignment: start;
+                                for choice[i] in root.prompt.choices: Tool {
+                                    colors: root.colors;
+                                    width: body.width;
+                                    height: 28px;
+                                    label: choice.label;
+                                    menu-item: true;
+                                    accent: choice.selected;
+                                    triggered => { root.pick(root.prompt.navigation.length + i); }
+                                }
+                            }
+                            if !root.prompt.interval && root.prompt.navigation.length == 0 && root.prompt.body != "": Text {
                                 text: root.prompt.body;
                                 color: root.ink;
                                 font-size: 14px;

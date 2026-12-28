@@ -58,17 +58,13 @@ fn shortcuts(
     scroll
 }
 
-pub async fn show(
-    parent: &gtk::ApplicationWindow,
-    prompt: &Dialog,
-    theme: Theme,
-) -> (bool, Option<String>) {
+pub(super) fn frame(parent: &gtk::ApplicationWindow, prompt: &Dialog, theme: Theme) -> gtk::Dialog {
     let dialog = gtk::Dialog::builder()
         .title(prompt.title())
         .transient_for(parent)
         .modal(true)
         .destroy_with_parent(true)
-        .resizable(prompt.rows().is_some())
+        .resizable(prompt.rows().is_some() || prompt.picker().is_some())
         .build();
     let title = gtk::Label::new(Some(prompt.title()));
     title.add_css_class("heading");
@@ -94,6 +90,16 @@ pub async fn show(
     content.set_margin_start(12);
     content.set_margin_end(12);
     content.set_margin_bottom(8);
+    dialog
+}
+
+pub async fn show(
+    parent: &gtk::ApplicationWindow,
+    prompt: &Dialog,
+    theme: Theme,
+) -> (bool, Option<String>) {
+    let dialog = frame(parent, prompt, theme);
+    let content = dialog.content_area();
     let mut interval = None;
     if let Some(rows) = prompt.rows() {
         super::input::connect_resize(dialog.upcast_ref());

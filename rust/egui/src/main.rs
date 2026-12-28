@@ -28,8 +28,7 @@ fn repaint(ctx: &eframe::egui::Context) -> impl Fn() + Send + Sync + use<> {
 }
 
 enum Action {
-    Folder,
-    File,
+    Choose,
     Open(PathBuf),
     Preview(usize),
     Navigate(usize),
@@ -155,11 +154,8 @@ impl App {
 
     fn dispatch(&mut self, ctx: &Context, owner: ViewportId, action: Action) {
         match action {
-            Action::Folder | Action::File => {
-                self.dialog = Some((
-                    owner,
-                    Dialog::picker(&self.settings.last_dir, matches!(action, Action::Folder)),
-                ));
+            Action::Choose => {
+                self.dialog = Some((owner, Dialog::picker(&self.settings.last_dir)));
             }
             Action::Open(path) => {
                 self.dialog = None;

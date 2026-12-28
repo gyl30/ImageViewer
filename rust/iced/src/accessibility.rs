@@ -130,6 +130,19 @@ impl Accessibility {
                     };
                     description.set_value(text);
                     add(&mut tree, &mut group, description, None, false);
+                    if let Some(picker) = dialog.picker() {
+                        for item in picker.navigation().into_iter().chain(picker.rows()) {
+                            let mut node = Node::new(Role::Button);
+                            node.set_label(item.label);
+                            add(
+                                &mut tree,
+                                &mut group,
+                                node,
+                                Some(Command::Run(ViewerAction::Pick(item.action))),
+                                item.selected,
+                            );
+                        }
+                    }
                     for &(alternate, label) in dialog.buttons() {
                         let mut node = Node::new(Role::Button);
                         node.set_label(label);

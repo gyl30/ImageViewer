@@ -318,6 +318,12 @@ impl PhotoWindow {
         let key = stroke.key.to_ascii_lowercase();
         if self.session.read(cx).viewer.dialog().is_some() {
             if let Some(handle) = dialog_scroll
+                && self
+                    .session
+                    .read(cx)
+                    .viewer
+                    .dialog()
+                    .is_some_and(|d| d.picker().is_none())
                 && controls::scroll_dialog(handle, &key)
             {
                 cx.notify();

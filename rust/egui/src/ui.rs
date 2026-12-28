@@ -196,8 +196,7 @@ pub fn gallery_action(cmd: Command, settings: &Settings) -> Option<Action> {
     Some(match cmd {
         Command::Copy(Some(path)) => Action::Copy(path),
         Command::Run(action) => match action {
-            Folder => Action::Folder,
-            File => Action::File,
+            Choose => Action::Choose,
             Open(path) => Action::Open(path),
             PreviewPath(path) => Action::PreviewPath(path),
             RevealPath(path) => Action::Reveal(path),
@@ -261,8 +260,7 @@ pub fn toolbar(
             }) {
                 match (modifiers.alt, modifiers.shift) {
                     (true, false) => show_recent = true,
-                    (false, true) => action = Some(Action::File),
-                    (false, false) => action = Some(Action::Folder),
+                    (false, _) => action = Some(Action::Choose),
                     _ => {}
                 }
             }
@@ -295,7 +293,7 @@ const FAILURE: &str = "无法读取此文件夹，请检查路径和访问权限
 pub fn empty(ui: &mut Ui, state: &State) {
     let other = "右键打开其他文件夹或图片";
     let (title, hint) = match state {
-        State::Welcome => (theme::WELCOME, "右键打开文件夹或图片，也可按 Ctrl+O"),
+        State::Welcome => (theme::WELCOME, "点击左上角的打开图标，或按 Ctrl+O"),
         State::Scanning { .. } => ("正在查找图片…", ""),
         State::Failed => (FAILURE, other),
         State::Ready(_) => (EMPTY, other),

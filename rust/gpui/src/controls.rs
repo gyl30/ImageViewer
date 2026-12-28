@@ -551,7 +551,41 @@ impl PhotoWindow {
             .overflow_y_scroll()
             .track_scroll(scroll)
             .pr_2();
-        if let Some(rows) = dialog.rows() {
+        if let Some(picker) = dialog.picker() {
+            let item_button = |i, item: imageviewer_core::picker::Item| {
+                let action = item.action;
+                control(if item.selected { p.accent } else { p.raised })
+                    .id(("picker", i))
+                    .role(Role::Button)
+                    .aria_label(item.label.clone())
+                    .h(px(28.))
+                    .when(item.selected, |b| {
+                        b.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
+                    })
+                    .child(div().truncate().child(item.label))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.dispatch(Action::Pick(action), cx)),
+                    )
+            };
+            let nav = picker.navigation();
+            let count = nav.len();
+            panel = panel
+                .w(px(600.).min(size.width - px(24.)))
+                .child(div().mx_3().truncate().child(picker.heading()))
+                .child(
+                    div()
+                        .mx_3()
+                        .flex()
+                        .gap_1()
+                        .children(nav.into_iter().enumerate().map(|(i, t)| item_button(i, t))),
+                );
+            body = body.h(px(280.).min(size.height - px(190.))).children(
+                picker
+                    .rows()
+                    .enumerate()
+                    .map(|(i, t)| item_button(i + count, t)),
+            );
+        } else if let Some(rows) = dialog.rows() {
             panel = panel.w(px(600.).min(size.width - px(24.))).child(
                 shortcut_row("范围", "操作", "快捷键", p.muted)
                     .mx_3()

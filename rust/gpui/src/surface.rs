@@ -285,7 +285,7 @@ impl PhotoWindow {
                                 .border_color(rgb(palette.accent))
                                 .hover(move |s| s.border_color(rgb(palette.text)))
                                 .on_click(
-                                    cx.listener(|this, _, _, cx| this.dispatch(Action::Folder, cx)),
+                                    cx.listener(|this, _, _, cx| this.dispatch(Action::Choose, cx)),
                                 )
                                 .child(button),
                         )

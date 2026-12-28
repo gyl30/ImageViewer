@@ -2,8 +2,7 @@
 pub type Row = (&'static str, &'static str, &'static str);
 
 const GALLERY: &[Row] = &[
-    ("图库", "打开文件夹", "Ctrl+O"),
-    ("图库", "打开图片", "Ctrl+Shift+O"),
+    ("图库", "打开图片或文件夹", "Ctrl+O"),
     ("图库", "最近打开", "Ctrl+Alt+O"),
     ("图库", "打开所选图片", "Enter / Space"),
     ("图库", "选择相邻图片", "↑ / ↓ / ← / →"),
