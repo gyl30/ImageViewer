@@ -142,16 +142,7 @@ void main_window::setup_ui()
 {
     setWindowTitle("ImageViewer");
     scene_ = new waterfall_scene(this);
-    install_shortcuts(this, {
-        {"图库", "打开图片或文件夹", "Ctrl+O"},
-        {"图库", "最近", "Ctrl+Alt+O"},
-        {"图库", "打开所选图片", "Enter / Space"},
-        {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
-        {"图库", "选择首张 / 末张", "Home / End"},
-        {"图库", "移到回收站", "Delete"},
-        {"图库", "向上 / 向下滚动", "K / J"},
-        {"图库", "滚动到顶部 / 底部", "G / Shift+G"},
-        {"图库", "打开最近列表中的项目", "Alt+1…9"}});
+    install_shortcuts(this, shortcut_window::gallery);
     auto* gallery_menu = create_gallery_menu();
     connect(scene_, &waterfall_scene::gallery_menu_requested, gallery_menu, [gallery_menu](const QPoint& pos)
     {

@@ -445,20 +445,36 @@ fn scroll_indicator(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
     .w(px(4.))
 }
 
-fn shortcut_row(scope: &'static str, action: &'static str, keys: &'static str, color: u32) -> Div {
+fn shortcut_row(
+    (scope, action, keys): imageviewer_core::viewer::shortcuts::Row,
+    p: Palette,
+) -> Div {
     div()
         .flex()
-        .gap_3()
-        .py(px(3.))
-        .child(
-            div()
-                .w(px(40.))
-                .text_color(rgb(color))
-                .flex_shrink_0()
-                .child(scope),
+        .items_center()
+        .min_h(px(32.))
+        .px(px(10.))
+        .py(px(4.))
+        .gap(px(5.))
+        .child(div().flex_1().min_w_0().child(action))
+        .children(
+            imageviewer_core::viewer::shortcuts::keycaps(keys).map(|key| {
+                div()
+                    .flex_shrink_0()
+                    .when(scope != "鼠标操作", |key| {
+                        key.bg(rgb(p.raised))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .rounded(px(4.))
+                            .min_w(px(24.))
+                            .px(px(6.))
+                            .text_center()
+                            .text_size(px(13.))
+                            .line_height(px(20.))
+                    })
+                    .child(key)
+            }),
         )
-        .child(div().w(relative(0.37)).flex_shrink_0().child(action))
-        .child(div().flex_1().min_w_0().child(keys))
 }
 
 impl PhotoWindow {
@@ -470,7 +486,7 @@ impl PhotoWindow {
         scroll: Option<&ScrollHandle>,
         cx: &Context<Self>,
     ) -> Div {
-        let layer = div()
+        let mut layer = div()
             .absolute()
             .inset_0()
             .occlude()
@@ -586,27 +602,71 @@ impl PhotoWindow {
                     .map(|(i, t)| item_button(i + count, t)),
             );
         } else if let Some(rows) = dialog.rows() {
-            panel = panel.w(px(600.).min(size.width - px(24.))).child(
-                shortcut_row("范围", "操作", "快捷键", p.muted)
-                    .mx_3()
-                    .text_color(rgb(p.muted))
-                    .pr_2()
-                    .border_b_1()
-                    .border_color(rgb(p.border)),
-            );
-            let mut previous = "";
+            let window = [size.width.into(), size.height.into()];
+            let b = self.sheet.bounds(window);
+            panel = panel
+                .absolute()
+                .left(px(b.x))
+                .top(px(b.y))
+                .w(px(b.width))
+                .h(px(b.height));
+            let resize = move |this: &mut Self, position: Point<Pixels>, cx: &mut Context<Self>| {
+                if let Some((start, edge, initial)) = this.sheet_drag {
+                    let delta = position - start;
+                    this.sheet = initial.resize(edge, [delta.x.into(), delta.y.into()], window);
+                    cx.notify();
+                }
+            };
+            let finish = move |this: &mut Self,
+                               event: &gpui::MouseUpEvent,
+                               _: &mut Window,
+                               cx: &mut Context<Self>| {
+                resize(this, event.position, cx);
+                this.sheet_drag = None;
+            };
+            layer = layer
+                .on_mouse_up(MouseButton::Left, cx.listener(finish))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(finish))
+                .on_mouse_move(
+                    cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if event.dragging() {
+                            resize(this, event.position, cx);
+                        } else {
+                            this.sheet_drag = None;
+                        }
+                    }),
+                );
             body = body
                 .when(theme.is_classic(), |b| b.bg(rgb(0xffffff)))
-                .max_h(size.height - px(160.))
-                .children(rows.enumerate().map(|(i, (scope, action, keys))| {
-                    let header = if scope == previous { "" } else { scope };
-                    previous = scope;
-                    shortcut_row(header, action, keys, p.accent)
-                        .when(theme == Theme::Mac && i % 2 == 1, |r| r.bg(rgb(0xedf3fc)))
-                        .id(("shortcut", i))
-                        .role(Role::Label)
-                        .aria_value(format!("{scope} {action} {keys}"))
-                }));
+                .h(px((b.height - 92.).max(1.)))
+                .children(
+                    imageviewer_core::viewer::shortcuts::grouped(rows)
+                        .enumerate()
+                        .map(|(i, (first, row))| {
+                            let (scope, action, keys) = row;
+                            div()
+                                .flex_shrink_0()
+                                .when(first, |group| {
+                                    group.child(
+                                        div()
+                                            .bg(rgb(p.raised))
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .px(px(10.))
+                                            .line_height(px(32.))
+                                            .child(scope),
+                                    )
+                                })
+                                .child(
+                                    shortcut_row(row, p)
+                                        .when(theme == Theme::Mac && i % 2 == 1, |r| {
+                                            r.bg(rgb(0xedf3fc))
+                                        })
+                                        .id(("shortcut", i))
+                                        .role(Role::Label)
+                                        .aria_value(format!("{scope} {action} {keys}")),
+                                )
+                        }),
+                );
         } else {
             panel = panel.w(px(440.).min(size.width - px(24.)));
             body = body.max_h(size.height - px(120.));
@@ -632,7 +692,7 @@ impl PhotoWindow {
                     .child(prompt);
             }
         }
-        layer.child(
+        let layer = layer.child(
             panel
                 .child(
                     div()
@@ -642,6 +702,33 @@ impl PhotoWindow {
                         .child(scroll_indicator(scroll.clone(), p)),
                 )
                 .child(row.mx_3().mb_2()),
-        )
+        );
+        if dialog.rows().is_none() {
+            return layer;
+        }
+        let b = self.sheet.bounds([size.width.into(), size.height.into()]);
+        layer.children(b.zones().map(|(edge, z)| {
+            use gpui::CursorStyle::*;
+            let cursor = match edge {
+                [0, _] => ResizeUpDown,
+                [_, 0] => ResizeLeftRight,
+                [x, y] if x == y => ResizeUpLeftDownRight,
+                _ => ResizeUpRightDownLeft,
+            };
+            div()
+                .absolute()
+                .left(px(z.x))
+                .top(px(z.y))
+                .w(px(z.width))
+                .h(px(z.height))
+                .cursor(cursor)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                        this.sheet_drag = Some((e.position, edge, b));
+                        cx.stop_propagation();
+                    }),
+                )
+        }))
     }
 }

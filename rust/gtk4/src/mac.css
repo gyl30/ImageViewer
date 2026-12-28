@@ -9,10 +9,10 @@ popover > contents { background: #fafafa; }
 popover button:hover, popover button:focus { background: linear-gradient(#4f86dc, #1f5bc6); color: white; border-radius: 0; }
 .shortcuts { background: white; }
 .shortcuts .alternate { background: #edf3fc; }
-dialog .dialog-action-area button, .shortcuts .header {
+.dialog-action-area button, .shortcuts .header {
     background: linear-gradient(white, #f1f1f1 50%, #e6e6e6 51%, #fafafa); border: 1px solid #b0b0b0;
 }
-dialog .dialog-action-area button { border-radius: 12px; border-color: #8e8e8e; }
-dialog .dialog-action-area button:focus { background: linear-gradient(#d5e9fc, #9ccbf7 50%, #7db8f3 51%, #c3e6fe); border-color: #2a5da8; }
+.dialog-action-area button { border-radius: 12px; border-color: #8e8e8e; }
+.dialog-action-area button:focus { background: linear-gradient(#d5e9fc, #9ccbf7 50%, #7db8f3 51%, #c3e6fe); border-color: #2a5da8; }
 tooltip { background: #ffffc7; color: black; }
 scrollbar slider { background: linear-gradient(to right, #6ba5e8, #b9d8f8 30%, #6faaec 55%, #3e7fd0); border: 1px solid #3767a8; }

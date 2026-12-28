@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use crate::{Choice, Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
+use crate::{Choice, Colors, Entry, Prompt, Response, Screen, SheetRect, Shortcut, Tile};
 use imageviewer_core::{
     icons,
     layout::{BarHeights, SCROLLBAR},
@@ -8,7 +8,7 @@ use imageviewer_core::{
     theme::Theme,
     viewer::{
         Action, Card, Command, GalleryDrag, Menu, Navigation, Tool, Viewer, focus_index,
-        navigate_controls,
+        navigate_controls, shortcuts,
     },
 };
 use slint::{
@@ -28,6 +28,28 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+
+impl From<shortcuts::Bounds> for SheetRect {
+    fn from(b: shortcuts::Bounds) -> Self {
+        Self {
+            left: b.x,
+            top: b.y,
+            w: b.width,
+            h: b.height,
+        }
+    }
+}
+
+impl From<SheetRect> for shortcuts::Bounds {
+    fn from(r: SheetRect) -> Self {
+        Self {
+            x: r.left,
+            y: r.top,
+            width: r.w,
+            height: r.h,
+        }
+    }
+}
 
 fn icon(cache: &icons::Cache<Image>, svg: &'static [u8], theme: Theme) -> Image {
     cache.get(svg, theme, |rgba| {
@@ -257,6 +279,23 @@ impl Controller {
         }
         let app = self.clone();
         screen.on_resize(move || app.wake());
+        screen.on_resize_zone(|rect, i| {
+            shortcuts::Bounds::from(rect)
+                .zones()
+                .nth(i as usize)
+                .map(|(_, zone)| zone.into())
+                .unwrap_or_default()
+        });
+        screen.on_sheet_bounds(|rect, w, h, i, dx, dy| {
+            let panel = if rect.w > 0. {
+                let b = shortcuts::Bounds::from(rect);
+                let edge = b.zones().nth(i as usize).map_or([0, 0], |(edge, _)| edge);
+                b.resize(edge, [dx, dy], [w, h])
+            } else {
+                shortcuts::Panel::default()
+            };
+            panel.bounds([w, h]).into()
+        });
         let app = self.clone();
         screen.on_pick(move |index| {
             let input = app
@@ -742,13 +781,20 @@ impl Window {
         self.screen.set_prompt(match viewer.dialog() {
             Some(d) if d.preview == self.preview => {
                 let rows = d.rows().map(|rows| {
-                    ModelRc::new(VecModel::from_iter(rows.map(|(scope, action, keys)| {
-                        Shortcut {
-                            scope: scope.into(),
+                    ModelRc::new(VecModel::from_iter(shortcuts::grouped(rows).map(
+                        |(first, (scope, action, keys))| Shortcut {
+                            heading: if first {
+                                scope.into()
+                            } else {
+                                Default::default()
+                            },
                             action: action.into(),
-                            keys: keys.into(),
-                        }
-                    })))
+                            mouse: scope == "鼠标操作",
+                            keys: ModelRc::new(VecModel::from_iter(
+                                shortcuts::keycaps(keys).map(Into::into),
+                            )),
+                        },
+                    )))
                 });
                 let choice = |item: imageviewer_core::picker::Item| Choice {
                     label: item.label.into(),

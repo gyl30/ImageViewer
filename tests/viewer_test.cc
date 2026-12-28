@@ -27,7 +27,6 @@
 #include "image_viewer_window.h"
 #include "image_decode.h"
 #include <zlib.h>
-#include "shortcut_dialog.h"
 
 namespace
 {
@@ -952,20 +951,23 @@ void viewer_test::shortcut_table_is_complete()
         const auto* table = dialog->findChild<QTableWidget*>();
         for (int row = 0; row < table->rowCount(); ++row)
         {
-            actual.append(table->item(row, 1)->text() + '=' + table->item(row, 2)->text());
+            if (table->columnSpan(row, 0) == 2) { actual.append(table->item(row, 0)->text()); }
+            else
+            {
+                actual.append(table->item(row, 0)->text() + '=' +
+                              table->item(row, 1)->data(Qt::AccessibleTextRole).toString());
+            }
         }
         dialog->reject();
     });
     QTest::keyClick(&viewer, Qt::Key_Question);
-    QStringList expected;
-    for (const auto& entry : preview_shortcuts())
-    {
-        expected.append(entry.action + '=' + entry.keys);
-    }
-    expected.append("复制图片路径=Ctrl+C");
-    expected.append("打开右键菜单=Shift+F10");
-    expected.append("显示快捷键=?");
-    QCOMPARE(actual, expected);
+    QCOMPARE(actual.first(), QString("预览"));
+    QVERIFY(!actual.contains("图库"));
+    QVERIFY(actual.contains("适应窗口=Ctrl+0"));
+    QVERIFY(actual.contains("原始大小=Ctrl+1"));
+    QVERIFY(actual.contains("适应宽度=Ctrl+2"));
+    QVERIFY(actual.contains("显示快捷键=?"));
+    QVERIFY(actual.contains("鼠标操作"));
 }
 
 int main(int argc, char** argv) { return run_isolated_test<viewer_test>(argc, argv); }

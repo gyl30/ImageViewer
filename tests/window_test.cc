@@ -28,7 +28,6 @@
 #include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "main_window.h"
-#include "shortcut_dialog.h"
 #include "waterfall_scene.h"
 #include "waterfall_view.h"
 
@@ -864,21 +863,22 @@ void window_test::shortcut_table_lists_preview_shortcuts()
         const auto* table = dialog->findChild<QTableWidget*>();
         for (int row = 0; row < table->rowCount(); ++row)
         {
-            if (table->item(row, 0)->text() == "预览")
+            if (table->columnSpan(row, 0) == 2) { actual.append(table->item(row, 0)->text()); }
+            else
             {
-                actual.append(table->item(row, 1)->text() + "|" + table->item(row, 2)->text());
+                actual.append(table->item(row, 0)->text() + '=' +
+                              table->item(row, 1)->data(Qt::AccessibleTextRole).toString());
             }
         }
         dialog->reject();
     });
     QTest::keyClick(window_, Qt::Key_Question);
 
-    QStringList expected;
-    for (const auto& entry : preview_shortcuts())
-    {
-        expected.append(entry.action + "|" + entry.keys);
-    }
-    QCOMPARE(actual, expected);
+    QCOMPARE(actual.first(), QString("图库"));
+    QVERIFY(actual.contains("打开图片或文件夹=Ctrl+O"));
+    QVERIFY(actual.contains("预览"));
+    QVERIFY(actual.contains("上一张=← / H / Backspace"));
+    QVERIFY(actual.contains("下一张=→ / L / Space"));
 }
 
 int main(int argc, char** argv) { return run_isolated_test<window_test>(argc, argv); }

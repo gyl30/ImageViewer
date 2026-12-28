@@ -199,7 +199,7 @@ void image_viewer_window::setup_toolbar()
     reveal_action_ = addAction(toolbar_icon(":/icons/folder.svg"), "定位文件", this, [this]() { emit request_reveal_path(current_path_); });
     reveal_action_->setToolTip("在文件管理器中显示");
     trash_action_ = addAction("移到回收站", QKeySequence(Qt::Key_Delete), this, [this]() { emit request_move_to_trash(current_path_); });
-    install_shortcuts(this);
+    install_shortcuts(this, shortcut_window::preview);
     auto* horizontal = addAction("水平翻转", QKeySequence("Ctrl+H"), this, &image_viewer_window::flip_horizontal);
     auto* vertical = addAction("垂直翻转", QKeySequence("Ctrl+Shift+H"), this, &image_viewer_window::flip_vertical);
     auto* themes = create_theme_menu(this, [this](app_theme theme) { emit request_theme(theme); });

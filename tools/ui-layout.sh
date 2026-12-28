@@ -110,8 +110,24 @@ capture_zoom() {
 capture_zoom "$preview" short
 xdotool key shift+slash
 sleep 0.5
+# 440×320 的预览窗口位于 (40,60)。向内拖动右下角后，再越过父窗口向外拖。
+# 从根窗口取样，同时覆盖 Qt 独立弹窗和 Rust 的内嵌面板。
+capture_edge() {
+    import -window root -crop 26x24+450+210 -depth 8 rgb:- >"$work/$1.rgb"
+}
+drag_corner() {
+    xdotool mousemove "$1" "$2" sleep 0.1 mousedown 1 sleep 0.1 mousemove "$3" "$4" sleep 0.2 mouseup 1
+    sleep 0.4
+}
+capture_edge initial
+drag_corner 465 365 401 309
+capture_edge smaller
+if cmp -s "$work/initial.rgb" "$work/smaller.rgb"; then echo '快捷键页未随拖动缩小'; exit 1; fi
+drag_corner 401 309 720 540
+capture_edge restored
+cmp "$work/initial.rgb" "$work/restored.rgb"
 case "${binary##*/}" in
-    ImageViewer|imageviewer-gtk4) wait_for focused '快捷键' ;;
+    ImageViewer) wait_for focused '快捷键' ;;
     *)
         capture_help() {
             import -window "$preview" -crop 360x126+40+99 -depth 8 rgb:- >"$work/$1.rgb"

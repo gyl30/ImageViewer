@@ -1,8 +1,8 @@
 use crate::{Message, frame, style};
 use iced::{
-    Alignment, Element, Fill, FillPortion, Point, Size, Task,
+    Alignment, Element, Fill, Point, Size, Task,
     widget::{
-        button, column, container, image, mouse_area, opaque, pin, progress_bar, row, rule,
+        button, canvas, column, container, image, mouse_area, opaque, pin, progress_bar, row, rule,
         scrollable, space, stack, text, tooltip,
     },
     window,
@@ -11,7 +11,7 @@ use imageviewer_core::{
     icons::{self, Cache, SIZE},
     layout::BarHeights,
     theme::Theme,
-    viewer::{Action, Command, Menu, Viewer, focus_index},
+    viewer::{Action, Command, Menu, Viewer, focus_index, shortcuts},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -297,8 +297,78 @@ pub fn welcome(
 
 const DIALOG_SCROLL: &str = "viewer-dialog";
 
-fn body_height(size: Size) -> f32 {
-    (size.height - 160.).max(80.)
+struct ResizeSheet(shortcuts::Bounds, Size);
+
+impl canvas::Program<Message> for ResizeSheet {
+    type State = Option<(Point, shortcuts::Edge, shortcuts::Bounds)>;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &iced::Event,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        use iced::mouse::{Button, Event as Mouse};
+        match event {
+            iced::Event::Mouse(Mouse::ButtonPressed(Button::Left)) if cursor.is_over(bounds) => {
+                let p = cursor.position_in(bounds)?;
+                *state = Some((cursor.position()?, self.0.hit(p.x, p.y)?, self.0));
+                Some(canvas::Action::capture())
+            }
+            iced::Event::Mouse(Mouse::CursorMoved { position }) => {
+                let (start, edge, sheet) = (*state)?;
+                let delta = *position - start;
+                let panel = sheet.resize(edge, [delta.x, delta.y], [self.1.width, self.1.height]);
+                Some(canvas::Action::publish(Message::SheetSize(panel)).and_capture())
+            }
+            iced::Event::Mouse(Mouse::ButtonReleased(Button::Left))
+            | iced::Event::Window(window::Event::Unfocused) => {
+                *state = None;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: iced::Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> iced::mouse::Interaction {
+        use iced::mouse::Interaction::*;
+        let edge = state.map(|(_, edge, _)| edge).or_else(|| {
+            cursor
+                .position_in(bounds)
+                .and_then(|p| self.0.hit(p.x, p.y))
+        });
+        match edge {
+            Some([0, _]) => ResizingVertically,
+            Some([_, 0]) => ResizingHorizontally,
+            Some([x, y]) if x == y => ResizingDiagonallyDown,
+            Some(_) => ResizingDiagonallyUp,
+            Option::None => iced::mouse::Interaction::default(),
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &Self::State,
+        _: &iced::Renderer,
+        _: &iced::Theme,
+        _: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        Vec::new()
+    }
+}
+
+fn body_height(size: Size, panel: Option<shortcuts::Panel>) -> f32 {
+    match panel {
+        Some(p) => (p.bounds([size.width, size.height]).height - 100.).max(1.),
+        None => (size.height - 160.).max(80.),
+    }
 }
 
 pub fn reset_dialog() -> Task<Message> {
@@ -306,15 +376,19 @@ pub fn reset_dialog() -> Task<Message> {
     snap_to(DIALOG_SCROLL, RelativeOffset::START)
 }
 
-pub fn scroll_dialog(key: &str, size: Size) -> Option<Task<Message>> {
+pub fn scroll_dialog(
+    key: &str,
+    size: Size,
+    panel: Option<shortcuts::Panel>,
+) -> Option<Task<Message>> {
     use iced::widget::operation::{AbsoluteOffset, scroll_by, snap_to_end};
     let y = match key {
         "home" => return Some(reset_dialog()),
         "end" => return Some(snap_to_end(DIALOG_SCROLL)),
         "up" => -24.,
         "down" => 24.,
-        "pageup" => -body_height(size),
-        "pagedown" => body_height(size),
+        "pageup" => -body_height(size, panel),
+        "pagedown" => body_height(size, panel),
         _ => return None,
     };
     Some(scroll_by(DIALOG_SCROLL, AbsoluteOffset { x: 0., y }))
@@ -323,12 +397,14 @@ pub fn scroll_dialog(key: &str, size: Size) -> Option<Task<Message>> {
 pub fn modal<'a>(
     content: Element<'a, Message>,
     d: &imageviewer_core::viewer::Dialog,
+    sheet: shortcuts::Panel,
     preview: bool,
     size: Size,
     theme: Theme,
     icons: &Cache<image::Handle>,
 ) -> Element<'a, Message> {
     let inner: Element<'a, Message> = if d.preview == preview {
+        let panel = d.rows().map(|_| sheet);
         let buttons = row(d.buttons().iter().copied().map(|(alt, label)| {
             button(text(label).size(14))
                 .padding([7, 12])
@@ -354,21 +430,6 @@ pub fn modal<'a>(
         let title = container(title.align_y(Alignment::Center))
             .padding([3, 8])
             .style(move |_| frame::title(theme));
-        let row = |scope: &'static str, action: &'static str, keys: &'static str, c| {
-            row![
-                text(scope).size(14).width(42).color(style::color(c)),
-                text(action)
-                    .size(14)
-                    .width(FillPortion(45))
-                    .wrapping(text::Wrapping::WordOrGlyph),
-                text(keys)
-                    .size(14)
-                    .width(FillPortion(55))
-                    .wrapping(text::Wrapping::WordOrGlyph)
-            ]
-            .spacing(8)
-            .padding([5, 6])
-        };
         let mut contents = column![].spacing(6).padding([8, 12]);
         let body: Element<'_, Message> = if let Some(picker) = d.picker() {
             let nav = iced::widget::row(picker.navigation().into_iter().map(|item| {
@@ -404,27 +465,59 @@ pub fn modal<'a>(
             .height(280)
             .into()
         } else if let Some(rows) = d.rows() {
-            contents = contents
-                .push(row("范围", "操作", "快捷键", p.muted))
-                .push(rule::horizontal(1));
-            let mut previous = "";
-            column(rows.enumerate().map(|(i, (scope, action, keys))| {
-                let header = if scope == previous { "" } else { scope };
-                previous = scope;
-                container(row(header, action, keys, p.accent))
-                    .style(move |_| {
-                        let bg = if theme == Theme::Mac && i % 2 == 1 {
-                            0xedf3fc
-                        } else if theme.is_classic() {
-                            0xffffff
-                        } else {
-                            p.surface
-                        };
-                        container::Style::default().background(style::color(bg))
-                    })
-                    .into()
-            }))
-            .into()
+            let mut list = column![];
+            for (i, (first, (scope, action, keys))) in shortcuts::grouped(rows).enumerate() {
+                if first {
+                    list = list.push(
+                        container(text(scope).size(14).font(iced::Font {
+                            weight: iced::font::Weight::Bold,
+                            ..iced::Font::default()
+                        }))
+                        .padding([6, 10])
+                        .width(Fill)
+                        .style(move |_| {
+                            container::Style::default().background(style::color(p.raised))
+                        }),
+                    );
+                }
+                let mut line = row![
+                    text(action)
+                        .size(14)
+                        .width(Fill)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                ]
+                .align_y(Alignment::Center)
+                .spacing(5);
+                for k in shortcuts::keycaps(keys) {
+                    let key = text(k).size(13);
+                    line = if scope == "鼠标操作" {
+                        line.push(key)
+                    } else {
+                        line.push(container(key).padding([3, 7]).style(move |_| {
+                            container::Style::default()
+                                .background(style::color(p.raised))
+                                .border(
+                                    iced::border::width(1)
+                                        .rounded(4)
+                                        .color(style::color(p.border)),
+                                )
+                        }))
+                    };
+                }
+                let bg = if theme == Theme::Mac && i % 2 == 1 {
+                    0xedf3fc
+                } else if theme.is_classic() {
+                    0xffffff
+                } else {
+                    p.surface
+                };
+                list = list.push(
+                    container(line)
+                        .padding([4, 10])
+                        .style(move |_| container::Style::default().background(style::color(bg))),
+                );
+            }
+            list.into()
         } else if let Some(value) = d.interval_input() {
             column![
                 text("每张图片显示的秒数（0.1 至 60）").size(14),
@@ -455,12 +548,17 @@ pub fn modal<'a>(
                 .max_height(if d.picker().is_some() {
                     (size.height - 190.).max(50.)
                 } else {
-                    body_height(size)
+                    body_height(size, panel)
                 }),
             )
             .push(container(buttons).align_right(Fill));
         container(column![title, contents])
-            .width(600f32.min(size.width - 24.))
+            .width(panel.map_or(600f32.min(size.width - 24.), |p| {
+                p.bounds([size.width, size.height]).width
+            }))
+            .height(panel.map_or(iced::Length::Shrink, |p| {
+                iced::Length::Fixed(p.bounds([size.width, size.height]).height)
+            }))
             .style(move |_| {
                 container::Style::default()
                     .background(style::color(p.surface))
@@ -476,7 +574,17 @@ pub fn modal<'a>(
     } else {
         space().into()
     };
-    let scrim = iced::widget::center(inner)
-        .style(|_| container::Style::default().background(iced::Color::BLACK.scale_alpha(0.4)));
+    let scrim = if d.preview == preview && d.rows().is_some() {
+        let b = sheet.bounds([size.width, size.height]);
+        let edges = canvas(ResizeSheet(b, size)).width(Fill).height(Fill);
+        container(
+            stack![pin(inner).x(b.x).y(b.y), edges]
+                .width(Fill)
+                .height(Fill),
+        )
+    } else {
+        iced::widget::center(inner)
+    }
+    .style(|_| container::Style::default().background(iced::Color::BLACK.scale_alpha(0.4)));
     stack![content, opaque(scrim)].into()
 }

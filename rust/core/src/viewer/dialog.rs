@@ -84,7 +84,7 @@ impl Dialog {
         }
     }
 
-    pub fn rows(&self) -> Option<impl Iterator<Item = shortcuts::Row>> {
+    pub fn rows(&self) -> Option<impl Iterator<Item = shortcuts::Row> + use<>> {
         matches!(self.content, Content::Shortcuts).then(|| shortcuts::rows(self.preview))
     }
 

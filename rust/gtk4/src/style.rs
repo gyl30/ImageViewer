@@ -42,11 +42,14 @@ pub fn apply(provider: &gtk::CssProvider, theme: Theme) {
         .toolbar {{padding: 2px 6px;}}
         .toolbar .controls button {{min-height: 20px; padding: 6px;}}
         .toolbar button.selected {{background: #{raised:06x}; border-color: #{accent:06x};}}
+        .scrim {{background: rgba(0,0,0,0.4);}}
+        .shortcut-panel {{background: #{surface:06x}; border: 1px solid #{border:06x};}}
+        .shortcut-panel .dialog-action-area {{padding: 0 12px 8px;}}
         .shortcuts {{border: 1px solid #{border:06x};}}
-        .shortcuts label {{padding: 4px 8px; min-height: 20px;}}
-        .shortcuts .header {{border-bottom: 1px solid #{border:06x}; color: #{muted:06x};}}
-        .shortcuts .scope {{font-weight: bold; color: #{accent:06x};}}
-        popover > contents {{border: 1px solid #{border:06x}; padding: 4px;}}
+        .shortcuts .header {{font-weight: bold; color: #{text:06x}; background: #{raised:06x}; padding: 5px 10px; min-height: 22px;}}
+        .shortcuts .binding {{padding: 4px 10px; min-height: 24px;}}
+        .shortcuts .keycap {{background: #{raised:06x}; border: 1px solid #{border:06x};
+            border-radius: 4px; padding: 1px 6px; min-width: 10px; min-height: 18px;}}
         popover button {{min-height: 20px; padding: 4px 10px;}}
         label {{color: inherit;}}
         button {{

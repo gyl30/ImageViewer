@@ -119,8 +119,8 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
         "QLabel#dialog_title { font-weight: bold; color: @text; }"
         "QTableWidget#shortcut_table { color: @text; background: @surface; border: 1px solid @border; }"
         "QTableWidget#shortcut_table::item { padding: 4px 8px; }"
-        "QTableWidget#shortcut_table QHeaderView { border: none; }"
-        "QTableWidget#shortcut_table QHeaderView::section { padding: 4px 8px; }"
+        "QTableWidget#shortcut_table QLabel#keycap { color: @text; background: @raised; border: 1px solid @border;"
+        "border-radius: 4px; padding: 1px 6px; }"
         "QHeaderView::section { background: @surface; color: @muted; border: none; border-bottom: 1px solid @border; padding: 6px 8px; }"
         "QLabel#empty_title { font-size: 13pt; }"
         "QLabel#empty_hint { color: @muted; }");

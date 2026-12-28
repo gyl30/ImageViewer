@@ -39,6 +39,7 @@ impl Queue {
 }
 
 struct Screen {
+    root: gtk::Overlay,
     window: gtk::ApplicationWindow,
     preview: bool,
     canvas: Canvas,
@@ -116,9 +117,14 @@ impl Screen {
         content.append(&header);
         content.append(&overlay);
         content.append(&footer);
-        window.set_child(Some(&content));
+        let root = gtk::Overlay::new();
+        root.set_child(Some(&content));
+        window.set_child(Some(&root));
         let send = queue.clone();
         window.connect_close_request(move |_| {
+            if !content.is_sensitive() {
+                return glib::Propagation::Proceed;
+            }
             send.send(if preview {
                 Event::Action(Action::Close)
             } else {
@@ -127,6 +133,7 @@ impl Screen {
             glib::Propagation::Stop
         });
         let screen = Self {
+            root,
             window,
             canvas,
             preview,
@@ -324,11 +331,19 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                     }
                 }
                 while let Some(prompt) = viewer.dialog() {
-                    let parent = if prompt.preview {
-                        &preview.window
+                    let (screen, other) = if prompt.preview {
+                        (&preview, &gallery)
                     } else {
-                        &gallery.window
+                        (&gallery, &preview)
                     };
+                    if let Some(rows) = prompt.rows() {
+                        other.window.set_sensitive(false);
+                        dialog::show_shortcuts(screen, rows, viewer.theme()).await;
+                        other.window.set_sensitive(true);
+                        viewer.dispatch(Action::Respond(false));
+                        continue;
+                    }
+                    let parent = &screen.window;
                     if prompt.picker().is_some() {
                         picker::choose(parent, &mut viewer).await;
                         continue;

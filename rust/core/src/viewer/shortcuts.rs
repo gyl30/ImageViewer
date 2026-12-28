@@ -1,47 +1,57 @@
-//! 图库同时提供预览操作说明，预览只显示当前窗口可用的操作。
+//! Qt 和五个 Rust 前端内嵌同一份说明。图库展示全部操作，预览只展示当前可用的操作。
 pub type Row = (&'static str, &'static str, &'static str);
 
-const GALLERY: &[Row] = &[
-    ("图库", "打开图片或文件夹", "Ctrl+O"),
-    ("图库", "最近", "Ctrl+Alt+O"),
-    ("图库", "打开所选图片", "Enter / Space"),
-    ("图库", "选择相邻图片", "↑ / ↓ / ← / →"),
-    ("图库", "选择首张 / 末张", "Home / End"),
-    ("图库", "移到回收站", "Delete"),
-    ("图库", "向上 / 向下滚动", "K / J"),
-    ("图库", "滚动到顶部 / 底部", "G / Shift+G"),
-    ("图库", "打开最近列表中的项目", "Alt+1…9"),
-];
-const PREVIEW: &[Row] = &[
-    (
-        "预览",
-        "上一张 / 下一张",
-        "H / L、← / → 或 Backspace / Space",
-    ),
-    ("预览", "返回图库", "Q / Esc"),
-    ("预览", "放大 / 缩小", "+ / - 或 Ctrl+滚轮"),
-    ("预览", "原始大小 / 适应窗口", "双击"),
-    ("预览", "适应窗口 / 1:1 / 适应宽度", "Ctrl+0 / 1 / 2"),
-    ("预览", "首张 / 末张", "Home / End"),
-    (
-        "预览",
-        "后退 / 前进翻图",
-        "鼠标侧键，图片完整显示时可用滚轮",
-    ),
-    ("预览", "左转 / 右转", "Ctrl+L / Ctrl+R"),
-    ("预览", "水平 / 垂直翻转", "Ctrl+H / Ctrl+Shift+H"),
-    ("预览", "幻灯片", "F5"),
-    ("预览", "全屏", "F11 / F"),
-    ("预览", "全屏时显示工具栏", "指针移到屏幕顶端"),
-    ("预览", "移到回收站", "Delete"),
-];
-const COMMON: &[Row] = &[
-    ("通用", "复制图片路径", "Ctrl+C"),
-    ("通用", "打开右键菜单", "Shift+F10"),
-    ("通用", "显示快捷键", "?"),
-];
-
 pub fn rows(preview: bool) -> impl Iterator<Item = Row> {
-    let gallery = if preview { &[][..] } else { GALLERY };
-    gallery.iter().chain(PREVIEW).chain(COMMON).copied()
+    include_str!("../../../../shortcuts.tsv")
+        .lines()
+        .filter_map(move |line| {
+            let (scope, rest) = line.split_once('\t')?;
+            let (action, keys) = rest.split_once('\t')?;
+            (!preview || scope != "图库").then_some((scope, action, keys))
+        })
 }
+
+/// 每组仅首行带标题，保留每行的范围供读屏使用。
+pub fn grouped(rows: impl Iterator<Item = Row>) -> impl Iterator<Item = (bool, Row)> {
+    let mut last = "";
+    rows.map(move |row| {
+        let first = row.0 != last;
+        last = row.0;
+        (first, row)
+    })
+}
+
+pub fn keycaps(keys: &'static str) -> impl Iterator<Item = &'static str> {
+    keys.split(" / ")
+}
+
+#[test]
+fn shortcut_sheet_has_complete_groups_and_unambiguous_keys() {
+    let mut headings = Vec::new();
+    let mut actions = std::collections::HashSet::new();
+    for (first, (scope, action, keys)) in grouped(rows(false)) {
+        if first {
+            headings.push(scope);
+        }
+        assert!(!action.is_empty() && actions.insert((scope, action)));
+        for key in keycaps(keys) {
+            assert!(!key.is_empty() && key.trim() == key && !key.contains('\t'));
+        }
+    }
+    assert_eq!(headings, ["图库", "预览", "缩放与变换", "通用", "鼠标操作"]);
+    assert_eq!(
+        actions.len(),
+        include_str!("../../../../shortcuts.tsv").lines().count()
+    );
+    let preview = rows(true).collect::<Vec<_>>();
+    for (name, keys) in [
+        ("适应窗口", "Ctrl+0"),
+        ("原始大小", "Ctrl+1"),
+        ("适应宽度", "Ctrl+2"),
+    ] {
+        assert!(preview.contains(&("缩放与变换", name, keys)));
+    }
+}
+
+mod panel;
+pub use panel::{Bounds, Edge, Panel};

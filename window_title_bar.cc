@@ -75,12 +75,12 @@ class toolbar_icon_engine : public QIconEngine
 };
 }
 
-QVBoxLayout* setup_dialog_layout(QDialog* dialog)
+QVBoxLayout* setup_dialog_layout(QDialog* dialog, dialog_drag_handler drag)
 {
     auto* frame = new QVBoxLayout(dialog);
     frame->setContentsMargins(0, 0, 0, 0);
     frame->setSpacing(0);
-    frame->addWidget(new window_title_bar(dialog));
+    frame->addWidget(new window_title_bar(dialog, std::move(drag)));
     auto* body = new QWidget(dialog);
     body->setObjectName("dialog_body");
     frame->addWidget(body, 1);
@@ -117,7 +117,8 @@ window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu*
     setup_frame(owner);
 }
 
-window_title_bar::window_title_bar(QDialog* owner) : QFrame(owner), dialog_title_(new QLabel(owner->windowTitle(), this))
+window_title_bar::window_title_bar(QDialog* owner, dialog_drag_handler drag)
+    : QFrame(owner), dialog_drag_(std::move(drag)), dialog_title_(new QLabel(owner->windowTitle(), this))
 {
     dialog_title_->setObjectName("dialog_title");
     dialog_title_->setTextFormat(Qt::PlainText);
@@ -287,6 +288,19 @@ void window_title_bar::keyPressEvent(QKeyEvent* event)
     QFrame::keyPressEvent(event);
 }
 
+bool window_title_bar::start_drag(QMouseEvent* mouse, Qt::Edges edges)
+{
+    if (!dialog_drag_)
+    {
+        auto* handle = window()->windowHandle();
+        return edges ? handle->startSystemResize(edges) : handle->startSystemMove();
+    }
+    drag_start_ = mouse->globalPosition().toPoint();
+    drag_geometry_ = window()->geometry();
+    drag_edges_ = edges;
+    return true;
+}
+
 bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
 {
     auto* owner = window();
@@ -300,6 +314,20 @@ bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
     {
         update_window_controls();
     }
+    if ((watched == this || watched == resize_border_) && drag_geometry_.isValid())
+    {
+        if (event->type() == QEvent::MouseMove)
+        {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->buttons().testFlag(Qt::LeftButton))
+            {
+                dialog_drag_(drag_geometry_, drag_edges_, mouse->globalPosition().toPoint() - drag_start_);
+                return true;
+            }
+            drag_geometry_ = {};
+        }
+        if (event->type() == QEvent::MouseButtonRelease) { drag_geometry_ = {}; }
+    }
     if ((watched == this || watched == toolbar_) && event->type() == QEvent::MouseButtonDblClick)
     {
         if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
@@ -312,7 +340,7 @@ bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
     {
         if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
         {
-            owner->windowHandle()->startSystemMove();
+            start_drag(static_cast<QMouseEvent*>(event));
             return true;
         }
     }
@@ -348,7 +376,7 @@ bool window_title_bar::eventFilter(QObject* watched, QEvent* event)
         }
         else if (mouse->button() == Qt::LeftButton && edges != Qt::Edges())
         {
-            return owner->windowHandle()->startSystemResize(edges);
+            return start_drag(mouse, edges);
         }
     }
     return QFrame::eventFilter(watched, event);

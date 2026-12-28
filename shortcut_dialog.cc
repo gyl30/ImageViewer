@@ -4,115 +4,231 @@
 
 #include <algorithm>
 #include <QAction>
+#include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QHeaderView>
+#include <QLabel>
 #include <QIcon>
 #include <QPushButton>
-#include <QScreen>
+#include <QMoveEvent>
+#include <QStyle>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 
-QList<shortcut_entry> preview_shortcuts()
-{
-    return {{"预览", "上一张 / 下一张", "H / L、← / → 或 Backspace / Space"},
-            {"预览", "返回图库", "Q / Esc"},
-            {"预览", "放大 / 缩小", "+ / - 或 Ctrl+滚轮"},
-            {"预览", "原始大小 / 适应窗口", "双击"},
-            {"预览", "适应窗口 / 1:1 / 适应宽度", "Ctrl+0 / 1 / 2"},
-            {"预览", "首张 / 末张", "Home / End"},
-            {"预览", "后退 / 前进翻图", "鼠标侧键，图片完整显示时可用滚轮"},
-            {"预览", "左转 / 右转", "Ctrl+L / Ctrl+R"},
-            {"预览", "水平 / 垂直翻转", "Ctrl+H / Ctrl+Shift+H"},
-            {"预览", "幻灯片", "F5"},
-            {"预览", "全屏", "F11 / F"},
-            {"预览", "全屏时显示工具栏", "指针移到屏幕顶端"},
-            {"预览", "移到回收站", "Delete"}};
-}
-
-static QList<shortcut_entry> common_shortcuts()
-{
-    return {{"通用", "复制图片路径", "Ctrl+C"}, {"通用", "打开右键菜单", "Shift+F10"}, {"通用", "显示快捷键", "?"}};
-}
-
 namespace
 {
+class shortcut_dialog final : public QDialog
+{
+   public:
+    explicit shortcut_dialog(QWidget* parent) : QDialog(parent)
+    {
+        parent->installEventFilter(this);
+    }
+
+    void place()
+    {
+        const auto bounds = parent_bounds();
+        update_limits(bounds.size());
+        setGeometry(QStyle::alignedRect(layoutDirection(), Qt::AlignCenter, sizeHint().boundedTo(bounds.size()), bounds));
+    }
+
+    void drag(QRect rect, Qt::Edges edges, QPoint delta)
+    {
+        if (!edges)
+        {
+            constrain(rect.topLeft() + delta);
+            return;
+        }
+        // 拖到边界时保持对边不动，避免窗口管理器先放大再把整个弹窗推回去。
+        const auto bounds = parent_bounds();
+        if (!bounds.contains(rect)) { return; }
+        if (edges & Qt::LeftEdge)
+        {
+            rect.setLeft(std::clamp(rect.left() + delta.x(), bounds.left(), rect.right() - minimumWidth() + 1));
+        }
+        if (edges & Qt::RightEdge)
+        {
+            rect.setRight(std::clamp(rect.right() + delta.x(), rect.left() + minimumWidth() - 1, bounds.right()));
+        }
+        if (edges & Qt::TopEdge)
+        {
+            rect.setTop(std::clamp(rect.top() + delta.y(), bounds.top(), rect.bottom() - minimumHeight() + 1));
+        }
+        if (edges & Qt::BottomEdge)
+        {
+            rect.setBottom(std::clamp(rect.bottom() + delta.y(), rect.top() + minimumHeight() - 1, bounds.bottom()));
+        }
+        setGeometry(rect);
+    }
+
+   protected:
+    bool eventFilter(QObject* target, QEvent* event) override
+    {
+        if (target == parentWidget() && isVisible())
+        {
+            if (event->type() == QEvent::Resize)
+            {
+                update_limits(parent_bounds().size());
+                constrain(pos());
+            }
+            if (event->type() == QEvent::Move)
+            {
+                auto* move = static_cast<QMoveEvent*>(event);
+                constrain(pos() + move->pos() - move->oldPos());
+            }
+        }
+        return QDialog::eventFilter(target, event);
+    }
+
+    void moveEvent(QMoveEvent* event) override
+    {
+        QDialog::moveEvent(event);
+        constrain(pos());
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QDialog::resizeEvent(event);
+        constrain(pos());
+    }
+
+   private:
+    void update_limits(QSize limit)
+    {
+        setMinimumSize(QSize(320, 200).boundedTo(limit));
+        setMaximumSize(limit);
+    }
+
+    QRect parent_bounds() const
+    {
+        auto* owner = parentWidget();
+        const QRect bounds(owner->mapToGlobal(QPoint()), owner->size());
+        return bounds.adjusted(12, 12, -12, -12);
+    }
+
+    void constrain(QPoint origin)
+    {
+        const auto bounds = parent_bounds();
+        origin.setX(std::clamp(origin.x(), bounds.x(), bounds.x() + std::max(0, bounds.width() - width())));
+        origin.setY(std::clamp(origin.y(), bounds.y(), bounds.y() + std::max(0, bounds.height() - height())));
+        if (origin != pos()) { move(origin); }
+    }
+};
+
 class shortcut_table final : public QTableWidget
 {
    public:
-    shortcut_table(const QList<shortcut_entry>& entries, QWidget* parent)
-        : QTableWidget(static_cast<int>(entries.size()), 3, parent)
+    shortcut_table(shortcut_window window, QWidget* parent) : QTableWidget(0, 2, parent)
     {
         setObjectName("shortcut_table");
         setAccessibleName("快捷键列表");
-        setHorizontalHeaderLabels({"范围", "操作", "快捷键"});
+        setHorizontalHeaderLabels({"操作", "按键或手势"});
         setEditTriggers(NoEditTriggers);
         setSelectionMode(NoSelection);
         setFocusPolicy(Qt::NoFocus);
         setShowGrid(false);
+        setTextElideMode(Qt::ElideNone);
         setAlternatingRowColors(current_theme() == app_theme::mac);
         setVerticalScrollMode(ScrollPerPixel);
-        horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-        horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-        horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-        horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        horizontalHeader()->setHighlightSections(false);
+        horizontalHeader()->hide();
+        horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+        horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
         verticalHeader()->hide();
-        verticalHeader()->setMinimumSectionSize(std::max(28, fontMetrics().height() + 8));
+        verticalHeader()->setMinimumSectionSize(std::max(32, fontMetrics().height() + 12));
         verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
 
-        int first = 0;
+        QFile file(":/shortcuts.tsv");
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) { return; }
+        int key_width = 0;
+        QString group;
+        while (!file.atEnd())
+        {
+            const auto fields = QString::fromUtf8(file.readLine()).trimmed().split('\t');
+            if (fields.size() != 3 || (window == shortcut_window::preview && fields[0] == "图库")) { continue; }
+            if (group != fields[0])
+            {
+                group = fields[0];
+                const int row = rowCount();
+                insertRow(row);
+                auto* title = new QTableWidgetItem(group);
+                auto bold = font();
+                bold.setBold(true);
+                title->setFont(bold);
+                title->setBackground(QApplication::palette().alternateBase());
+                setItem(row, 0, title);
+                setSpan(row, 0, 1, 2);
+            }
+            const int row = rowCount();
+            insertRow(row);
+            auto* action = new QTableWidgetItem(fields[1]);
+            action->setData(Qt::AccessibleTextRole, group + " " + fields[1]);
+            setItem(row, 0, action);
+            auto* binding = new QTableWidgetItem;
+            binding->setData(Qt::AccessibleTextRole, fields[2]);
+            setItem(row, 1, binding);
+            auto* cell = new QWidget;
+            auto* keys = new QHBoxLayout(cell);
+            keys->setContentsMargins(0, 0, 2, 0);
+            keys->setSpacing(5);
+            keys->addStretch();
+            for (const auto& key : fields[2].split(" / "))
+            {
+                auto* label = new QLabel(key);
+                label->setAlignment(Qt::AlignCenter);
+                if (group != "鼠标操作")
+                {
+                    label->setObjectName("keycap");
+                    label->setMinimumSize(std::max(24, fontMetrics().horizontalAdvance(key) + 16), fontMetrics().height() + 6);
+                }
+                label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+                keys->addWidget(label, 0, Qt::AlignVCenter);
+            }
+            setCellWidget(row, 1, cell);
+            cell->ensurePolished();
+            key_width = std::max(key_width, keys->sizeHint().width());
+        }
+        // 按全部组合键确定列宽，避免滚动后才出现的长按键被裁切。
+        setColumnWidth(1, key_width + 16);  // 两侧各 8 像素的单元格内边距。
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QTableWidget::resizeEvent(event);
+        // 隐藏表头后，Qt 不会随伸缩列的宽度变化重新计算换行行高。
+        const int width = std::max(1, columnWidth(0) - 24);
+        const auto metrics = fontMetrics();
         for (int row = 0; row < rowCount(); ++row)
         {
-            const auto& entry = entries.at(row);
-            setItem(row, 0, new QTableWidgetItem(entry.scope));
-            setItem(row, 1, new QTableWidgetItem(entry.action));
-            setItem(row, 2, new QTableWidgetItem(entry.keys));
-            if (row + 1 < rowCount() && entries.at(row + 1).scope == entry.scope) { continue; }
-
-            auto* scope = item(first, 0);
-            scope->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
-            auto font = this->font();
-            font.setBold(true);
-            scope->setFont(font);
-            scope->setForeground(palette().highlight());
-            if (row > first) { setSpan(first, 0, row + 1 - first, 1); }
-            first = row + 1;
+            if (columnSpan(row, 0) > 1) { continue; }
+            const auto bounds = metrics.boundingRect(0, 0, width, 0, Qt::TextWordWrap, item(row, 0)->text());
+            const int key_height = cellWidget(row, 1)->sizeHint().height() + 8;
+            setRowHeight(row, std::max({verticalHeader()->minimumSectionSize(), bounds.height() + 10, key_height}));
         }
     }
 
     QSize sizeHint() const override
     {
-        const int rows_height = rowCount() * verticalHeader()->minimumSectionSize();
-        return {std::max(550, fontMetrics().height() * 30), rows_height + horizontalHeader()->sizeHint().height() + 2 * frameWidth()};
-    }
-
-   protected:
-    void resizeEvent(QResizeEvent* event) override
-    {
-        QTableWidget::resizeEvent(event);
-        // 缩窄时给组合键和鼠标说明多留一点宽度，按换行后的内容计算行高。
-        const int available = viewport()->width() - columnWidth(0);
-        setColumnWidth(1, available * 45 / 100);
-        for (int row = 0; row < rowCount(); ++row)
-        {
-            setRowHeight(row, std::max(verticalHeader()->minimumSectionSize(), sizeHintForRow(row)));
-        }
+        return {std::max(490, fontMetrics().height() * 26), std::min(620, verticalHeader()->length() + 2 * frameWidth())};
     }
 };
 }
 
-static void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries)
+static void show_shortcuts_dialog(QWidget* parent, shortcut_window window)
 {
-    QDialog dialog(parent);
+    shortcut_dialog dialog(parent);
     dialog.setObjectName("shortcut_dialog");
     dialog.setWindowTitle("快捷键");
 
-    auto* layout = setup_dialog_layout(&dialog);
-    auto* table = new shortcut_table(entries, &dialog);
+    auto* layout = setup_dialog_layout(&dialog, [&dialog](QRect rect, Qt::Edges edges, QPoint delta)
+    {
+        dialog.drag(rect, edges, delta);
+    });
+    auto* table = new shortcut_table(window, &dialog);
     layout->addWidget(table, 1);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
@@ -137,17 +253,15 @@ static void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& 
     bind_scroll(Qt::Key_Down, QAbstractSlider::SliderSingleStepAdd);
 
     dialog.ensurePolished();
-    const QSize available = dialog.screen()->availableGeometry().size() * 0.9;
-    dialog.resize(dialog.sizeHint().boundedTo(available));
+    dialog.place();
     dialog.exec();
 }
 
-void install_shortcuts(QWidget* parent, const QList<shortcut_entry>& gallery)
+void install_shortcuts(QWidget* parent, shortcut_window window)
 {
-    auto* action = parent->addAction("快捷键", QKeySequence(Qt::Key_Question), parent, [parent, gallery]()
+    auto* action = parent->addAction("快捷键", QKeySequence(Qt::Key_Question), parent, [parent, window]()
     {
-        // 同一范围的条目须相邻，表格会合并它们的范围单元格。
-        show_shortcuts_dialog(parent, gallery + preview_shortcuts() + common_shortcuts());
+        show_shortcuts_dialog(parent, window);
     });
     action->setObjectName("show_shortcuts");
 }

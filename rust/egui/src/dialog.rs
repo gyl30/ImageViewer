@@ -1,6 +1,6 @@
 use crate::{Action, catalog::name};
 use eframe::egui::{self, Context, Ui};
-use imageviewer_core::picker::Picker;
+use imageviewer_core::{picker::Picker, viewer::shortcuts::Panel};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
@@ -9,7 +9,7 @@ use std::{
 
 pub enum Dialog {
     Picker(Box<Picker>),
-    Help { offset: f32 },
+    Help { offset: f32, panel: Panel },
     Interval { seconds: String, initial: bool },
     Confirm { path: PathBuf, initial: bool },
     Moving(mpsc::Receiver<(PathBuf, std::io::Result<()>)>),
@@ -41,7 +41,15 @@ impl Dialog {
     }
 
     pub fn show(&mut self, ctx: &Context, preview: bool) -> Option<Action> {
-        let modal = egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+        let mut modal = egui::Modal::new(egui::Id::new("dialog"));
+        let window = ctx.content_rect().size().into();
+        if let Self::Help { panel, .. } = self {
+            let b = panel.bounds(window);
+            modal.area = modal
+                .area
+                .anchor(egui::Align2::LEFT_TOP, egui::vec2(b.x, b.y));
+        }
+        let modal = modal.show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 10.;
             ui.add_space(6.);
             match self {
@@ -59,8 +67,8 @@ impl Dialog {
                         }
                     };
                 }
-                Self::Help { offset } => {
-                    if shortcuts(ui, preview, offset) {
+                Self::Help { offset, panel } => {
+                    if shortcuts(ui, preview, offset, *panel) {
                         return Some(Action::Dismiss);
                     }
                 }
@@ -140,6 +148,26 @@ impl Dialog {
                 )
                 .inner;
             ui.add_space(6.);
+            if let Self::Help { panel, .. } = self {
+                let bounds = panel.bounds(window);
+                for (edge, z) in bounds.zones() {
+                    let pos = ctx.content_rect().min + egui::vec2(z.x, z.y);
+                    let zone = egui::Rect::from_min_size(pos, egui::vec2(z.width, z.height));
+                    let cursor = match edge {
+                        [0, _] => egui::CursorIcon::ResizeVertical,
+                        [_, 0] => egui::CursorIcon::ResizeHorizontal,
+                        [x, y] if x == y => egui::CursorIcon::ResizeNwSe,
+                        _ => egui::CursorIcon::ResizeNeSw,
+                    };
+                    let response = ui
+                        .interact(zone, ui.id().with(edge), egui::Sense::drag())
+                        .on_hover_cursor(cursor);
+                    if response.dragged() {
+                        *panel = bounds.resize(edge, response.drag_delta().into(), window);
+                        ctx.request_repaint();
+                    }
+                }
+            }
             result
         });
         if !matches!(self, Self::Moving(_)) && modal.should_close() {
@@ -150,102 +178,114 @@ impl Dialog {
     }
 }
 
-fn shortcuts(ui: &mut Ui, preview: bool, offset: &mut f32) -> bool {
+fn shortcuts(ui: &mut Ui, preview: bool, offset: &mut f32, panel: Panel) -> bool {
     use crate::ui::{active_theme, color, window};
     use egui::Key;
     use imageviewer_core::{theme::Theme, viewer::shortcuts};
     let theme = active_theme(ui.ctx());
     let palette = theme.palette();
     let rect = ui.ctx().content_rect();
-    let width = (rect.width() - 54.).clamp(210., 580.);
+    let bounds = panel.bounds(rect.size().into());
+    let margin = egui::Frame::popup(ui.style()).total_margin().sum();
+    let width = (bounds.width - margin.x).max(1.);
+    ui.set_height((bounds.height - margin.y - 6.).max(1.));
     ui.set_width(width);
     if window::dialog_title(ui, "快捷键") {
         return true;
     }
-    let height = (rect.height() - 178.).clamp(80., 760.);
-    let step = 28.;
-    let scope_width = 44.;
-    let action_width = (width - scope_width - 36.) * 0.45;
-    let keys_width = width - scope_width - action_width - 36.;
+    let footer = ui.spacing().interact_size.y + ui.spacing().item_spacing.y * 2. + 8.;
+    let height = (ui.available_height() - footer).max(1.);
+    let step = 32.;
     let fill = if theme.is_classic() {
         egui::Color32::WHITE
     } else {
         color(palette.surface)
     };
-    let row = |ui: &mut Ui, (scope, action, keys): shortcuts::Row, index: usize| {
-        let header = index == 0;
-        let bg = if header {
-            color(palette.raised)
-        } else if theme == Theme::Mac && index.is_multiple_of(2) {
-            color(0xedf3fc)
-        } else {
-            fill
-        };
-        egui::Frame::NONE
-            .fill(bg)
-            .inner_margin(egui::Margin::symmetric(6, 4))
+    let border = (1., color(palette.border));
+    egui::Frame::NONE.fill(fill).stroke(border).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        let result = egui::ScrollArea::vertical()
+            .max_height(height)
+            .auto_shrink([false, true])
+            .animated(false)
+            .vertical_scroll_offset(*offset)
             .show(ui, |ui| {
-                ui.set_width(width - 14.);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.;
-                    for (text, w, fg) in [
-                        (scope, scope_width, palette.accent),
-                        (action, action_width, palette.text),
-                        (keys, keys_width, palette.text),
-                    ] {
-                        let text = egui::RichText::new(text).color(color(if header {
-                            palette.muted
-                        } else {
-                            fg
-                        }));
-                        ui.allocate_ui(egui::vec2(w, 20.), |ui| {
-                            ui.set_width(w);
-                            ui.set_min_height(20.);
-                            ui.add(egui::Label::new(text).wrap())
+                let line = |bg| {
+                    egui::Frame::NONE
+                        .fill(bg)
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                };
+                for (i, (first, (scope, action, keys))) in
+                    shortcuts::grouped(shortcuts::rows(preview)).enumerate()
+                {
+                    if first {
+                        line(color(palette.raised)).show(ui, |ui| {
+                            ui.set_width(width - 22.);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 24.),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| ui.strong(scope),
+                            );
                         });
                     }
-                });
-            });
-    };
-    egui::Frame::NONE
-        .fill(fill)
-        .stroke((1., color(palette.border)))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            row(ui, ("范围", "操作", "快捷键"), 0);
-            let result = egui::ScrollArea::vertical()
-                .max_height(height)
-                .animated(false)
-                .vertical_scroll_offset(*offset)
-                .show(ui, |ui| {
-                    let mut previous = "";
-                    for (i, (scope, action, keys)) in shortcuts::rows(preview).enumerate() {
-                        row(
-                            ui,
-                            (if previous == scope { "" } else { scope }, action, keys),
-                            i + 1,
+                    let bg = if theme == Theme::Mac && i % 2 == 1 {
+                        color(0xedf3fc)
+                    } else {
+                        fill
+                    };
+                    line(bg).show(ui, |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width - 28., 24.),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                for key in keys.rsplit(" / ") {
+                                    if scope == "鼠标操作" {
+                                        ui.label(key);
+                                    } else {
+                                        egui::Frame::NONE
+                                            .fill(color(palette.raised))
+                                            .stroke(border)
+                                            .corner_radius(4)
+                                            .inner_margin(egui::Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(10.);
+                                                ui.label(
+                                                    egui::RichText::new(key)
+                                                        .size(13.)
+                                                        .color(color(palette.text)),
+                                                );
+                                            });
+                                    }
+                                }
+                                ui.allocate_ui_with_layout(
+                                    ui.available_size(),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| ui.add(egui::Label::new(action).wrap()),
+                                );
+                            },
                         );
-                        previous = scope;
-                    }
-                    let extent = ui.min_rect().height();
-                    let delta = ui.input(|i| {
-                        [
-                            (Key::ArrowUp, step),
-                            (Key::ArrowDown, -step),
-                            (Key::PageUp, height),
-                            (Key::PageDown, -height),
-                            (Key::Home, extent),
-                            (Key::End, -extent),
-                        ]
-                        .into_iter()
-                        .find_map(|(key, dy)| i.key_pressed(key).then_some(dy))
                     });
-                    if let Some(dy) = delta {
-                        ui.scroll_with_delta(egui::vec2(0., dy));
-                    }
+                }
+                let extent = ui.min_rect().height();
+                let delta = ui.input(|i| {
+                    [
+                        (Key::ArrowUp, step),
+                        (Key::ArrowDown, -step),
+                        (Key::PageUp, height),
+                        (Key::PageDown, -height),
+                        (Key::Home, extent),
+                        (Key::End, -extent),
+                    ]
+                    .into_iter()
+                    .find_map(|(key, dy)| i.key_pressed(key).then_some(dy))
                 });
-            *offset = result.state.offset.y;
-        });
+                if let Some(dy) = delta {
+                    ui.scroll_with_delta(egui::vec2(0., dy));
+                }
+            });
+        *offset = result.state.offset.y;
+    });
     false
 }
 

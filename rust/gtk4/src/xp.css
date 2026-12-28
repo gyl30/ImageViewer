@@ -19,9 +19,9 @@ window.csd:not(.fullscreen), window.solid-csd:not(.fullscreen) { border: 3px sol
 popover > contents { background: white; border-radius: 0; }
 popover button:hover, popover button:focus { background: #316ac5; color: white; border-radius: 0; }
 .shortcuts { background: white; border-color: #7f9db9; }
-dialog .dialog-action-area button, .shortcuts .header {
+.dialog-action-area button, .shortcuts .header {
     background: linear-gradient(white, #ecebe6 86%, #d6d0c5); border: 1px solid #aca899;
 }
-dialog .dialog-action-area button { border-color: #003c74; border-radius: 3px; }
+.dialog-action-area button { border-color: #003c74; border-radius: 3px; }
 tooltip { background: #ffffe1; color: black; }
 scrollbar slider { background: linear-gradient(to right, #d2defc, #adc3f4); border: 1px solid #9ab0e8; }

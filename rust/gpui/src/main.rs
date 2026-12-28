@@ -13,7 +13,7 @@ use imageviewer_core::{
     icons,
     layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars},
     platform::accepts_drop,
-    viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
+    viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused, shortcuts},
 };
 
 use controls::{Palette, Popup};
@@ -38,6 +38,8 @@ struct PhotoWindow {
     menu_scroll: gpui::ScrollHandle,
     icons: icons::Cache<std::sync::Arc<gpui::RenderImage>>,
     drag: Option<Drag>,
+    sheet: shortcuts::Panel,
+    sheet_drag: Option<(Point<Pixels>, shortcuts::Edge, shortcuts::Bounds)>,
     hide_cursor: Option<gpui::Task<()>>,
     #[cfg(target_os = "linux")]
     hidden_cursor: Option<Box<x11::HiddenCursor>>,
@@ -134,6 +136,8 @@ async fn open(
                 menu_scroll: gpui::ScrollHandle::new(),
                 icons: Default::default(),
                 drag: None,
+                sheet: Default::default(),
+                sheet_drag: None,
                 hide_cursor: None,
                 #[cfg(target_os = "linux")]
                 hidden_cursor: None,
@@ -490,6 +494,10 @@ impl Render for PhotoWindow {
                     .clone()
             });
         let viewer = &self.session.read(cx).viewer;
+        if !viewer.dialog().is_some_and(|d| d.rows().is_some()) {
+            self.sheet_drag = None;
+            self.sheet = Default::default();
+        }
         let dialog = viewer
             .dialog()
             .map(|d| self.modal(d, palette, size, dialog_scroll.as_ref(), cx));

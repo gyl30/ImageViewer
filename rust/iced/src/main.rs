@@ -44,6 +44,7 @@ enum Message {
     #[cfg(target_os = "linux")]
     WindowBackend(window::Id, Option<x11::Frame>),
     Tick,
+    SheetSize(imageviewer_core::viewer::shortcuts::Panel),
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
     BoundaryReleased(window::Id, String),
@@ -157,6 +158,7 @@ impl Window {
 }
 
 struct App {
+    sheet: imageviewer_core::viewer::shortcuts::Panel,
     viewer: Viewer,
     gallery: Window,
     drop_handled: bool,
@@ -175,6 +177,7 @@ impl App {
             Self {
                 viewer,
                 gallery,
+                sheet: Default::default(),
                 drop_handled: false,
                 returning_to_gallery: false,
                 preview: None,
@@ -211,7 +214,7 @@ impl App {
             } else {
                 &self.gallery
             };
-            return toolbar::scroll_dialog(key, window.size);
+            return toolbar::scroll_dialog(key, window.size, dialog.rows().map(|_| self.sheet));
         }
         let ctrl = mods.control() || mods.command();
         if let Some(menu) = Menu::shortcut(key, ctrl, mods.shift(), mods.alt(), preview) {
@@ -364,6 +367,9 @@ impl App {
             return Task::none();
         }
         let task = self.handle(message);
+        if self.viewer.dialog().is_none() {
+            self.sheet = Default::default();
+        }
         #[cfg(target_os = "linux")]
         self.update_accessibility();
         task
@@ -511,6 +517,10 @@ impl App {
                         Menu::Background
                     },
                 });
+            }
+            Message::SheetSize(sheet) => {
+                self.sheet = sheet;
+                return Task::none();
             }
             Message::Tick => {
                 #[cfg(target_os = "linux")]
@@ -696,6 +706,7 @@ impl App {
             return toolbar::modal(
                 content,
                 d,
+                self.sheet,
                 preview,
                 window.size,
                 self.viewer.theme(),

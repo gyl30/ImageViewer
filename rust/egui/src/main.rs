@@ -219,7 +219,15 @@ impl App {
                 self.settings.preview.seconds = seconds;
                 self.dialog = None;
             }
-            Action::Help => self.dialog = Some((owner, Dialog::Help { offset: 0. })),
+            Action::Help => {
+                self.dialog = Some((
+                    owner,
+                    Dialog::Help {
+                        offset: 0.,
+                        panel: Default::default(),
+                    },
+                ))
+            }
             Action::Reveal(path) => platform::reveal(path),
             Action::Trash(path) => {
                 self.dialog = Some((

@@ -42,6 +42,7 @@
 #include <QMenu>
 #include <QToolTip>
 #include <QToolBar>
+#include <QHeaderView>
 #include <QTableWidget>
 #include <QDialog>
 #include <QGraphicsSceneContextMenuEvent>
@@ -2746,6 +2747,8 @@ void correctness_test::shortcuts_open_table()
     auto* action = owner->findChild<QAction*>("show_shortcuts", Qt::FindDirectChildrenOnly);
     QVERIFY(action != nullptr);
     QCOMPARE(action->shortcuts(), QList<QKeySequence>{QKeySequence(Qt::Key_Question)});
+    owner->setGeometry(70, 50, 660, 480);
+    owner->show();
     bool table_seen = false;
     QTimer::singleShot(0, owner.get(), [&]()
     {
@@ -2764,19 +2767,48 @@ void correctness_test::shortcuts_open_table()
 
         auto* table = dialog->findChild<QTableWidget*>();
         QVERIFY(table != nullptr);
-        QCOMPARE(table->columnCount(), 3);
-        QVERIFY(table->rowCount() >= 10);
-        QCOMPARE(table->horizontalHeaderItem(0)->text(), QString("范围"));
-        QCOMPARE(table->horizontalHeaderItem(1)->text(), QString("操作"));
-        QCOMPARE(table->horizontalHeaderItem(2)->text(), QString("快捷键"));
+        QCOMPARE(table->columnCount(), 2);
+        QVERIFY(table->horizontalHeader()->isHidden());
+        QCOMPARE(table->columnSpan(0, 0), 2);
         QCOMPARE(table->item(0, 0)->text(), preview ? QString("预览") : QString("图库"));
-        QCOMPARE(table->item(0, 0)->foreground(), QApplication::palette().highlight());
+        QVERIFY(table->item(0, 0)->font().bold());
         QCOMPARE(table->alternatingRowColors(), theme == app_theme::mac);
 
+        const auto contained = [&]()
+        {
+            const QRect bounds(owner->mapToGlobal(QPoint()), owner->size());
+            return bounds.contains(dialog->frameGeometry());
+        };
+        QVERIFY(contained());
+        dialog->move(-100, -100);
+        QVERIFY(contained());
+        dialog->resize(2000, 2000);
+        QVERIFY(contained());
+        owner->setGeometry(130, 80, 440, 360);
+        QCoreApplication::processEvents();
+        QVERIFY(contained());
         dialog->resize(320, 320);
         QCoreApplication::processEvents();
         QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
-        if (preview) { QVERIFY(table->rowHeight(0) > table->rowHeight(1)); }
+        for (int row = 0; row < table->rowCount(); ++row)
+        {
+            if (table->columnSpan(row, 0) == 2) { continue; }
+            const auto& action = table->item(row, 0)->text();
+            if (table->fontMetrics().horizontalAdvance(action) > table->columnWidth(0) - 16)
+            {
+                QVERIFY2(table->rowHeight(row) >= table->fontMetrics().height() * 2 + 8, qPrintable(action));
+            }
+            const auto* cell = table->cellWidget(row, 1);
+            QVERIFY(cell);
+            QStringList keys;
+            for (auto* label : cell->findChildren<QLabel*>())
+            {
+                keys.append(label->text());
+                QVERIFY2(label->width() >= label->minimumSizeHint().width(), qPrintable(label->text()));
+                QVERIFY2(cell->rect().contains(label->geometry()), qPrintable(label->text()));
+            }
+            QCOMPARE(keys.join(" / "), table->item(row, 1)->data(Qt::AccessibleTextRole).toString());
+        }
         auto* bar = table->verticalScrollBar();
         QVERIFY(bar->maximum() > 0);
         QVERIFY(QTest::qWaitForWindowActive(dialog));

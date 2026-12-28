@@ -6,7 +6,8 @@ export struct Colors {
     border: color, accent: color, on-accent: color,
 }
 
-export struct Shortcut { scope: string, action: string, keys: string }
+export struct SheetRect { left: length, top: length, w: length, h: length }
+export struct Shortcut { heading: string, action: string, keys: [string], mouse: bool }
 export struct Response { label: string, alternate: bool }
 export struct Choice { label: string, selected: bool }
 export struct Prompt {
@@ -180,6 +181,8 @@ export component Screen inherits Window {
     in property <string> welcome-hint;
     callback pick(int);
     callback answer(bool);
+    pure callback sheet-bounds(SheetRect, length, length, int, length, length) -> SheetRect;
+    pure callback resize-zone(SheetRect, int) -> SheetRect;
     callback edit-interval(string);
     changed prompt => {
         if !root.prompt.blocked { keyboard.focus(); }
@@ -522,10 +525,18 @@ export component Screen inherits Window {
         z: 5;
         background: #0006;
         TouchArea { scroll-event(e) => { return accept; } }
-        Rectangle {
+        sheet := Rectangle {
+            property <bool> shortcuts: root.prompt.rows.length > 0;
+            property <SheetRect> requested;
+            property <SheetRect> bounds: root.sheet-bounds(requested, root.width, root.height, -1, 0px, 0px);
+            changed shortcuts => {
+                self.requested = {left:0px,top:0px,w:0px,h:0px};
+            }
             visible: root.prompt.title != "";
-            width: min(root.prompt.rows.length > 0 || root.prompt.navigation.length > 0 ? 600px : 440px, parent.width - 24px);
-            height: content.preferred-height;
+            width: self.shortcuts ? bounds.w : min(root.prompt.navigation.length > 0 ? 600px : 440px, parent.width - 24px);
+            height: self.shortcuts ? bounds.h : content.preferred-height;
+            x: self.shortcuts ? bounds.left : (parent.width - self.width) / 2;
+            y: self.shortcuts ? bounds.top : (parent.height - self.height) / 2;
             border-width: root.colors.xp ? 3px : 1px;
             border-color: root.frame;
             background: root.surface;
@@ -572,29 +583,16 @@ export component Screen inherits Window {
                     }
                 }
                 Rectangle {
-                    height: min(body.preferred-height + heading.height + 2px, root.height - (root.prompt.navigation.length > 0 ? 198px : 132px));
+                    height: sheet.shortcuts ? sheet.bounds.h - 50px - footer-actions.height - 2 * sheet.border-width
+                        : min(body.preferred-height + 2px, root.height - (root.prompt.navigation.length > 0 ? 198px : 132px));
                     width: parent.width - 24px;
                     background: (root.colors.xp || root.colors.mac) && root.prompt.rows.length > 0 ? white : root.surface;
                     border-width: root.prompt.rows.length > 0 ? 1px : 0;
                     border-color: root.line;
-                    heading := Rectangle {
+                    prompt-scroll := Flickable {
                         y: 1px;
                         width: parent.width - 2px;
-                        height: root.prompt.rows.length > 0 ? 30px : 0px;
-                        visible: self.height > 0px;
-                        background: root.colors.xp || root.colors.mac ? @linear-gradient(180deg,white,#ebebeb) : root.colors.raised;
-                        for name[i] in ["范围", "操作", "快捷键"]: Text {
-                            x: i == 0 ? 8px : i == 1 ? 56px : 56px + (body.width - 56px) * 0.45;
-                            text: name;
-                            font-size: 14px;
-                            color: root.colors.muted;
-                            vertical-alignment: center;
-                        }
-                    }
-                    prompt-scroll := Flickable {
-                        y: heading.height + 1px;
-                        width: parent.width - 2px;
-                        height: parent.height - heading.height - 2px;
+                        height: parent.height - 2px;
                         property <string> page: root.prompt.title;
                         changed page => { self.content-y = 0px; }
                         content-height: body.preferred-height;
@@ -655,34 +653,51 @@ export component Screen inherits Window {
                                 font-size: 14px;
                                 wrap: char-wrap;
                             }
-                            for row[i] in root.prompt.rows: Rectangle {
-                                height: max(28px, max(action.preferred-height, keys.preferred-height) + 6px);
-                                background: root.colors.mac && mod(i,2) == 1 ? #edf3fc : transparent;
-                                if i == 0 || row.scope != root.prompt.rows[max(0,i - 1)].scope: Text {
-                                    x: 8px;
-                                    text: row.scope;
-                                    color: root.colors.accent;
-                                    font-weight: 700;
-                                    font-size: 14px;
-                                    vertical-alignment: center;
+                            for row[i] in root.prompt.rows: VerticalLayout {
+                                if row.heading != "": Rectangle {
+                                    height: 32px;
+                                    background: root.colors.raised;
+                                    Text {
+                                        x: 10px;
+                                        text: row.heading;
+                                        font-weight: 700;
+                                        color: root.ink;
+                                        font-size: 14px;
+                                        vertical-alignment: center;
+                                    }
                                 }
-                                action := Text {
-                                    x: 56px;
-                                    width: (body.width - 56px) * 0.45 - 8px;
-                                    text: row.action;
-                                    color: root.ink;
-                                    font-size: 14px;
-                                    wrap: word-wrap;
-                                    vertical-alignment: center;
-                                }
-                                keys := Text {
-                                    x: action.x + action.width + 8px;
-                                    width: body.width - self.x;
-                                    text: row.keys;
-                                    color: root.ink;
-                                    font-size: 14px;
-                                    wrap: word-wrap;
-                                    vertical-alignment: center;
+                                Rectangle {
+                                    height: max(32px, action.preferred-height + 8px);
+                                    background: root.colors.mac && mod(i,2) == 1 ? #edf3fc : transparent;
+                                    action := Text {
+                                        x: 10px;
+                                        width: max(1px, caps.x - 18px);
+                                        text: row.action;
+                                        color: root.ink;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    caps := HorizontalLayout {
+                                        x: parent.width - self.width - 10px;
+                                        width: self.preferred-width;
+                                        height: 22px;
+                                        spacing: 5px;
+                                        for key in row.keys: Rectangle {
+                                            width: max(24px, caption.preferred-width + (row.mouse ? 0px : 14px));
+                                            background: row.mouse ? transparent : root.colors.raised;
+                                            border-width: row.mouse ? 0px : 1px;
+                                            border-color: root.line;
+                                            border-radius: 4px;
+                                            caption := Text {
+                                                text: key;
+                                                color: root.ink;
+                                                font-size: 13px;
+                                                vertical-alignment: center;
+                                                horizontal-alignment: center;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -696,7 +711,8 @@ export component Screen inherits Window {
                         background: root.colors.scrollbar;
                     }
                 }
-                HorizontalLayout {
+                footer-actions := HorizontalLayout {
+                    height: self.preferred-height;
                     alignment: end;
                     padding-right: 12px;
                     padding-bottom: 8px;
@@ -707,6 +723,30 @@ export component Screen inherits Window {
                         highlighted: root.prompt.alternate == button.alternate;
                         triggered => {root.answer(button.alternate);}
                     }
+                }
+            }
+        }
+        for i in (sheet.shortcuts ? 8 : 0): TouchArea {
+            property <SheetRect> zone: root.resize-zone(sheet.bounds, i);
+            property <SheetRect> initial;
+            property <length> start-x;
+            property <length> start-y;
+            x: zone.left;
+            y: zone.top;
+            width: zone.w;
+            height: zone.h;
+            mouse-cursor: i < 2 ? ew-resize : i < 4 ? ns-resize : i == 4 || i == 7 ? nwse-resize : nesw-resize;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    self.initial = sheet.bounds;
+                    self.start-x = self.x + self.mouse-x;
+                    self.start-y = self.y + self.mouse-y;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    sheet.requested = root.sheet-bounds(self.initial, root.width, root.height, i,
+                        self.x + self.mouse-x - self.start-x, self.y + self.mouse-y - self.start-y);
                 }
             }
         }

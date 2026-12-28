@@ -197,6 +197,27 @@ pub fn context(
     menu.popup();
 }
 
+pub fn window_button(
+    textures: &icons::Cache<gdk::MemoryTexture>,
+    theme: Theme,
+    name: &str,
+    label: &str,
+    svg: &'static [u8],
+) -> gtk::Button {
+    let button = gtk::Button::new();
+    let icon = image(textures, svg, theme);
+    icon.set_pixel_size(match theme {
+        Theme::Mac => 14,
+        Theme::Xp => 16,
+        _ => 20,
+    });
+    button.set_child(Some(&icon));
+    button.add_css_class(name);
+    button.set_tooltip_text(Some(label));
+    button.update_property(&[gtk::accessible::Property::Label(label)]);
+    button
+}
+
 pub fn window_controls(
     window: &gtk::Window,
     theme: Theme,
@@ -206,20 +227,7 @@ pub fn window_controls(
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     controls.set_valign(gtk::Align::Center);
     controls.add_css_class("controls");
-    let button = |name, label, svg| {
-        let button = gtk::Button::new();
-        let icon = image(textures, svg, theme);
-        icon.set_pixel_size(match theme {
-            Theme::Mac => 14,
-            Theme::Xp => 16,
-            _ => 20,
-        });
-        button.set_child(Some(&icon));
-        button.add_css_class(name);
-        button.set_tooltip_text(Some(label));
-        button.update_property(&[gtk::accessible::Property::Label(label)]);
-        button
-    };
+    let button = |name, label, svg| window_button(textures, theme, name, label, svg);
     let close = button("close", "关闭", icons::CLOSE);
     close.set_focusable(!dialog);
     let weak = window.downgrade();
