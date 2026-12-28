@@ -326,24 +326,35 @@ pub fn preview(
     max_side: u32,
     mut emit: impl FnMut(Frame) -> bool,
 ) -> Result<(), String> {
-    preview_versioned(path, max_side, FileVersion::read(path), |_, frame| {
-        emit(frame)
-    })
+    preview_versioned(
+        path,
+        max_side,
+        FileVersion::read(path),
+        || false,
+        |_, frame| emit(frame),
+    )
 }
 
 fn preview_versioned(
     path: &Path,
     max_side: u32,
     initial: Option<FileVersion>,
+    cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(FileVersion, Frame) -> bool,
 ) -> Result<(), String> {
     for version in [initial]
         .into_iter()
         .chain(std::iter::once_with(|| FileVersion::read(path)))
     {
+        if cancelled() {
+            return Ok(());
+        }
         let version = version.ok_or("文件不存在，可能已被移动或删除")?;
         let mut displayed = false;
         let result = Source::open(path).and_then(|source| {
+            if cancelled() {
+                return Ok(());
+            }
             play(path, version, max_side, source, |frame| {
                 displayed = true;
                 emit(version, frame)

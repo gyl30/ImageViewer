@@ -36,6 +36,21 @@ fn gallery_and_preview_support_five_formats() {
 }
 
 #[test]
+fn cancelling_after_open_skips_pixel_decode() {
+    let path = fixture("color.png");
+    let opened = std::cell::Cell::new(false);
+    preview_versioned(
+        &path,
+        u32::MAX,
+        FileVersion::read(&path),
+        || opened.replace(true),
+        |_, _| panic!("已取消的预览不应产生图片"),
+    )
+    .unwrap();
+    assert!(opened.get());
+}
+
+#[test]
 fn broken_file_is_not_displayed() {
     let path = fixture("corrupt.png");
     assert_eq!(dimensions(&path), None);

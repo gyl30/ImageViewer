@@ -12,10 +12,23 @@ use std::{
         mpsc::{self, SyncSender, TryRecvError},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const CACHE_BYTES: usize = 256 << 20;
-const PREFETCH_BYTES: u64 = 64 << 20;
+
+fn available_memory() -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::new().with_ram());
+    if system.total_memory() == 0 {
+        return None;
+    }
+    let mut available = system.available_memory();
+    if let Some(group) = system.cgroup_limits() {
+        available = available.min(group.free_memory);
+    }
+    Some(available)
+}
 
 pub type SharedFrame = Frame<Arc<RgbaImage>>;
 
@@ -33,6 +46,7 @@ struct Cache {
     entries: LruCache<PathBuf, (FileVersion, SharedFrame)>,
     bytes: usize,
     limit: usize,
+    last_check: Option<Instant>,
 }
 
 impl Cache {
@@ -41,7 +55,22 @@ impl Cache {
             entries: LruCache::new(NonZeroUsize::new(32).unwrap()),
             bytes: 0,
             limit,
+            last_check: None,
         }
+    }
+
+    fn refresh_budget(&mut self, now: Instant, memory: impl FnOnce() -> Option<u64>) {
+        if self
+            .last_check
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.last_check = Some(now);
+        self.limit = memory().map_or(CACHE_BYTES, |bytes| {
+            (bytes / 8).min(CACHE_BYTES as u64) as usize
+        });
+        self.trim();
     }
 
     fn get(&mut self, path: &Path, version: FileVersion) -> Option<SharedFrame> {
@@ -58,6 +87,10 @@ impl Cache {
         if let Some((_, (_, old))) = self.entries.push(path, (version, frame)) {
             self.bytes -= old.pixels.as_raw().capacity();
         }
+        self.trim();
+    }
+
+    fn trim(&mut self) {
         while self.bytes > self.limit {
             let (_, (_, old)) = self.entries.pop_lru().unwrap();
             self.bytes -= old.pixels.as_raw().capacity();
@@ -103,17 +136,18 @@ impl Prefetch {
         let path = &self.path;
         self.active.upgrade()?;
         let version = FileVersion::read(path)?;
-        if version.bytes > PREFETCH_BYTES
-            || self
-                .cache
-                .upgrade()?
-                .lock()
-                .unwrap()
-                .get(path, version)
-                .is_some()
-        {
+        let budget = {
+            let cache = self.cache.upgrade()?;
+            let mut cache = cache.lock().unwrap();
+            if cache.get(path, version).is_some() {
+                return None;
+            }
+            (cache.limit / 4) as u64
+        };
+        if version.bytes > budget {
             return None;
         }
+        self.active.upgrade()?;
         use image::ImageFormat::{Bmp, Jpeg, Png, WebP};
         let mut input = BufReader::new(File::open(path).ok()?);
         if !matches!(
@@ -125,7 +159,7 @@ impl Prefetch {
         let source = Source::from_input(path, input).ok()?;
         let (w, h) = source.size;
         if matches!(source.decoder, Decoder::Animation(..))
-            || u64::from(w) * u64::from(h) > PREFETCH_BYTES / 4
+            || u64::from(w) * u64::from(h) > budget / 4
         {
             return None;
         }
@@ -189,10 +223,15 @@ impl PreviewDecoder {
         let prefetch = self.prefetch.clone();
         let loading = Arc::downgrade(&active);
         let frames = self.worker.start(wake.clone(), move |stop, send| {
+            let version = FileVersion::read(&path);
+            let (limit, hit) = cache.upgrade().map_or((0, None), |cache| {
+                let mut cache = cache.lock().unwrap();
+                cache.refresh_budget(Instant::now(), available_memory);
+                (cache.limit, version.and_then(|v| cache.get(&path, v)))
+            });
             let mut next = next;
             let mut show = |frame: SharedFrame| {
-                let prefetch_allowed =
-                    frame.delay.is_none() && frame.pixels.len() <= CACHE_BYTES / 2;
+                let prefetch_allowed = frame.delay.is_none() && frame.pixels.len() <= limit / 2;
                 let sent = send(Ok(frame));
                 if sent
                     && prefetch_allowed
@@ -202,8 +241,6 @@ impl PreviewDecoder {
                 }
                 sent
             };
-            let version = FileVersion::read(&path);
-            let hit = version.and_then(|v| cache.upgrade()?.lock().unwrap().get(&path, v));
             if let Some(frame) = hit {
                 show(frame);
                 return;
@@ -212,21 +249,23 @@ impl PreviewDecoder {
                 let _ = loading.set(version);
                 wake();
             }
-            let result = preview_versioned(&path, u32::MAX, version, |version, frame| {
-                if stop.load(Ordering::Relaxed) {
-                    return false;
-                }
-                let frame = SharedFrame::from(frame);
-                if frame.delay.is_none()
-                    && let Some(cache) = cache.upgrade()
-                {
-                    cache
-                        .lock()
-                        .unwrap()
-                        .insert(path.clone(), version, frame.clone());
-                }
-                show(frame)
-            });
+            let cancelled = || stop.load(Ordering::Relaxed);
+            let result =
+                preview_versioned(&path, u32::MAX, version, cancelled, |version, frame| {
+                    if cancelled() {
+                        return false;
+                    }
+                    let frame = SharedFrame::from(frame);
+                    if frame.delay.is_none()
+                        && let Some(cache) = cache.upgrade()
+                    {
+                        cache
+                            .lock()
+                            .unwrap()
+                            .insert(path.clone(), version, frame.clone());
+                    }
+                    show(frame)
+                });
             if let Err(error) = result {
                 send(Err(error));
             }
@@ -285,6 +324,30 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_budget_preserves_the_most_recent_preview_and_can_recover() {
+        let mut cache = Cache::new(16);
+        let version = FileVersion {
+            bytes: 100,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let a = Path::new("a");
+        let b = Path::new("b");
+        cache.insert(a.into(), version, frame(2));
+        cache.insert(b.into(), version, frame(2));
+        let now = Instant::now();
+        cache.refresh_budget(now, || Some(64));
+        cache.refresh_budget(now + Duration::from_secs(1), || panic!("重复查询内存"));
+        assert!(cache.get(a, version).is_none());
+        assert!(cache.get(b, version).is_some());
+        cache.refresh_budget(now + Duration::from_secs(2), || Some(0));
+        assert!(cache.get(b, version).is_none());
+        cache.refresh_budget(now + Duration::from_secs(4), || Some(u64::MAX));
+        assert_eq!(cache.limit, CACHE_BYTES);
+        cache.insert(a.into(), version, frame(3));
+        assert!(cache.get(a, version).is_some());
+    }
+
+    #[test]
     fn only_active_static_prefetch_is_reusable() {
         let cache = Arc::new(Mutex::new(Cache::new(CACHE_BYTES)));
         let active = Arc::new(OnceLock::new());
@@ -304,6 +367,9 @@ mod tests {
         assert!(load("color.png", Weak::new()).is_none());
         assert!(load("color.gif", Arc::downgrade(&active)).is_none());
         assert!(load("corrupt.png", Arc::downgrade(&active)).is_none());
+        cache.lock().unwrap().limit = 128 * 96 * 4;
+        assert!(load("color.png", Arc::downgrade(&active)).is_none());
+        cache.lock().unwrap().limit = CACHE_BYTES;
         let frame = load("color.png", Arc::downgrade(&active)).unwrap();
         assert_eq!(frame.pixels.dimensions(), (128, 96));
     }
