@@ -82,26 +82,39 @@ fn webp_exif(file: &mut BufReader<File>) -> std::io::Result<Option<exif::Exif>> 
 
 impl Source {
     fn open(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(read_error)?;
-        let mut reader = ImageReader::new(BufReader::new(file))
-            .with_guessed_format()
-            .map_err(read_error)?;
-        if reader.format().is_none() {
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if ext == "tga" {
-                reader.set_format(ImageFormat::Tga);
-            } else {
-                return extra::open(&ext, reader.into_inner());
+        let mut input = BufReader::new(File::open(path).map_err(read_error)?);
+        let header = input.fill_buf().map_err(read_error)?;
+        let format = match image::guess_format(header) {
+            Ok(format) => format,
+            Err(_) => {
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default();
+                if matches!(header, [0, 0, 2, 0, lo, hi, ..] if *lo != 0 || *hi != 0) {
+                    ImageFormat::Ico
+                } else if ext.eq_ignore_ascii_case("tga")
+                    || extra::has_tga_footer(&mut input).map_err(read_error)?
+                {
+                    ImageFormat::Tga
+                } else {
+                    return extra::open(&ext.to_ascii_lowercase(), input);
+                }
             }
-        }
-        let format = reader.format().ok_or(CORRUPT)?;
+        };
+        let label = match format {
+            ImageFormat::Pnm => Format::Named(match input.fill_buf().map_err(read_error)?.get(1) {
+                Some(b'1' | b'4') => "PBM",
+                Some(b'2' | b'5') => "PGM",
+                Some(b'3' | b'6') => "PPM",
+                _ => "PAM",
+            }),
+            _ => Format::Raster(format),
+        };
+        let mut reader = ImageReader::with_format(input, format);
         let mut limits = Limits::default();
         limits.max_alloc = Some(MAX_BYTES);
-        let (size, exif, decoder) = match format {
+        let (size, exif, mut decoder) = match format {
             ImageFormat::Jpeg => {
                 let decoder = jpeg::open(reader.into_inner())?;
                 let (w, h) = decoder.dimensions().ok_or(CORRUPT)?;
@@ -165,6 +178,10 @@ impl Source {
             .and_then(|data| data.get_field(exif::Tag::Orientation, exif::In::PRIMARY))
             .and_then(|field| field.value.get_uint(0))
             .and_then(|n| Orientation::from_exif(n.try_into().ok()?))
+            .or_else(|| match &mut decoder {
+                Decoder::Still(tiff) if format == ImageFormat::Tiff => tiff.orientation().ok(),
+                _ => None,
+            })
             .unwrap_or(Orientation::NoTransforms);
         let size = if orientation.to_exif() >= 5 {
             (size.1, size.0)
@@ -172,7 +189,7 @@ impl Source {
             size
         };
         Ok(Self {
-            format: Format::Raster(format),
+            format: label,
             size,
             orientation,
             exif,

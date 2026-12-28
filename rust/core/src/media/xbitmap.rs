@@ -3,8 +3,20 @@ use image::{ImageDecoder, Limits};
 use image_extras::{icns::IcnsDecoder, wbmp::WbmpDecoder, xbm::XbmDecoder, xpm::XpmDecoder};
 use std::{
     fs::File,
-    io::{BufReader, Read},
+    io::{BufRead, BufReader, Cursor, Read},
 };
+
+pub(super) fn is_wbmp(input: &mut BufReader<File>) -> Result<bool, String> {
+    let length = input.get_ref().metadata().map_err(read_error)?.len();
+    let mut header = Cursor::new(input.fill_buf().map_err(read_error)?);
+    let Ok(decoder) = WbmpDecoder::new(&mut header) else {
+        return Ok(false);
+    };
+    let (width, height) = decoder.dimensions();
+    Ok(width > 0
+        && height > 0
+        && header.position() + u64::from(width.div_ceil(8)) * u64::from(height) == length)
+}
 
 pub(super) fn open(
     ext: &str,

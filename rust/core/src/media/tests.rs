@@ -289,7 +289,7 @@ fn file_sizes_round_halfway_values_up() {
 #[test]
 fn direct_open_reads_tiff_icon_and_portable_pixmap() {
     let dir = tempfile::tempdir().unwrap();
-    for suffix in ["tiff", "ico", "ppm"] {
+    for suffix in ["tiff", "ico", "pam"] {
         let path = dir.path().join(format!("red.{suffix}"));
         let image = image::RgbImage::from_pixel(16, 16, image::Rgb([223, 17, 31]));
         image.save(&path).unwrap();
@@ -422,5 +422,83 @@ fn png_and_webp_exif_controls_every_frame_and_thumbnail() {
         })
         .unwrap();
         assert_eq!(frames, if name == "8anim.webp" { 2 } else { 1 });
+    }
+}
+
+#[test]
+fn tiff_orientation_controls_size_corners_and_status() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/oriented.tiff");
+    assert_eq!(dimensions(&path), Some((60, 120)));
+    let small = thumbnail(&path, 60, 60).unwrap();
+    assert_eq!(small.dimensions(), (30, 60));
+    assert_eq!(small[(7, 15)].0, [0, 0, 255, 255]);
+    let mut seen = false;
+    full_preview(&path, |frame| {
+        assert_eq!(frame.pixels.dimensions(), (60, 120));
+        assert_eq!(frame.pixels[(45, 30)].0, [255, 0, 0, 255]);
+        assert!(frame.status.contains(" | TIFF | 60x120 | "));
+        assert!(!frame.status.contains("缩小"));
+        seen = true;
+        false
+    })
+    .unwrap();
+    assert!(seen);
+}
+
+#[test]
+fn direct_open_recognizes_cursor_and_bitmap_signatures_without_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("picture");
+    let mut cursor = include_bytes!("../../../../tests/fixtures/first-layer.ico").to_vec();
+    cursor[2] = 2;
+    cursor[10..14].copy_from_slice(&[8, 0, 9, 0]);
+    fs::write(&path, cursor).unwrap();
+    assert_eq!(dimensions(&path), Some((16, 16)));
+    assert_eq!(
+        thumbnail(&path, 16, 16).unwrap()[(8, 8)].0,
+        [255, 0, 0, 255]
+    );
+    fs::write(
+        &path,
+        b"#define mark_width 8\n#define mark_height 1\nstatic char mark_bits[] = { 0x01 };\n",
+    )
+    .unwrap();
+    assert_eq!(dimensions(&path), Some((8, 1)));
+    fs::write(
+        &path,
+        [0, 0, 0x81, 0, 1]
+            .into_iter()
+            .chain([0xff; 16])
+            .collect::<Vec<u8>>(),
+    )
+    .unwrap();
+    assert_eq!(dimensions(&path), Some((128, 1)));
+    for data in [
+        &[0, 0, 8, 1][..],
+        &[0, 0, 8, 1, 255, 0],
+        &[0, 0, 2, 0, 0, 0],
+    ] {
+        fs::write(&path, data).unwrap();
+        assert_eq!(dimensions(&path), None);
+    }
+}
+
+#[test]
+fn portable_bitmaps_use_the_encoded_format_even_after_renaming() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("photo.pgm");
+    for (data, label) in [
+        (&b"P1\n1 1\n0\n"[..], "PBM"),
+        (b"P5\n1 1\n255\n\xff", "PGM"),
+        (b"P6\n1 1\n255\n\xff\xff\xff", "PPM"),
+    ] {
+        fs::write(&path, data).unwrap();
+        let mut status = None;
+        full_preview(&path, |frame| {
+            status = Some(frame.status);
+            false
+        })
+        .unwrap();
+        assert!(status.unwrap().contains(&format!(" | {label} | 1x1 | ")));
     }
 }

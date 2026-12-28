@@ -99,15 +99,6 @@ pub(super) fn text(
         Format::Named(name) => name,
         Format::Raster(ImageFormat::Ico) => "ICO",
         Format::Raster(ImageFormat::Tga) => "TGA",
-        Format::Raster(ImageFormat::Pnm) => path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .filter(|ext| {
-                ["ppm", "pgm", "pbm", "pam"]
-                    .iter()
-                    .any(|name| ext.eq_ignore_ascii_case(name))
-            })
-            .unwrap_or("PNM"),
         Format::Raster(format) => format.to_mime_type().trim_start_matches("image/"),
     }
     .to_uppercase();

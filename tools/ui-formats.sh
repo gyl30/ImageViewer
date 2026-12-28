@@ -75,14 +75,22 @@ red_center() {
 rgb = sys.stdin.buffer.read()
 sys.exit(0 if len(rgb) == 3 and rgb[0] > 240 and max(rgb[1:]) < 15 else 1)'
 }
-for ext in tiff ico multi.ico pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
+for ext in tiff oriented.tiff ico multi.ico cur pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
     size=120x80
     path="$work/direct.$ext"
     case $ext in
         svg|svgz|unknown) ;;
-        multi.ico)
+        oriented.tiff)
+            size=60x120
+            cp tests/fixtures/oriented.tiff "$path"
+            ;;
+        multi.ico|cur)
             size=16x16
             cp tests/fixtures/first-layer.ico "$path"
+            if [ "$ext" = cur ]; then
+                printf '\002' | dd of="$path" bs=1 seek=2 conv=notrunc status=none
+                printf '\010\000\011\000' | dd of="$path" bs=1 seek=10 conv=notrunc status=none
+            fi
             ;;
         wbmp) convert -size "$size" xc:black "$path" ;;
         icns)
@@ -104,7 +112,13 @@ sys.stdout.buffer.write(struct.pack(">4sI4sI", b"icns", 16 + len(png), b"ic07", 
     app=$!
     wait_for focused "Viewer - direct.$ext ($size) [1/1]"
     case $ext in
-        svg|svgz|unknown|icns|xpm|multi.ico)
+        oriented.tiff)
+            preview=$(xdotool getwindowfocus)
+            xdotool windowsize "$preview" 800 600
+            wait_for corners_match BRYG
+            echo "TIFF 方向和四角颜色通过 $binary"
+            ;;
+        svg|svgz|unknown|icns|xpm|multi.ico|cur)
             preview=$(xdotool getwindowfocus)
             xdotool windowsize "$preview" 800 600
             wait_for red_center

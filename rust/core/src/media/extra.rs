@@ -6,14 +6,31 @@ use std::{
     io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
 };
 
+pub(super) fn has_tga_footer(input: &mut BufReader<File>) -> std::io::Result<bool> {
+    let header = input.fill_buf()?;
+    if !matches!(header, [_, 0 | 1, 1 | 2 | 3 | 9 | 10 | 11, ..])
+        || input.get_ref().metadata()?.len() < 44
+    {
+        return Ok(false);
+    }
+    input.seek(SeekFrom::End(-18))?;
+    let signature = input.fill_buf()?.starts_with(b"TRUEVISION-XFILE.\0");
+    input.rewind()?;
+    Ok(signature)
+}
+
 pub(super) fn open(ext: &str, mut input: BufReader<File>) -> Result<Source, String> {
     let header = input.fill_buf().map_err(read_error)?;
     let ext = if header.starts_with(b"icns") {
         "icns"
+    } else if header.starts_with(b"#define ") && header.windows(6).any(|s| s == b"_width") {
+        "xbm"
     } else if header.starts_with(b"/* XPM */") {
         "xpm"
     } else if header.starts_with(&[0x1f, 0x8b]) || header.windows(4).any(|s| s == b"<svg") {
         "svg"
+    } else if header.starts_with(&[0, 0]) && xbitmap::is_wbmp(&mut input)? {
+        "wbmp"
     } else {
         ext
     };
