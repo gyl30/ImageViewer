@@ -259,8 +259,6 @@ impl Controller {
         let app = self.clone();
         screen.on_resize(move || app.wake());
         let app = self.clone();
-        screen.on_folder(move || app.act(Action::Choose));
-        let app = self.clone();
         screen.on_pick(move |index| {
             let input = app
                 .viewer
@@ -793,11 +791,10 @@ impl Window {
             None => Prompt::default(),
         });
         if !self.preview {
-            if let Some((title, button)) = viewer.welcome() {
+            if let Some(title) = viewer.welcome() {
                 self.screen.set_welcome_title(title.into());
-                self.screen.set_welcome_button(button.into());
                 self.screen
-                    .set_formats(imageviewer_core::theme::FORMATS_HINT.into());
+                    .set_welcome_hint(imageviewer_core::theme::OPEN_HINT.into());
                 self.screen
                     .set_welcome_icon(icon(&self.controls.icons, icons::IMAGE, theme));
             } else {

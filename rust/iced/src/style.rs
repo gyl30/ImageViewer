@@ -138,19 +138,3 @@ pub fn control(focus: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
         }
     }
 }
-
-pub fn primary(theme: &Theme, state: button::Status) -> button::Style {
-    let p = palette(theme);
-    button::Style {
-        background: Some(color(p.accent).into()),
-        text_color: color(p.on_accent),
-        border: border::rounded(5)
-            .width(2)
-            .color(color(if state == button::Status::Active {
-                p.accent
-            } else {
-                p.text
-            })),
-        ..Default::default()
-    }
-}

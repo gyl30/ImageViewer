@@ -31,7 +31,7 @@ gallery_empty_state::gallery_empty_state(QWidget* parent)
 
 void gallery_empty_state::show_welcome()
 {
-    show_state("把图片或文件夹拖到这里", "点击左上角的打开图标，或按 Ctrl+O");
+    show_state("把图片或文件夹拖到这里", "右键选择「打开…」，或按 Ctrl+O");
 }
 
 void gallery_empty_state::show_scanning()

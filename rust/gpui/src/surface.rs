@@ -254,7 +254,7 @@ impl PhotoWindow {
                     .gap_2();
                 canvas.child(
                     if !self.preview
-                        && let Some((title, button)) = v.welcome()
+                        && let Some(title) = v.welcome()
                     {
                         area.child(
                             super::controls::image(
@@ -268,26 +268,7 @@ impl PhotoWindow {
                         .child(
                             div()
                                 .text_color(rgb(palette.muted))
-                                .child(imageviewer_core::theme::FORMATS_HINT),
-                        )
-                        .child(
-                            div()
-                                .id("open-folder")
-                                .role(gpui::Role::Button)
-                                .aria_label(button)
-                                .px_4()
-                                .py_2()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(rgb(palette.accent))
-                                .text_color(rgb(palette.on_accent))
-                                .border_2()
-                                .border_color(rgb(palette.accent))
-                                .hover(move |s| s.border_color(rgb(palette.text)))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.dispatch(Action::Choose, cx)),
-                                )
-                                .child(button),
+                                .child(imageviewer_core::theme::OPEN_HINT),
                         )
                     } else {
                         area.child(if self.preview {

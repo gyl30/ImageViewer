@@ -66,7 +66,7 @@ impl Screen {
         let canvas = Canvas::create(queue.clone());
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&canvas));
-        let welcome = welcome::Welcome::new(queue);
+        let welcome = welcome::Welcome::new();
         overlay.add_overlay(&welcome.root);
         let heights = BarHeights::for_window(preview);
         let toolbar = toolbar::Bar::new();

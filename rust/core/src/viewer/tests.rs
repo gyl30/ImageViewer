@@ -998,9 +998,9 @@ fn gallery_navigation_reserves_only_the_scrollbar() {
 fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
     let mut v = gallery();
     let toolbar = v.toolbar(false, 440.);
-    assert_eq!(toolbar.len(), 2);
-    assert_eq!(toolbar[0].command, Command::Run(Choose));
-    assert_eq!(toolbar[1].label, "ImageViewer");
+    assert_eq!(toolbar.len(), 1);
+    assert_eq!(toolbar[0].command, Command::Label);
+    assert_eq!(toolbar[0].label, "ImageViewer");
     let menu = v.menu(Menu::Background, false);
     assert!(menu.iter().any(|t| t.command == Command::Run(Help(false))));
     assert!(menu.iter().any(|t| t.command == Command::Show(Menu::Sort)));
@@ -1228,14 +1228,11 @@ fn keyboard_context_always_offers_the_window_menu() {
         );
     }
     let tools = v.toolbar(false, 420.);
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].command, Command::Label);
     assert_eq!(
-        tools[2].command,
+        tools[1].command,
         Command::Copy(Some(fixtures().join("color.jpg")))
-    );
-    assert_eq!(
-        tools[3].command,
-        Command::Run(RevealPath(fixtures().join("color.jpg")))
     );
 }
 

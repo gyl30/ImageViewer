@@ -177,9 +177,7 @@ export component Screen inherits Window {
     in property <string> detail;
     in property <image> welcome-icon;
     in property <string> welcome-title;
-    in property <string> welcome-button;
-    in property <string> formats;
-    callback folder();
+    in property <string> welcome-hint;
     callback pick(int);
     callback answer(bool);
     callback edit-interval(string);
@@ -363,22 +361,10 @@ export component Screen inherits Window {
                 overflow: elide;
             }
             if root.welcome-title != "": Text {
-                text: root.formats;
+                text: root.welcome-hint;
                 color: root.colors.muted;
                 font-size: 14px;
                 horizontal-alignment: center;
-            }
-            if root.welcome-title != "": HorizontalLayout {
-                alignment: center;
-                Tool {
-                    label: root.welcome-button;
-                    enabled: !root.prompt.blocked;
-                    colors: root.colors;
-                    accent: true;
-                    width: 144px;
-                    height: 38px;
-                    triggered => {root.folder();}
-                }
             }
         }
         TouchArea {

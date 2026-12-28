@@ -273,21 +273,16 @@ pub fn welcome(
     preview: bool,
 ) -> Element<'static, Message> {
     use imageviewer_core::{icons, theme};
-    let area: Element<'static, Message> = if !preview && let Some((title, label)) = viewer.welcome()
-    {
+    let area: Element<'static, Message> = if !preview && let Some(title) = viewer.welcome() {
         let icon = icons.get(icons::IMAGE, viewer.theme(), |data| {
             image::Handle::from_rgba(SIZE, SIZE, data)
         });
         column![
             image(icon).width(42).height(42),
             text(title).size(19),
-            text(theme::FORMATS_HINT)
+            text(theme::OPEN_HINT)
                 .size(14)
                 .color(style::color(viewer.theme().palette().muted)),
-            button(text(label).size(15))
-                .style(style::primary)
-                .padding([8, 22])
-                .on_press(Message::Action(Action::Choose))
         ]
         .align_x(Alignment::Center)
         .spacing(8)

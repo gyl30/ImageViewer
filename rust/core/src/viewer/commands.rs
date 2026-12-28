@@ -125,16 +125,12 @@ impl Controls<'_> {
     pub fn toolbar(&self, preview: bool, width: f32) -> Vec<Tool> {
         use Action::*;
         if !preview {
-            let mut items = vec![
-                run("打开图片或文件夹", Choose).icon(icons::OPEN),
-                Tool::new("ImageViewer", Command::Label),
-            ];
+            let mut items = vec![Tool::new("ImageViewer", Command::Label)];
             if let Some(path) = self.selected {
                 items.push(
                     Tool::new("复制图片路径", Command::Copy(Some(path.into())))
                         .icon(icons::COPY_PATH),
                 );
-                items.push(run("在文件管理器中显示", RevealPath(path.into())).icon(icons::FOLDER));
             }
             return items;
         }

@@ -100,10 +100,17 @@ main_window::~main_window()
     }
 }
 
-QMenu* main_window::create_gallery_menu(QAction* open)
+QMenu* main_window::create_gallery_menu()
 {
     auto* menu = new QMenu(this);
     menu->setObjectName("gallery_context");
+    auto* open = addAction("打开…", this, [this]()
+    {
+        open_dialog dialog(last_open_dir_, this);
+        if (dialog.exec() == QDialog::Accepted) { open_path(dialog.selected_path()); }
+    });
+    open->setObjectName("gallery_open");
+    open->setShortcuts({QKeySequence::Open, QKeySequence("Ctrl+Shift+O")});
     menu->addAction(open);
     auto* recent = menu->addMenu("最近打开");
     recent->setObjectName("recent_menu");
@@ -151,15 +158,7 @@ void main_window::setup_ui()
 {
     setWindowTitle("ImageViewer");
     scene_ = new waterfall_scene(this);
-    auto* open = addAction(toolbar_icon(":/icons/open.svg"), "打开…", this, [this]()
-    {
-        open_dialog dialog(last_open_dir_, this);
-        if (dialog.exec() == QDialog::Accepted) { open_path(dialog.selected_path()); }
-    });
-    open->setObjectName("gallery_open");
-    open->setShortcuts({QKeySequence::Open, QKeySequence("Ctrl+Shift+O")});
-    open->setToolTip("打开图片或文件夹（Ctrl+O）");
-    auto* gallery_menu = create_gallery_menu(open);
+    auto* gallery_menu = create_gallery_menu();
     connect(scene_, &waterfall_scene::gallery_menu_requested, gallery_menu, [gallery_menu](const QPoint& pos)
     {
         gallery_menu->exec(pos);
@@ -169,8 +168,6 @@ void main_window::setup_ui()
     toolbar->setObjectName("browse_toolbar");
     toolbar->setMovable(false);
     toolbar->setFloatable(false);
-    toolbar->addAction(open);
-    toolbar->widgetForAction(open)->setAccessibleName("打开图片或文件夹");
     auto* title = new QLabel(windowTitle(), toolbar);
     title->setObjectName("gallery_title");
     title->setMargin(6);
@@ -182,18 +179,11 @@ void main_window::setup_ui()
                                     [this]() { scene_->copy_path(scene_->selected_path()); });
     copy->setObjectName("gallery_copy_path");
     copy->setToolTip("复制图片路径（Ctrl+C）");
-    auto* reveal = toolbar->addAction(toolbar_icon(":/icons/folder.svg"), "在文件管理器中显示", this,
-                                      [this]() { on_reveal_path(scene_->selected_path()); });
-    for (auto* action : {copy, reveal})
+    toolbar->widgetForAction(copy)->setAccessibleName(copy->text());
+    copy->setVisible(false);
+    connect(scene_, &QGraphicsScene::selectionChanged, this, [this, copy]()
     {
-        toolbar->widgetForAction(action)->setAccessibleName(action->text());
-        action->setVisible(false);
-    }
-    connect(scene_, &QGraphicsScene::selectionChanged, this, [this, copy, reveal]()
-    {
-        const bool selected = !scene_->selected_path().isEmpty();
-        copy->setVisible(selected);
-        reveal->setVisible(selected);
+        copy->setVisible(!scene_->selected_path().isEmpty());
     });
 
     view_ = new waterfall_view(this);

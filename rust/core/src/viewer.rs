@@ -248,14 +248,12 @@ impl Viewer {
             .unwrap_or_default()
     }
 
-    pub fn welcome(&self) -> Option<(&'static str, &'static str)> {
+    pub fn welcome(&self) -> Option<&'static str> {
         match self.catalog.state {
             State::Scanning { .. } => None,
-            State::Welcome => Some((crate::theme::WELCOME, "打开…")),
-            State::Ready(_) if self.catalog.photos().is_empty() => {
-                Some(("此文件夹没有可读取的图片", "打开…"))
-            }
-            State::Failed => Some(("无法读取此文件夹", "打开…")),
+            State::Welcome => Some(crate::theme::WELCOME),
+            State::Ready(_) if self.catalog.photos().is_empty() => Some("此文件夹没有可读取的图片"),
+            State::Failed => Some("无法读取此文件夹"),
             _ => None,
         }
     }

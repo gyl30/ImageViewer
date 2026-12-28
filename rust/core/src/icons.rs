@@ -8,7 +8,6 @@ pub const MINIMIZE: &[u8] = include_bytes!("../../../icons/minimize.svg");
 pub const CLOSE: &[u8] = include_bytes!("../../../icons/close.svg");
 
 pub const COPY_PATH: &[u8] = include_bytes!("../../../icons/copy-path.svg");
-pub const OPEN: &[u8] = include_bytes!("../../../icons/open.svg");
 pub const FOLDER: &[u8] = include_bytes!("../../../icons/folder.svg");
 pub const FULLSCREEN: &[u8] = include_bytes!("../../../icons/fullscreen.svg");
 pub const EXIT_FULLSCREEN: &[u8] = include_bytes!("../../../icons/exit-fullscreen.svg");

@@ -293,7 +293,7 @@ const FAILURE: &str = "无法读取此文件夹，请检查路径和访问权限
 pub fn empty(ui: &mut Ui, state: &State) {
     let other = "右键打开其他文件夹或图片";
     let (title, hint) = match state {
-        State::Welcome => (theme::WELCOME, "点击左上角的打开图标，或按 Ctrl+O"),
+        State::Welcome => (theme::WELCOME, theme::OPEN_HINT),
         State::Scanning { .. } => ("正在查找图片…", ""),
         State::Failed => (FAILURE, other),
         State::Ready(_) => (EMPTY, other),
@@ -321,7 +321,7 @@ pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: O
                 return;
             }
             let message = match &catalog.state {
-                State::Welcome => "打开或拖入文件夹，开始浏览图片".into(),
+                State::Welcome => "按 Ctrl+O 打开图片或文件夹".into(),
                 State::Scanning { .. } => format!("{folder} · 正在读取图片信息… {count} 张"),
                 State::Ready(_) if count == 0 => format!("{folder} · {EMPTY}"),
                 State::Ready(_) => format!("{folder} · {count} 张图片"),

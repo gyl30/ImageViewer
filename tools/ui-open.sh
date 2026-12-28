@@ -24,8 +24,14 @@ sleep 0.5
 xdotool windowsize "$gallery" 900 580 windowmove "$gallery" 40 40
 sleep 0.5
 
-# 通过工具栏进入子目录，双击其中的图片。图库仍为原始的六张图。
-xdotool mousemove --window "$gallery" 24 17 click 1
+# 从图库空白处的右键菜单打开选择器，双击进入子目录并预览图片。
+xdotool mousemove --window "$gallery" 780 510 click 3
+sleep 0.3
+xdotool mousemove 1380 910
+xdotool key --delay 150 Down Return
+case "${binary##*/}" in
+    ImageViewer|imageviewer-gtk4) wait_for focused '打开图片或文件夹' ;;
+esac
 sleep 0.6
 picker=$(xdotool getwindowfocus)
 case "${binary##*/}" in

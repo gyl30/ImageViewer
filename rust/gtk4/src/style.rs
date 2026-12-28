@@ -60,8 +60,6 @@ pub fn apply(provider: &gtk::CssProvider, theme: Theme) {
         button:active, button:checked, .toolbar button:active, .toolbar button:checked {{background: #{border:06x};}}
         button:focus-visible {{outline: 2px solid #{accent:06x}; outline-offset: -2px;}}
         button:disabled {{color: #{disabled:06x};}}
-        button.suggested-action {{padding: 7px 20px; background: #{accent:06x}; color: #{on_accent:06x};}}
-        button.suggested-action:hover, button.suggested-action:focus-visible {{outline: 2px solid #{text:06x};}}
         .hint {{color: #{muted:06x};}}
         dialog .dialog-action-area {{padding: 8px;}}
         .status {{border-top: 1px solid #{border:06x};}}
