@@ -54,7 +54,7 @@ class main_window : public QMainWindow
     void load_settings();
     void save_settings() const;
     void set_dark_theme(bool enabled);
-    void prune_recent_paths();
+    QStringList refresh_recent_paths();
     void add_recent_path(const QString& path);
     void show_recent_menu(const QPoint& global_pos);
     void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);

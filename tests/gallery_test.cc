@@ -365,6 +365,7 @@ void gallery_test::recent_menu_shows_ampersand()
         QCOMPARE(labels.contains("最近打开"), mask != 0);
         QCOMPARE(labels.contains("最近文件夹"), bool(mask & 1));
         QCOMPARE(labels.contains("最近图片"), bool(mask & 2));
+        QCOMPARE(labels.filter("&1 ").size(), (mask & 1) + ((mask >> 1) & 1));
         QCOMPARE(labels.filter("a&&b").size(), mask & 1);
         QCOMPARE(labels.filter("x&&y").size(), (mask >> 1) & 1);
         QStringList paths;

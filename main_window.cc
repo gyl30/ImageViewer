@@ -49,6 +49,11 @@
 #include "shortcut_dialog.h"
 #include "file_size_text.h"
 
+namespace
+{
+constexpr int kRecentShortcutCount = 9;
+}
+
 QString file_manager_uri(const QString& path)
 {
     // dbus-send 用逗号分隔数组元素，而逗号在 URI 中合法，编码时不会自动转义。
@@ -112,6 +117,14 @@ void main_window::setup_ui()
     act_open_file->setObjectName("open_image");
     auto* act_open_recent = addAction("最近", QKeySequence("Ctrl+Alt+O"));
     act_open_recent->setToolTip(QString());
+    for (int index = 0; index < kRecentShortcutCount; ++index)
+    {
+        addAction(QString(), QKeySequence(QString("Alt+%1").arg(index + 1)), this, [this, index]()
+        {
+            const QStringList paths = refresh_recent_paths();
+            if (index < paths.size()) { open_path(paths.at(index)); }
+        });
+    }
     auto* act_shortcuts = addAction("?", QKeySequence(Qt::Key_F1), this, [this]()
     {
         const QList<shortcut_entry> gallery_shortcuts = {
@@ -359,7 +372,7 @@ void main_window::load_settings()
 
     recent_folder_paths_ = settings.value("main_window/recent_folder_paths").toStringList();
     recent_image_paths_ = settings.value("main_window/recent_image_paths").toStringList();
-    prune_recent_paths();
+    refresh_recent_paths();
 
     const int sort_mode = settings.value("main_window/sort_mode", static_cast<int>(scan_sort_mode::file_name)).toInt();
     current_sort_mode_ = sort_mode == static_cast<int>(scan_sort_mode::modified_time) ||
@@ -393,11 +406,12 @@ void main_window::save_settings() const
     settings.setValue("main_window/sort_descending", sort_descending_);
 }
 
-void main_window::prune_recent_paths()
+QStringList main_window::refresh_recent_paths()
 {
     recent_folder_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isDir(); });
     recent_image_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
     scene_->set_recent_paths(recent_folder_paths_, recent_image_paths_);
+    return recent_folder_paths_ + recent_image_paths_;
 }
 
 void main_window::on_add_folder()
@@ -490,11 +504,8 @@ void main_window::add_recent_path(const QString& path)
 
 void main_window::show_recent_menu(const QPoint& global_pos)
 {
-    prune_recent_paths();
-
+    const QStringList paths = refresh_recent_paths();
     QMenu menu(this);
-
-    const QStringList paths = recent_folder_paths_ + recent_image_paths_;
     for (qsizetype index = 0; index < paths.size(); ++index)
     {
         const QString& path = paths[index];
@@ -502,13 +513,13 @@ void main_window::show_recent_menu(const QPoint& global_pos)
         const QString name = info.fileName().isEmpty() ? info.absoluteFilePath() : info.fileName();
         QString label = menu.fontMetrics().elidedText(name, Qt::ElideMiddle, 320);
         label.replace('&', "&&");
-        if (index < 9)
+        if (index < kRecentShortcutCount)
         {
             label = QString("&%1 %2").arg(index + 1).arg(label);
         }
         auto* action = menu.addAction(label);
         action->setData(path);
-        if (index < 9)
+        if (index < kRecentShortcutCount)
         {
             action->setShortcut(QKeySequence(QString("Alt+%1").arg(index + 1)));
         }

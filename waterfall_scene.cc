@@ -791,16 +791,17 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     const auto add_recent = [&](const QString& title, const QStringList& paths, auto matches)
     {
         QMenu* group = nullptr;
-        for (qsizetype i = 0; i < paths.size(); ++i)
+        int number = 0;
+        for (const auto& path : paths)
         {
-            const auto& path = paths.at(i);
             if (!matches(QFileInfo(path))) { continue; }
+            ++number;
             if (!recent) { recent = menu.addMenu("最近打开"); }
             if (!group) { group = recent->addMenu(title); }
             QString label = group->fontMetrics().elidedText(path, Qt::ElideMiddle, 520).replace('&', "&&");
-            if (i < 9) { label = QString("&%1 %2").arg(i + 1).arg(label); }
+            if (number <= 9) { label = QString("&%1 %2").arg(number).arg(label); }
             auto* action = group->addAction(label, this, [this, path]() { emit request_open_recent(path); });
-            if (i < 9) { action->setShortcut(QKeySequence(QString("Alt+%1").arg(i + 1))); }
+            if (number <= 9) { action->setShortcut(QKeySequence(QString("Alt+%1").arg(number))); }
         }
     };
     add_recent("最近文件夹", recent_folder_paths_, [](const QFileInfo& info) { return info.isDir(); });

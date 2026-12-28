@@ -33,6 +33,7 @@ class window_test : public QObject
     void init();
     void cleanup();
     void drop_folder_on_gallery();
+    void recent_shortcuts_skip_missing_paths();
     void trash_keeps_gallery_position();
     void trash_last_image_shows_empty_text();
     void empty_state_follows_gallery();
@@ -164,6 +165,28 @@ void window_test::drop_folder_on_gallery()
     QDropEvent drop(QPointF(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(target, &drop);
     QTRY_COMPARE(window_->scene_->get_all_paths(), QStringList{image});
+}
+
+void window_test::recent_shortcuts_skip_missing_paths()
+{
+    const QString single = add_image("single.png");
+    const QString photo = add_image("album/photo.png");
+    const QString missing = directory_->filePath("missing");
+    QVERIFY(QDir().mkdir(missing));
+    window_->open_path(single);
+    window_->viewer_window_->close();
+    window_->open_path(directory_->filePath("album"));
+    window_->open_path(missing);
+    QTRY_VERIFY(!window_->is_scanning_);
+    QVERIFY(QDir().rmdir(missing));
+
+    window_->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window_));
+    QTest::keyClick(window_->windowHandle(), Qt::Key_1, Qt::AltModifier);
+    QTRY_COMPARE(window_->scene_->get_all_paths(), QStringList{photo});
+    QTest::keyClick(window_->windowHandle(), Qt::Key_2, Qt::AltModifier);
+    QTRY_VERIFY(window_->viewer_window_->isVisible());
+    QCOMPARE(window_->viewer_window_->current_image_path(), single);
 }
 
 void window_test::trash_keeps_gallery_position()

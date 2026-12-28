@@ -24,6 +24,11 @@ wait_for focused "$single"
 xdotool key Escape
 wait_for focused ImageViewer
 sleep 0.5
+xdotool key --delay 80 alt+2
+wait_for focused "$single"
+xdotool key Escape
+wait_for focused ImageViewer
+sleep 0.3
 xdotool key --delay 80 ctrl+alt+o
 sleep 0.6
 xdotool key 2
