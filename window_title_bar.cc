@@ -7,6 +7,8 @@
 #include <QKeyEvent>
 #include <QPainter>
 #include <QMainWindow>
+#include <QDialog>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QMenu>
 #include <QStatusBar>
@@ -81,19 +83,9 @@ QIcon toolbar_icon(const QString& path)
 window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu* context_menu)
     : QFrame(owner), toolbar_(toolbar)
 {
-    setObjectName("window_title_bar");
-    owner->setWindowFlag(Qt::FramelessWindowHint);
-    resize_border_ = new QWidget(owner);
-    resize_border_->setObjectName("resize_border");
-    resize_border_->setMouseTracking(true);
-    resize_border_->installEventFilter(this);
-    setAutoFillBackground(true);
     toolbar->setIconSize(QSize(20, 20));
     toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
     for (auto* button : toolbar->findChildren<QToolButton*>()) { button->setIconSize(QSize(20, 20)); }
-    bar_layout_ = new QHBoxLayout(this);
-    bar_layout_->setSpacing(0);
-    bar_layout_->addWidget(toolbar, 1);
     toolbar->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(toolbar, &QWidget::customContextMenuRequested, context_menu, [toolbar, context_menu](const QPoint& pos)
     {
@@ -104,21 +96,53 @@ window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu*
         context_menu->popup(owner->mapToGlobal(owner->rect().center()));
     });
 
+    toolbar->installEventFilter(this);
+    owner->statusBar()->setSizeGripEnabled(false);
+    owner->statusBar()->setFixedHeight(28);
+    setup_frame(owner);
+}
+
+window_title_bar::window_title_bar(QDialog* owner) : QFrame(owner), dialog_title_(new QLabel(owner->windowTitle(), this))
+{
+    dialog_title_->setObjectName("dialog_title");
+    dialog_title_->setTextFormat(Qt::PlainText);
+    dialog_title_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    connect(owner, &QWidget::windowTitleChanged, dialog_title_, &QLabel::setText);
+    setup_frame(owner);
+}
+
+void window_title_bar::setup_frame(QWidget* owner)
+{
+    setObjectName("window_title_bar");
+    owner->setWindowFlag(Qt::FramelessWindowHint);
+    resize_border_ = new QWidget(owner);
+    resize_border_->setObjectName("resize_border");
+    resize_border_->setMouseTracking(true);
+    resize_border_->installEventFilter(this);
+    setAutoFillBackground(true);
+    bar_layout_ = new QHBoxLayout(this);
+    bar_layout_->setSpacing(0);
+    if (toolbar_) { bar_layout_->addWidget(toolbar_, 1); }
+    else { bar_layout_->addWidget(dialog_title_, 1); }
+
     auto* controls = new QWidget(this);
     controls->setObjectName("window_controls");
     controls_layout_ = new QHBoxLayout(controls);
-    auto* minimize = new QToolButton(controls);
-    minimize->setObjectName("window_minimize");
-    minimize->setIcon(toolbar_icon(":/icons/minimize.svg"));
-    minimize->setToolTip("最小化");
-    minimize->setAccessibleName("最小化");
-    controls_layout_->addWidget(minimize);
-    connect(minimize, &QToolButton::clicked, owner, &QWidget::showMinimized);
+    if (toolbar_)
+    {
+        auto* minimize = new QToolButton(controls);
+        minimize->setObjectName("window_minimize");
+        minimize->setIcon(toolbar_icon(":/icons/minimize.svg"));
+        minimize->setToolTip("最小化");
+        minimize->setAccessibleName("最小化");
+        controls_layout_->addWidget(minimize);
+        connect(minimize, &QToolButton::clicked, owner, &QWidget::showMinimized);
 
-    maximize_button_ = new QToolButton(controls);
-    maximize_button_->setObjectName("window_maximize");
-    controls_layout_->addWidget(maximize_button_);
-    connect(maximize_button_, &QToolButton::clicked, this, &window_title_bar::toggle_maximized);
+        maximize_button_ = new QToolButton(controls);
+        maximize_button_->setObjectName("window_maximize");
+        controls_layout_->addWidget(maximize_button_);
+        connect(maximize_button_, &QToolButton::clicked, this, &window_title_bar::toggle_maximized);
+    }
 
     close_button_ = new QToolButton(controls);
     close_button_->setObjectName("window_close");
@@ -130,9 +154,6 @@ window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu*
     bar_layout_->addWidget(controls);
 
     owner->installEventFilter(this);
-    toolbar->installEventFilter(this);
-    owner->statusBar()->setSizeGripEnabled(false);
-    owner->statusBar()->setFixedHeight(28);
     installEventFilter(this);
     for (auto* button : findChildren<QToolButton*>())
     {
@@ -166,6 +187,11 @@ void window_title_bar::update_palette()
         button->setIconSize(QSize(icon_size, icon_size));
     }
 
+    if (dialog_title_)
+    {
+        dialog_title_->setAlignment(mac ? Qt::AlignCenter : Qt::AlignLeft | Qt::AlignVCenter);
+        dialog_title_->setContentsMargins(mac ? 0 : 8, 5, mac ? controls->sizeHint().width() : 0, 5);
+    }
     if (xp || mac)
     {
         setStyleSheet({});
@@ -192,19 +218,22 @@ void window_title_bar::update_palette()
 
 void window_title_bar::toggle_maximized()
 {
-    if (window()->isFullScreen()) { return; }
+    if (!maximize_button_ || window()->isFullScreen()) { return; }
     if (window()->isMaximized()) { window()->showNormal(); }
     else { window()->showMaximized(); }
 }
 
 void window_title_bar::update_window_controls()
 {
-    const bool maximized = window()->isMaximized();
-    const bool full_screen = window()->isFullScreen();
-    maximize_button_->setIcon(toolbar_icon(maximized ? ":/icons/restore.svg" : ":/icons/maximize.svg"));
-    maximize_button_->setToolTip(maximized ? "还原" : "最大化");
-    maximize_button_->setAccessibleName(maximize_button_->toolTip());
-    maximize_button_->setEnabled(!full_screen);
+    if (maximize_button_)
+    {
+        const bool maximized = window()->isMaximized();
+        const bool full_screen = window()->isFullScreen();
+        maximize_button_->setIcon(toolbar_icon(maximized ? ":/icons/restore.svg" : ":/icons/maximize.svg"));
+        maximize_button_->setToolTip(maximized ? "还原" : "最大化");
+        maximize_button_->setAccessibleName(maximize_button_->toolTip());
+        maximize_button_->setEnabled(!full_screen);
+    }
     update_frame();
 }
 
@@ -212,7 +241,9 @@ void window_title_bar::update_frame()
 {
     auto* owner = window();
     const bool resizable = !owner->isMaximized() && !owner->isFullScreen();
-    const int border = current_theme() == app_theme::xp ? 3 : current_theme() == app_theme::mac ? 1 : 0;
+    const auto theme = current_theme();
+    const bool thin_border = dialog_title_ || theme == app_theme::mac;
+    const int border = theme == app_theme::xp ? 3 : thin_border ? 1 : 0;
     const int margin = resizable ? border : 0;
     owner->setContentsMargins(margin, margin, margin, margin);
     resize_border_->setVisible(resizable);

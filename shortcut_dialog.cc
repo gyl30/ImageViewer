@@ -1,4 +1,6 @@
 #include "shortcut_dialog.h"
+#include "app_theme.h"
+#include "window_title_bar.h"
 
 #include <algorithm>
 #include <QDialog>
@@ -7,6 +9,8 @@
 #include <QIcon>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollBar>
+#include <QShortcut>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -33,58 +37,116 @@ QList<shortcut_entry> common_shortcuts()
     return {{"通用", "复制图片路径", "Ctrl+C"}, {"通用", "打开右键菜单", "Shift+F10"}, {"通用", "显示快捷键", "F1"}};
 }
 
+namespace
+{
+class shortcut_table final : public QTableWidget
+{
+   public:
+    shortcut_table(const QList<shortcut_entry>& entries, QWidget* parent)
+        : QTableWidget(static_cast<int>(entries.size()), 3, parent)
+    {
+        setObjectName("shortcut_table");
+        setAccessibleName("快捷键列表");
+        setHorizontalHeaderLabels({"范围", "操作", "快捷键"});
+        setEditTriggers(NoEditTriggers);
+        setSelectionMode(NoSelection);
+        setFocusPolicy(Qt::NoFocus);
+        setShowGrid(false);
+        setAlternatingRowColors(current_theme() == app_theme::mac);
+        setVerticalScrollMode(ScrollPerPixel);
+        horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+        horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        horizontalHeader()->setHighlightSections(false);
+        verticalHeader()->hide();
+        verticalHeader()->setMinimumSectionSize(std::max(28, fontMetrics().height() + 8));
+        verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+
+        int first = 0;
+        for (int row = 0; row < rowCount(); ++row)
+        {
+            const auto& entry = entries.at(row);
+            setItem(row, 0, new QTableWidgetItem(entry.scope));
+            setItem(row, 1, new QTableWidgetItem(entry.action));
+            setItem(row, 2, new QTableWidgetItem(entry.keys));
+            if (row + 1 < rowCount() && entries.at(row + 1).scope == entry.scope) { continue; }
+
+            auto* scope = item(first, 0);
+            scope->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
+            auto font = this->font();
+            font.setBold(true);
+            scope->setFont(font);
+            scope->setForeground(palette().highlight());
+            if (row > first) { setSpan(first, 0, row + 1 - first, 1); }
+            first = row + 1;
+        }
+    }
+
+    QSize sizeHint() const override
+    {
+        const int rows_height = rowCount() * verticalHeader()->minimumSectionSize();
+        return {std::max(550, fontMetrics().height() * 30), rows_height + horizontalHeader()->sizeHint().height() + 2 * frameWidth()};
+    }
+
+   protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QTableWidget::resizeEvent(event);
+        // 缩窄时给组合键和鼠标说明多留一点宽度，按换行后的内容计算行高。
+        const int available = viewport()->width() - columnWidth(0);
+        setColumnWidth(1, available * 45 / 100);
+        for (int row = 0; row < rowCount(); ++row)
+        {
+            setRowHeight(row, std::max(verticalHeader()->minimumSectionSize(), sizeHintForRow(row)));
+        }
+    }
+};
+}
+
 void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries)
 {
     QDialog dialog(parent);
+    dialog.setObjectName("shortcut_dialog");
     dialog.setWindowTitle("快捷键");
 
-    auto* layout = new QVBoxLayout(&dialog);
-    auto* table = new QTableWidget(entries.size(), 3, &dialog);
-    table->setHorizontalHeaderLabels({"范围", "操作", "快捷键"});
-    table->verticalHeader()->hide();
-    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    table->setSelectionMode(QAbstractItemView::NoSelection);
-    table->setFocusPolicy(Qt::NoFocus);
-    table->setFrameShape(QFrame::NoFrame);
-    table->setStyleSheet("QTableWidget::item { padding: 5px; }");
-    table->setShowGrid(false);
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    table->horizontalHeader()->setStretchLastSection(false);
-    table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    table->horizontalHeader()->setHighlightSections(false);
-    table->verticalHeader()->setDefaultSectionSize(28);
-    int scope_start = 0;
-    for (qsizetype row = 0; row < entries.size(); ++row)
-    {
-        const auto& entry = entries.at(row);
-        table->setItem(static_cast<int>(row), 0, new QTableWidgetItem(entry.scope));
-        table->setItem(static_cast<int>(row), 1, new QTableWidgetItem(entry.action));
-        table->setItem(static_cast<int>(row), 2, new QTableWidgetItem(entry.keys));
-        if (row + 1 == entries.size() || entries.at(row + 1).scope != entry.scope)
-        {
-            const int count = static_cast<int>(row) + 1 - scope_start;
-            table->item(scope_start, 0)->setTextAlignment(Qt::AlignLeft | Qt::AlignTop);
-            if (count > 1)
-            {
-                table->setSpan(scope_start, 0, count, 1);
-            }
-            scope_start += count;
-        }
-    }
-    layout->addWidget(table);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    auto* frame = new QVBoxLayout(&dialog);
+    frame->setContentsMargins(0, 0, 0, 0);
+    frame->setSpacing(0);
+    auto* title = new window_title_bar(&dialog);
+    frame->addWidget(title);
+    auto* body = new QWidget(&dialog);
+    body->setObjectName("shortcut_body");
+    frame->addWidget(body, 1);
+    auto* layout = new QVBoxLayout(body);
+    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setSpacing(8);
+    auto* table = new shortcut_table(entries, body);
+    layout->addWidget(table, 1);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, body);
     auto* close_button = buttons->button(QDialogButtonBox::Close);
     close_button->setText("关闭");
     close_button->setIcon(QIcon());
+    close_button->setDefault(true);
+    close_button->setFocus();
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     layout->addWidget(buttons);
-    // 屏幕放得下时完整显示，无需滚动。
-    const int content_height = table->verticalHeader()->length() + table->horizontalHeader()->sizeHint().height() +
-                               buttons->sizeHint().height() + 3 * layout->spacing() + layout->contentsMargins().top() +
-                               layout->contentsMargins().bottom();
-    dialog.resize(600, std::min(content_height, dialog.screen()->availableGeometry().height() * 9 / 10));
+
+    auto* bar = table->verticalScrollBar();
+    const auto bind_scroll = [&dialog, bar](Qt::Key key, QAbstractSlider::SliderAction action)
+    {
+        new QShortcut(QKeySequence(key), &dialog, [bar, action]() { bar->triggerAction(action); });
+    };
+    bind_scroll(Qt::Key_Home, QAbstractSlider::SliderToMinimum);
+    bind_scroll(Qt::Key_End, QAbstractSlider::SliderToMaximum);
+    bind_scroll(Qt::Key_PageUp, QAbstractSlider::SliderPageStepSub);
+    bind_scroll(Qt::Key_PageDown, QAbstractSlider::SliderPageStepAdd);
+    bind_scroll(Qt::Key_Up, QAbstractSlider::SliderSingleStepSub);
+    bind_scroll(Qt::Key_Down, QAbstractSlider::SliderSingleStepAdd);
+
+    dialog.ensurePolished();
+    const QSize available = dialog.screen()->availableGeometry().size() * 0.9;
+    dialog.resize(dialog.sizeHint().boundedTo(available));
     dialog.exec();
 }

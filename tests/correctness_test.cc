@@ -212,6 +212,7 @@ class correctness_test : public QObject
     void directory_context();
     void gallery_toolbar_actions();
     void preview_toolbar_actions();
+    void shortcuts_open_table_data();
     void shortcuts_open_table();
     void card_focus_state();
     void scene_focus_tracks_path();
@@ -2716,16 +2717,47 @@ void correctness_test::preview_toolbar_actions()
     QCOMPARE(interval_button->text(), "5 秒");
 }
 
+void correctness_test::shortcuts_open_table_data()
+{
+    QTest::addColumn<app_theme>("theme");
+    QTest::addColumn<bool>("preview");
+    for (bool preview : {false, true})
+    {
+        const char* window = preview ? "preview" : "gallery";
+        QTest::addRow("%s-light", window) << app_theme::light << preview;
+        QTest::addRow("%s-dark", window) << app_theme::dark << preview;
+        QTest::addRow("%s-xp", window) << app_theme::xp << preview;
+        QTest::addRow("%s-mac", window) << app_theme::mac << preview;
+    }
+}
+
 void correctness_test::shortcuts_open_table()
 {
-    main_window window;
-    auto* action = window.findChild<QAction*>("show_shortcuts");
+    QFETCH(app_theme, theme);
+    QFETCH(bool, preview);
+    const auto restore = qScopeGuard([previous = current_theme()]() { apply_app_theme(previous); });
+    std::unique_ptr<QMainWindow> owner;
+    if (preview) { owner = std::make_unique<image_viewer_window>(); }
+    else { owner = std::make_unique<main_window>(); }
+    apply_app_theme(theme);
+    auto* action = owner->findChild<QAction*>("show_shortcuts", Qt::FindDirectChildrenOnly);
     QVERIFY(action != nullptr);
     bool table_seen = false;
-    QTimer::singleShot(0, [&]()
+    QTimer::singleShot(0, owner.get(), [&]()
     {
         auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
         QVERIFY(dialog != nullptr);
+        const auto cleanup = qScopeGuard([dialog]() { dialog->reject(); });
+        QVERIFY(dialog->windowFlags().testFlag(Qt::FramelessWindowHint));
+        auto* title = dialog->findChild<QLabel*>("dialog_title");
+        QVERIFY(title != nullptr);
+        QCOMPARE(title->text(), QString("快捷键"));
+        auto* close = dialog->findChild<QToolButton*>("window_close");
+        QVERIFY(close != nullptr);
+        QCOMPARE(close->mapTo(dialog, close->rect().center()).x() < dialog->width() / 2, theme == app_theme::mac);
+        QVERIFY(!dialog->findChild<QToolButton*>("window_maximize"));
+        QVERIFY(!dialog->findChild<QToolButton*>("window_minimize"));
+
         auto* table = dialog->findChild<QTableWidget*>();
         QVERIFY(table != nullptr);
         QCOMPARE(table->columnCount(), 3);
@@ -2733,8 +2765,25 @@ void correctness_test::shortcuts_open_table()
         QCOMPARE(table->horizontalHeaderItem(0)->text(), QString("范围"));
         QCOMPARE(table->horizontalHeaderItem(1)->text(), QString("操作"));
         QCOMPARE(table->horizontalHeaderItem(2)->text(), QString("快捷键"));
+        QCOMPARE(table->item(0, 0)->text(), preview ? QString("预览") : QString("图库"));
+        QCOMPARE(table->item(0, 0)->foreground(), QApplication::palette().highlight());
+        QCOMPARE(table->alternatingRowColors(), theme == app_theme::mac);
+
+        dialog->resize(320, 320);
+        QCoreApplication::processEvents();
+        QCOMPARE(table->horizontalScrollBar()->maximum(), 0);
+        if (preview) { QVERIFY(table->rowHeight(0) > table->rowHeight(1)); }
+        auto* bar = table->verticalScrollBar();
+        QVERIFY(bar->maximum() > 0);
+        QVERIFY(QTest::qWaitForWindowActive(dialog));
+        QTest::keyClick(dialog, Qt::Key_End);
+        QCOMPARE(bar->value(), bar->maximum());
+        QTest::keyClick(dialog, Qt::Key_Home);
+        QCOMPARE(bar->value(), 0);
+        if (!preview) { QTest::keyClick(dialog, Qt::Key_Return); }
+        else { QTest::mouseClick(close, Qt::LeftButton); }
+        QVERIFY(!dialog->isVisible());
         table_seen = true;
-        dialog->reject();
     });
     action->trigger();
     QVERIFY(table_seen);

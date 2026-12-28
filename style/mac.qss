@@ -1,5 +1,9 @@
 QMainWindow { background: #D0D0D0; border: 1px solid #7A7A7A; }
 QDialog { background: #E8E8E8; }
+QDialog#shortcut_dialog { background: #7A7A7A; }
+QWidget#shortcut_body { background: #E8E8E8; }
+QLabel#dialog_title { color: #232323; }
+QTableWidget#shortcut_table { background: white; alternate-background-color: #EDF3FC; border: 1px solid #B0B0B0; }
 QStatusBar { background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 #D9D9D9, stop: 1 #B6B6B6); border-top: 1px solid #858585; }
 QStatusBar QLabel { color: #242424; background: transparent; }
 QDialog QAbstractItemView, QDialog QComboBox { background: #FFFFFF; border: 1px solid #B0B0B0; }
