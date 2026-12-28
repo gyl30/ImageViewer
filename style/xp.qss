@@ -1,7 +1,7 @@
 QMainWindow { background: #0A50CE; }
 QDialog { background: #ECE9D8; }
-QDialog#shortcut_dialog { background: #0A50CE; }
-QWidget#shortcut_body { background: #ECE9D8; }
+QDialog#shortcut_dialog, QDialog#open_dialog { background: #0A50CE; }
+QWidget#dialog_body { background: #ECE9D8; }
 QLabel#dialog_title { color: white; }
 QTableWidget#shortcut_table { background: white; border: 1px solid #7F9DB9; }
 QStatusBar { background: #ECE9D8; border-top: 1px solid #ACA899; }

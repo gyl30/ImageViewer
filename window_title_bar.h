@@ -11,7 +11,9 @@ class QMenu;
 class QHBoxLayout;
 class QToolBar;
 class QToolButton;
+class QVBoxLayout;
 
+QVBoxLayout* setup_dialog_layout(QDialog* dialog);
 QIcon toolbar_icon(const QString& path);
 
 class window_title_bar : public QFrame

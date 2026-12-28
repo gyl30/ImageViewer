@@ -30,7 +30,9 @@ sudo dnf install ./imageviewer-0.1.0-0.1.rc1.fc43.x86_64.rpm
 ```
 
 安装后从应用菜单打开 ImageViewer，或运行 `ImageViewer`。
-右击缩略图可预览、复制路径、定位文件或移到回收站。右击图库空白处或标题栏可打开文件夹或图片、查看最近记录、排序、切换主题、查看快捷键或清理缩略图缓存。也可以拖放文件夹或图片，按 `Ctrl+O` 打开文件夹、`Ctrl+Shift+O` 打开图片、`Ctrl+Alt+O` 查看最近记录。
+右击缩略图可预览、复制路径、定位文件或移到回收站。右击图库空白处或标题栏可打开文件夹或图片、查看最近记录、排序、切换主题、查看快捷键或清理缩略图缓存。也可以直接拖放文件夹或图片，按 `Ctrl+Alt+O` 查看最近记录。
+点击图库左上角的打开图标、选择右键菜单中的「打开…」或按 `Ctrl+O`，即可在同一窗口选择图片或文件夹。`Ctrl+Shift+O` 也会打开这个窗口。
+选中条目后按 `Enter` 打开，未选中时打开当前文件夹。双击文件夹或按 `→` 进入下一级，按 `Backspace` 返回。双击图片直接预览。Qt 版还可以按 `Ctrl+L` 输入完整路径。
 Qt 版支持浅色、深色、Windows XP 和 Mac OS X 10.6。两个窗口都可以按 `Shift+F10` 打开窗口菜单。Qt 和 Rust 分别保存经典主题，切换时保留两边共享的明暗偏好。
 图库用方向键选择图片，双击、`Enter` 或 `Space` 打开，`Delete` 移到回收站。选中图片后，标题栏会显示复制路径和定位按钮。
 按 `Ctrl+C` 复制图库选中图片或当前预览图片的路径。按 `F1` 查看快捷键。
@@ -147,7 +149,7 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 运行 `tools/ui-playback.sh` 可验证预览菜单暂停计时和图库菜单操作目标。运行 `tools/ui-settings.sh` 可验证 Qt 与 egui 双向迁移设置。要检查其他界面，可执行 `tools/ui-settings.sh build/ImageViewer target/debug/imageviewer-iced` 等命令。
 运行 `tools/ui-formats.sh` 可对照单图格式、扩展名错误的 SVG、多图层 ICO、CUR 及带方向标记的 TIFF。脚本还会用八张 PNG 和 WebP 样图核对 EXIF 方向及四角颜色。需要 Qt 的图像格式和 SVG 插件。安装 Qt PDF 图像插件后，可设置 `CHECK_QT_PDF=1` 同时检查 Qt 的 PDF 首页。
 运行 `tools/ui-gallery.sh` 可检查以短横线开头的路径、最近图片快捷键、预览窗口复用、图库拖动、横向滚动、窗口调整和指针缩放。脚本还会测量 18000×100 全景图旋转前后的色块尺寸。
-运行 `tools/ui-open.sh` 可在五个 Rust 界面验证统一打开入口、双击浏览、取消和切换图库。
+运行 `tools/ui-open.sh` 可在 Qt 和五个 Rust 界面验证统一打开入口、双击浏览、取消和切换图库。
 运行 `tools/ui-theme.sh` 可在隔离的 X11 桌面上通过右键菜单切换四套主题，对照 Qt 调色板采样标题栏、图库、预览和弹窗，并检查重启恢复。
 运行 `tools/ui-layout.sh` 可对照图库分页、`J` 和 `K` 的滚动步长，以及预览切图或删除临时副本后返回图库的定位。脚本还检查窄窗选图、快捷键表滚动、全屏工具栏、指针隐藏与恢复、长文件名和缩放比例。
 运行 `tools/ui-accessibility.sh` 可用隔离的 D-Bus 会话检查五个 Rust 界面的读屏按钮名称、翻页与关闭后重开预览。需要安装 `python3-dbus`、`at-spi2-core` 和 `dbus-daemon`。

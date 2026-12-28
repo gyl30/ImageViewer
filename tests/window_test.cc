@@ -13,7 +13,12 @@
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QContextMenuEvent>
-#include <QFileDialog>
+#include <QFileSystemModel>
+#include <QListView>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QDialogButtonBox>
+#include "open_dialog.h"
 #include <QMenu>
 #include <QPushButton>
 #include <QTimer>
@@ -46,6 +51,10 @@ class window_test : public QObject
     void empty_state_follows_gallery();
     void empty_state_opens_folder_with_keyboard();
     void image_picker_includes_installed_formats();
+    void picker_browses_without_committing();
+    void picker_accepts_current_or_selected_folder();
+    void picker_filters_hidden_and_non_images();
+    void picker_accepts_typed_paths();
     void empty_state_keeps_context_menu_and_drop();
     void scrollbar_handle_only_when_scrollable();
     void trash_confirmation_shows_literal_name();
@@ -296,7 +305,7 @@ void window_test::trash_last_image_shows_empty_text()
 
 void window_test::empty_state_follows_gallery()
 {
-    QCOMPARE(empty_title(), QString("把文件夹拖到这里"));
+    QCOMPARE(empty_title(), QString("把图片或文件夹拖到这里"));
 
     add_image("full/a.png");
     QVERIFY(QDir(directory_->path()).mkdir("none"));
@@ -315,44 +324,136 @@ void window_test::empty_state_follows_gallery()
 void window_test::empty_state_opens_folder_with_keyboard()
 {
     QVERIFY(!window_->findChild<QPushButton*>("primary_action"));
-    window_->activateWindow();
-    QVERIFY(QTest::qWaitForWindowActive(window_));
-    bool opened = false;
-    QTimer closer;
-    connect(&closer, &QTimer::timeout, this, [&opened]()
+    for (auto modifiers : {Qt::KeyboardModifiers(Qt::ControlModifier), Qt::ControlModifier | Qt::ShiftModifier})
     {
-        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
+        window_->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window_));
+        bool opened = false;
+        QTimer closer;
+        connect(&closer, &QTimer::timeout, this, [&opened]()
         {
-            opened = true;
-            dialog->reject();
-        }
-    });
-    closer.start(10);
-    QTest::keyClick(window_->windowHandle(), Qt::Key_O, Qt::ControlModifier);
-    QTRY_VERIFY(opened);
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+            {
+                opened = qobject_cast<open_dialog*>(dialog) != nullptr;
+                dialog->reject();
+            }
+        });
+        closer.start(10);
+        QTest::keyClick(window_->windowHandle(), Qt::Key_O, modifiers);
+        QTRY_VERIFY(opened);
+    }
 }
 
 void window_test::image_picker_includes_installed_formats()
 {
-    QStringList filters;
-    QTimer closer;
-    connect(&closer, &QTimer::timeout, this, [&filters]()
-    {
-        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
-        {
-            filters = dialog->nameFilters();
-            dialog->reject();
-        }
-    });
-    closer.start(10);
-    auto* action = window_->findChild<QAction*>("open_image");
-    QVERIFY(action != nullptr);
-    action->trigger();
-    QVERIFY(!filters.isEmpty());
+    open_dialog dialog(directory_->path());
+    const auto* model = dialog.findChild<QFileSystemModel*>();
+    QVERIFY(model);
+    const auto filters = model->nameFilters();
     for (const auto& format : QImageReader::supportedImageFormats())
     {
         const auto glob = "*." + QString::fromLatin1(format);
-        QVERIFY2(filters.first().contains(glob), qPrintable(glob));
+        QVERIFY2(filters.contains(glob), qPrintable(glob));
+    }
+    QVERIFY(filters.contains("*.pam"));
+    if (filters.contains("*.ppm")) { QVERIFY(filters.contains("*.pnm")); }
+}
+
+void window_test::picker_browses_without_committing()
+{
+    const QString file = add_image("旅行相册/山景.png");
+    window_->last_open_dir_ = directory_->path();
+    const auto folders = window_->recent_folder_paths_;
+    const auto images = window_->recent_image_paths_;
+    auto* open = window_->findChild<QAction*>("gallery_open");
+    QVERIFY(open);
+    QTimer::singleShot(0, window_, [&]()
+    {
+        auto* dialog = qobject_cast<open_dialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto cleanup = qScopeGuard([dialog]() { dialog->reject(); });
+        auto* list = dialog->findChild<QListView*>();
+        QVERIFY(list);
+        QTRY_COMPARE(list->model()->rowCount(list->rootIndex()), 1);
+        QTest::keyClick(list, Qt::Key_Home);
+        QTest::keyClick(list, Qt::Key_Right);
+        QCOMPARE(dialog->selected_path(), QFileInfo(file).absolutePath());
+        QTRY_COMPARE(list->model()->rowCount(list->rootIndex()), 1);
+        QTest::keyClick(list, Qt::Key_Home);
+        QCOMPARE(dialog->selected_path(), file);
+        QTest::keyClick(list, Qt::Key_Backspace);
+        QCOMPARE(dialog->selected_path(), directory_->path());
+    });
+    open->trigger();
+    QCOMPARE(window_->last_open_dir_, directory_->path());
+    QCOMPARE(window_->recent_folder_paths_, folders);
+    QCOMPARE(window_->recent_image_paths_, images);
+    QVERIFY(!window_->viewer_window_);
+}
+
+void window_test::picker_accepts_current_or_selected_folder()
+{
+    const QString album = directory_->filePath("album");
+    QVERIFY(QDir().mkdir(album));
+    for (bool select : {false, true})
+    {
+        open_dialog dialog(directory_->path());
+        dialog.show();
+        auto* list = dialog.findChild<QListView*>();
+        QTRY_COMPARE(list->model()->rowCount(list->rootIndex()), 1);
+        QVERIFY(!list->selectionModel()->hasSelection());
+        if (select) { QTest::keyClick(list, Qt::Key_Home); }
+        auto* button = dialog.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Open);
+        QCOMPARE(button->text(), select ? QString("打开") : QString("打开当前文件夹"));
+        QTest::mouseClick(button, Qt::LeftButton);
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QCOMPARE(dialog.selected_path(), select ? album : directory_->path());
+    }
+}
+
+void window_test::picker_filters_hidden_and_non_images()
+{
+    const QString file = add_image("picture.PNG");
+    add_image(".hidden.png");
+    QFile text(directory_->filePath("ignored.txt"));
+    QVERIFY(text.open(QIODevice::WriteOnly));
+    text.close();
+    open_dialog dialog(directory_->path());
+    dialog.show();
+    auto* list = dialog.findChild<QListView*>();
+    QTRY_COMPARE(list->model()->rowCount(list->rootIndex()), 1);
+    QTest::keyClick(list, Qt::Key_Home);
+    QCOMPARE(dialog.selected_path(), file);
+    dialog.findChild<QCheckBox*>()->click();
+    QTRY_COMPARE(list->model()->rowCount(list->rootIndex()), 2);
+    QVERIFY(!list->selectionModel()->hasSelection());
+    dialog.findChild<QCheckBox*>()->click();
+    QTRY_COMPARE(list->model()->rowCount(list->rootIndex()), 1);
+    QTest::keyClick(list, Qt::Key_Home);
+    QTest::keyClick(list, Qt::Key_Return);
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    QCOMPARE(dialog.selected_path(), file);
+}
+
+void window_test::picker_accepts_typed_paths()
+{
+    add_image("album/test.png");
+    for (const QString& name : {QString("album"), QString("album/test.png")})
+    {
+        open_dialog dialog(directory_->path());
+        dialog.show();
+        auto* input = dialog.findChild<QLineEdit*>();
+        QVERIFY(input);
+        input->setFocus();
+        input->selectAll();
+        QTest::keyClicks(input, "missing.png");
+        QTest::keyClick(input, Qt::Key_Return);
+        QVERIFY(dialog.isVisible());
+        input->selectAll();
+        QTest::keyClicks(input, name);
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QCOMPARE(dialog.selected_path(), directory_->filePath(name));
     }
 }
 

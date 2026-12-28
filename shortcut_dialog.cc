@@ -110,21 +110,11 @@ void show_shortcuts_dialog(QWidget* parent, const QList<shortcut_entry>& entries
     dialog.setObjectName("shortcut_dialog");
     dialog.setWindowTitle("快捷键");
 
-    auto* frame = new QVBoxLayout(&dialog);
-    frame->setContentsMargins(0, 0, 0, 0);
-    frame->setSpacing(0);
-    auto* title = new window_title_bar(&dialog);
-    frame->addWidget(title);
-    auto* body = new QWidget(&dialog);
-    body->setObjectName("shortcut_body");
-    frame->addWidget(body, 1);
-    auto* layout = new QVBoxLayout(body);
-    layout->setContentsMargins(12, 8, 12, 8);
-    layout->setSpacing(8);
-    auto* table = new shortcut_table(entries, body);
+    auto* layout = setup_dialog_layout(&dialog);
+    auto* table = new shortcut_table(entries, &dialog);
     layout->addWidget(table, 1);
 
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, body);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
     auto* close_button = buttons->button(QDialogButtonBox::Close);
     close_button->setText("关闭");
     close_button->setIcon(QIcon());

@@ -8,7 +8,7 @@ pub const MINIMIZE: &[u8] = include_bytes!("../../../icons/minimize.svg");
 pub const CLOSE: &[u8] = include_bytes!("../../../icons/close.svg");
 
 pub const COPY_PATH: &[u8] = include_bytes!("../../../icons/copy-path.svg");
-pub const OPEN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 19V5h7l2 2h9v3M2 19l4-9h16l-4 9H2Z"/></svg>"#;
+pub const OPEN: &[u8] = include_bytes!("../../../icons/open.svg");
 pub const FOLDER: &[u8] = include_bytes!("../../../icons/folder.svg");
 pub const FULLSCREEN: &[u8] = include_bytes!("../../../icons/fullscreen.svg");
 pub const EXIT_FULLSCREEN: &[u8] = include_bytes!("../../../icons/exit-fullscreen.svg");

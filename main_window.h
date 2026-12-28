@@ -16,6 +16,7 @@
 #include "common_types.h"
 #include "file_scanner.h"
 
+class QAction;
 class QImage;
 class QMenu;
 class QProgressBar;
@@ -57,12 +58,11 @@ class main_window : public QMainWindow
     void set_theme(app_theme theme);
     QStringList refresh_recent_paths();
     void add_recent_path(const QString& path);
-    QMenu* create_gallery_menu();
+    QMenu* create_gallery_menu(QAction* open);
     void populate_recent_menu(QMenu& menu);
     void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);
 
     void open_folder(const QString& path, bool add_to_recent);
-    void on_add_folder();
     void on_selection_changed();
     void on_image_double_clicked(const QString& path);
     void on_reveal_path(const QString& path);

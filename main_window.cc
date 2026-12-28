@@ -2,9 +2,7 @@
 #include <QAction>
 #include <QAbstractButton>
 #include <QKeySequence>
-#include <QFileDialog>
 #include <QDir>
-#include <QImageReader>
 #include <QStatusBar>
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -30,6 +28,7 @@
 
 #include "gallery_empty_state.h"
 #include "main_window.h"
+#include "open_dialog.h"
 #include "tooltip_text.h"
 #include "image_loader.h"
 #include "common_types.h"
@@ -101,30 +100,11 @@ main_window::~main_window()
     }
 }
 
-QMenu* main_window::create_gallery_menu()
+QMenu* main_window::create_gallery_menu(QAction* open)
 {
     auto* menu = new QMenu(this);
     menu->setObjectName("gallery_context");
-    auto* act_open = addAction("打开文件夹", QKeySequence::Open, this, &main_window::on_add_folder);
-    auto* act_open_file = addAction("打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
-    {
-        QStringList patterns;
-        const auto formats = QImageReader::supportedImageFormats();
-        for (const auto& format : formats)
-        {
-            patterns.append("*." + QString::fromLatin1(format));
-        }
-        if (formats.contains("ppm") && !formats.contains("pnm")) { patterns.append("*.pnm"); }
-        if (!formats.contains("pam")) { patterns.append("*.pam"); }
-        const QString path = QFileDialog::getOpenFileName(
-            this, "打开图片", last_open_dir_, QString("图片 (%1)").arg(patterns.join(' ')));
-        if (!path.isEmpty())
-        {
-            open_path(path, true);
-        }
-    });
-    act_open_file->setObjectName("open_image");
-    menu->addActions({act_open, act_open_file});
+    menu->addAction(open);
     auto* recent = menu->addMenu("最近打开");
     recent->setObjectName("recent_menu");
     recent->setToolTipsVisible(true);
@@ -149,8 +129,7 @@ QMenu* main_window::create_gallery_menu()
     auto* act_shortcuts = addAction("快捷键", QKeySequence(Qt::Key_F1), this, [this]()
     {
         const QList<shortcut_entry> gallery_shortcuts = {
-            {"图库", "打开文件夹", "Ctrl+O"},
-            {"图库", "打开图片", "Ctrl+Shift+O"},
+            {"图库", "打开图片或文件夹", "Ctrl+O"},
             {"图库", "最近打开", "Ctrl+Alt+O"},
             {"图库", "打开所选图片", "Enter / Space"},
             {"图库", "选择相邻图片", "↑ / ↓ / ← / →"},
@@ -172,7 +151,15 @@ void main_window::setup_ui()
 {
     setWindowTitle("ImageViewer");
     scene_ = new waterfall_scene(this);
-    auto* gallery_menu = create_gallery_menu();
+    auto* open = addAction(toolbar_icon(":/icons/open.svg"), "打开…", this, [this]()
+    {
+        open_dialog dialog(last_open_dir_, this);
+        if (dialog.exec() == QDialog::Accepted) { open_path(dialog.selected_path()); }
+    });
+    open->setObjectName("gallery_open");
+    open->setShortcuts({QKeySequence::Open, QKeySequence("Ctrl+Shift+O")});
+    open->setToolTip("打开图片或文件夹（Ctrl+O）");
+    auto* gallery_menu = create_gallery_menu(open);
     connect(scene_, &waterfall_scene::gallery_menu_requested, gallery_menu, [gallery_menu](const QPoint& pos)
     {
         gallery_menu->exec(pos);
@@ -182,6 +169,8 @@ void main_window::setup_ui()
     toolbar->setObjectName("browse_toolbar");
     toolbar->setMovable(false);
     toolbar->setFloatable(false);
+    toolbar->addAction(open);
+    toolbar->widgetForAction(open)->setAccessibleName("打开图片或文件夹");
     auto* title = new QLabel(windowTitle(), toolbar);
     title->setObjectName("gallery_title");
     title->setMargin(6);
@@ -263,7 +252,7 @@ void main_window::setup_ui()
     setCentralWidget(view_);
     setAcceptDrops(true);
 
-    status_label_ = new QLabel("打开或拖入文件夹，开始浏览图片", this);
+    status_label_ = new QLabel("按 Ctrl+O 打开图片或文件夹", this);
     status_label_->setObjectName("status_message");
     status_label_->setTextFormat(Qt::PlainText);
     status_label_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -390,7 +379,7 @@ void main_window::load_settings()
     scene_->set_sort_state(static_cast<int>(current_sort_mode_), sort_descending_);
 
     QString saved_dir = settings.value("main_window/last_open_dir", QDir::homePath()).toString();
-    if (QFileInfo::exists(saved_dir))
+    if (QFileInfo(saved_dir).isDir())
     {
         last_open_dir_ = saved_dir;
     }
@@ -417,24 +406,6 @@ QStringList main_window::refresh_recent_paths()
     recent_folder_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isDir(); });
     recent_image_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
     return recent_folder_paths_ + recent_image_paths_;
-}
-
-void main_window::on_add_folder()
-{
-    QFileDialog dialog(this, "打开文件夹", last_open_dir_);
-    dialog.setFileMode(QFileDialog::Directory);
-    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
-    if (dialog.exec() == 0)
-    {
-        return;
-    }
-    QString dir_path = dialog.selectedFiles().first();
-    if (dir_path.isEmpty())
-    {
-        return;
-    }
-
-    open_folder(dir_path, true);
 }
 
 void main_window::open_path(const QString& path, bool add_to_recent)

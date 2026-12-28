@@ -2650,17 +2650,27 @@ void correctness_test::gallery_toolbar_actions()
     auto* toolbar = window.findChild<QToolBar*>("browse_toolbar");
     auto* gallery = window.findChild<QMenu*>("gallery_context");
     QVERIFY(toolbar && gallery);
+    auto* open = window.findChild<QAction*>("gallery_open");
+    QVERIFY(open && !open->icon().isNull());
+    QCOMPARE(gallery->actions().count(open), 1);
+    QCOMPARE(toolbar->actions().count(open), 1);
     window.show();
     for (int width : {960, 380})
     {
         window.resize(width, 480);
         for (auto* action : gallery->actions())
         {
-            QVERIFY(!toolbar->actions().contains(action));
+            QCOMPARE(toolbar->actions().contains(action), action == open);
         }
         for (auto* button : toolbar->findChildren<QToolButton*>())
         {
             if (button->objectName() == "qt_toolbar_ext_button") { continue; }
+            if (button->defaultAction() == open)
+            {
+                QVERIFY(button->isVisible());
+                QCOMPARE(button->accessibleName(), "打开图片或文件夹");
+                continue;
+            }
             QVERIFY(button->text() == "复制图片路径" || button->text() == "在文件管理器中显示");
         }
     }
@@ -2906,8 +2916,8 @@ void correctness_test::sorting_is_in_context_menu()
             QVERIFY(!action->isIconVisibleInMenu());
             top.append(action->text());
         }
-        QCOMPARE(top.size(), 7);
-        for (const auto* name : {"打开文件夹", "打开图片", "最近打开", "排序", "快捷键", "主题"})
+        QCOMPARE(top.size(), 6);
+        for (const auto* name : {"打开…", "最近打开", "排序", "快捷键", "主题", "清理缩略图缓存"})
         {
             QCOMPARE(top.count(name), 1);
         }

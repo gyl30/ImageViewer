@@ -75,6 +75,21 @@ class toolbar_icon_engine : public QIconEngine
 };
 }
 
+QVBoxLayout* setup_dialog_layout(QDialog* dialog)
+{
+    auto* frame = new QVBoxLayout(dialog);
+    frame->setContentsMargins(0, 0, 0, 0);
+    frame->setSpacing(0);
+    frame->addWidget(new window_title_bar(dialog));
+    auto* body = new QWidget(dialog);
+    body->setObjectName("dialog_body");
+    frame->addWidget(body, 1);
+    auto* layout = new QVBoxLayout(body);
+    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setSpacing(8);
+    return layout;
+}
+
 QIcon toolbar_icon(const QString& path)
 {
     return QIcon(new toolbar_icon_engine(path));
