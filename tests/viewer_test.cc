@@ -817,6 +817,7 @@ void viewer_test::shortcut_table_is_complete()
     {
         expected.append(entry.action + '=' + entry.keys);
     }
+    expected.append("复制图片路径=Ctrl+C");
     expected.append("显示快捷键=F1");
     QCOMPARE(actual, expected);
 }
