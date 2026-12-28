@@ -97,7 +97,7 @@ impl PreviewTexture {
                 limit,
                 cached,
             } => {
-                let (region, dst) = Region::visible(pixels, bounds, viewport, view.uv());
+                let (region, dst) = Region::visible(pixels, bounds, viewport, view.uv(), *limit);
                 let texture = match cached {
                     Some((previous, handle)) if *previous == region => handle.id(),
                     cache => {

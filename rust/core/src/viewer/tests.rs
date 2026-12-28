@@ -1237,11 +1237,20 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
     v.dispatch(Original);
     wait_for(&mut v, |v| v.preview(310., 80.).is_some());
     let sample = |v: &mut Viewer| {
-        let image = v.preview(310., 80.).unwrap().image.unwrap();
-        assert!((310..=312).contains(&image.pixels.width()));
+        let card = v.preview(310., 80.).unwrap();
+        let image = card.image.unwrap();
+        assert!((310..=566).contains(&image.pixels.width()));
         assert_eq!(image.pixels.height(), 4);
-        *image.pixels.get_pixel(150, 2)
+        *image.pixels.get_pixel((155. - card.x).round() as u32, 2)
     };
+    let mut textures = std::collections::HashSet::new();
+    for _ in 0..32 {
+        v.dispatch(Pan(1., 0.));
+        let card = v.preview(310., 80.).unwrap();
+        textures.insert(card.image.unwrap().id);
+        assert_eq!(sample(&mut v), red);
+    }
+    assert!(textures.len() <= 3, "{}", textures.len());
     v.dispatch(Pan(5000., 0.));
     assert_eq!(sample(&mut v), red);
     v.dispatch(Pan(-10000., 0.));
@@ -1252,6 +1261,16 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
     v.dispatch(Fit);
     let fitted = v.preview(310., 80.).unwrap();
     assert_eq!(fitted.image.unwrap().pixels.width(), 8192);
+    v.dispatch(RotateRight);
+    v.dispatch(Original);
+    v.dispatch(Pan(0., -5000.));
+    let card = v.preview(310., 80.).unwrap();
+    let rotated = card.image.unwrap();
+    assert_eq!(rotated.pixels.width(), 4);
+    assert_eq!(
+        *rotated.pixels.get_pixel(2, (40. - card.y).round() as u32),
+        red
+    );
 }
 
 #[test]

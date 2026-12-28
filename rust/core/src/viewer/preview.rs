@@ -13,6 +13,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+const TEXTURE_LIMIT: u32 = 8192;
+
+fn needs_region(image: &RgbaImage) -> bool {
+    image.width().max(image.height()) > TEXTURE_LIMIT
+}
+
 pub(super) struct Preview {
     pub source: Source,
     pub index: usize,
@@ -134,7 +140,11 @@ impl Preview {
             Ok(Ok(frame)) => {
                 self.original = vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
                 self.cached_region = None;
-                let mut picture = Picture::new(oriented(frame.pixels, &self.view));
+                let mut picture = Picture::new(if needs_region(&frame.pixels) {
+                    frame.pixels
+                } else {
+                    oriented(frame.pixels, &self.view)
+                });
                 picture.still = frame.delay.is_none();
                 self.image = Some(picture);
                 self.status = frame.status;
@@ -184,17 +194,16 @@ impl Preview {
         self.scale = self.view.scale(mode, self.original, viewport.size());
         let size = self.view.size(self.original) * self.scale;
         let mut rect = self.view.bounds(viewport, size);
-        const LIMIT: u32 = 8192;
-        let image = if image.pixels.width().max(image.pixels.height()) > LIMIT {
+        let image = if needs_region(&image.pixels) {
             let (region, destination) =
-                Region::visible(&image.pixels, rect, viewport, View::default().uv());
+                Region::visible(&image.pixels, rect, viewport, self.view.uv(), TEXTURE_LIMIT);
             rect = destination;
             match &mut self.cached_region {
                 Some((previous, texture)) if *previous == region => texture,
                 cache => {
-                    &cache
-                        .insert((region, Picture::new(region.pixels(&image.pixels, LIMIT))))
-                        .1
+                    let pixels = Arc::new(region.pixels(&image.pixels, TEXTURE_LIMIT));
+                    let picture = Picture::new(oriented(pixels, &self.view));
+                    &cache.insert((region, picture)).1
                 }
             }
         } else {
@@ -258,12 +267,13 @@ impl Preview {
         if matches!(
             change,
             Change::Left | Change::Right | Change::Horizontal | Change::Vertical
-        ) && let Some(old) = self.image.take()
-        {
+        ) {
             self.cached_region = None;
-            let mut operation = View::default();
-            operation.change(change, &mut settings.mode, 1., Vec2::ZERO);
-            self.image = Some(Picture::new(oriented(old.pixels, &operation)));
+            if let Some(old) = self.image.take_if(|image| !needs_region(&image.pixels)) {
+                let mut operation = View::default();
+                operation.change(change, &mut settings.mode, 1., Vec2::ZERO);
+                self.image = Some(Picture::new(oriented(old.pixels, &operation)));
+            }
         }
         self.view
             .change(change, &mut settings.mode, self.scale, anchor);

@@ -10,7 +10,13 @@ pub struct Region {
 }
 
 impl Region {
-    pub fn visible(image: &RgbaImage, rect: Rect, viewport: Rect, uv: [Pos2; 4]) -> (Self, Rect) {
+    pub fn visible(
+        image: &RgbaImage,
+        rect: Rect,
+        viewport: Rect,
+        uv: [Pos2; 4],
+        texture_limit: u32,
+    ) -> (Self, Rect) {
         let [origin, right, _, bottom] = uv;
         let dx = right - origin;
         let dy = bottom - origin;
@@ -21,10 +27,20 @@ impl Region {
         };
         let visible = rect.intersect(viewport);
         let crop = Rect::from_two_pos(pixel(visible.min), pixel(visible.max));
+        const GRID: u32 = 128;
         let extent = |a: f32, b: f32, limit: u32| {
             let first = (a.floor() as u32).min(limit - 1);
             let end = (b.ceil() as u32).clamp(first + 1, limit);
-            (first, end - first)
+            let start = first - first % GRID;
+            let stop = end
+                .checked_next_multiple_of(GRID)
+                .unwrap_or(limit)
+                .min(limit);
+            if stop - start <= texture_limit {
+                (start, stop - start)
+            } else {
+                (first, end - first)
+            }
         };
         let (x, width) = extent(crop.min.x, crop.max.x, image.width());
         let (y, height) = extent(crop.min.y, crop.max.y, image.height());
@@ -61,27 +77,37 @@ mod tests {
 
     #[test]
     fn crop_matches_rotating_and_mirroring_the_full_image_first() {
-        let source = RgbaImage::from_fn(8, 4, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
+        let source = RgbaImage::from_fn(512, 384, |x, y| image::Rgba([x as u8, y as u8, 0, 255]));
         let mut rotated = source.clone();
         let mut view = View::default();
         let mut mode = Mode::Actual;
         for turns in 0..4 {
-            let size = view.size(vec2(8., 4.));
-            let rect = Rect::from_min_size(pos2(-1., 0.), size);
-            let viewport = Rect::from_min_size(Pos2::ZERO, vec2(2., 3.));
+            let size = view.size(vec2(512., 384.));
+            let rect = Rect::from_min_size(pos2(-173., -149.), size);
+            let viewport = Rect::from_min_size(Pos2::ZERO, vec2(100., 81.));
             for mirror in [false, true] {
-                let (region, dest) = Region::visible(&source, rect, viewport, view.uv());
-                assert_eq!(dest, viewport);
-                let mut actual = region.pixels(&source, 8);
-                for _ in 0..turns {
-                    actual = imageops::rotate90(&actual);
-                }
                 let mut expected = rotated.clone();
                 if mirror {
-                    imageops::flip_horizontal_in_place(&mut actual);
                     imageops::flip_horizontal_in_place(&mut expected);
                 }
-                assert_eq!(actual, imageops::crop_imm(&expected, 1, 0, 2, 3).to_image());
+                for limit in [100, 256] {
+                    let (region, dest) = Region::visible(&source, rect, viewport, view.uv(), limit);
+                    assert!(dest.contains_rect(viewport));
+                    assert!(dest.size().max_elem() <= limit as f32);
+                    let mut actual = region.pixels(&source, limit);
+                    for _ in 0..turns {
+                        actual = imageops::rotate90(&actual);
+                    }
+                    if mirror {
+                        imageops::flip_horizontal_in_place(&mut actual);
+                    }
+                    let offset = viewport.min - dest.min;
+                    assert_eq!(
+                        imageops::crop_imm(&actual, offset.x as u32, offset.y as u32, 100, 81)
+                            .to_image(),
+                        imageops::crop_imm(&expected, 173, 149, 100, 81).to_image()
+                    );
+                }
                 view.change(Change::Horizontal, &mut mode, 1., Vec2::ZERO);
             }
             view.change(Change::Right, &mut mode, 1., Vec2::ZERO);
