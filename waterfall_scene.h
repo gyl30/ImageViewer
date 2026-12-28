@@ -49,7 +49,7 @@ class waterfall_scene : public QGraphicsScene
     void request_cancel_batch(const QList<QString>& paths);
     void request_prioritize_batch(const QList<quint64>& ids);
     void image_double_clicked(QString path);
-    void populate_context_menu(QMenu* menu);
+    void gallery_menu_requested(QPoint screen_pos);
     void request_reveal_path(QString path);
     void request_move_to_trash(QString path);
     void path_copied();

@@ -739,31 +739,27 @@ void waterfall_scene::copy_path(const QString& path)
 
 void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
-    QGraphicsItem* item = itemAt(event->scenePos(), QTransform());
-    auto* wf_item = dynamic_cast<waterfall_item*>(item);
-
-    QMenu menu;
-
-    if (wf_item != nullptr)
+    event->accept();
+    auto* item = dynamic_cast<waterfall_item*>(itemAt(event->scenePos(), QTransform()));
+    if (!item)
     {
-        // 标出菜单作用的图片。
-        clearSelection();
-        wf_item->setSelected(true);
-        wf_item->setFocus(Qt::MouseFocusReason);
-
-        // 菜单打开期间卡片可能被回收并绑定到其他图片。
-        const QString path = wf_item->get_path();
-        menu.addAction("打开", QKeySequence(Qt::Key_Return), this, [this, path]() { emit image_double_clicked(path); });
-        menu.addAction("复制图片路径", QKeySequence("Ctrl+C"), this, [this, path]() { copy_path(path); });
-        menu.addAction("在文件管理器中显示", this, [this, path]() { emit request_reveal_path(path); });
-        menu.addSeparator();
-        menu.addAction("移到回收站", QKeySequence(Qt::Key_Delete), this, [this, path]() { emit request_move_to_trash(path); });
-        menu.addSeparator();
+        emit gallery_menu_requested(event->screenPos());
+        return;
     }
 
-    emit populate_context_menu(&menu);
-    if (!menu.isEmpty()) { menu.exec(event->screenPos()); }
-    event->accept();
+    // 菜单打开期间，卡片可能被回收并绑定到其他图片。
+    const QString path = item->get_path();
+    clearSelection();
+    item->setSelected(true);
+    item->setFocus(Qt::MouseFocusReason);
+
+    QMenu menu;
+    menu.addAction("预览", this, [this, path]() { emit image_double_clicked(path); });
+    menu.addAction("复制路径", this, [this, path]() { copy_path(path); });
+    menu.addAction("定位文件", this, [this, path]() { emit request_reveal_path(path); });
+    menu.addSeparator();
+    menu.addAction("移到回收站", this, [this, path]() { emit request_move_to_trash(path); });
+    menu.exec(event->screenPos());
 }
 
 QMenu* waterfall_scene::create_sort_menu(QWidget* parent)

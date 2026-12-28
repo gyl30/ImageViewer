@@ -677,7 +677,7 @@ void viewer_test::context_menu_acts_on_current_image()
         }
         for (auto* action : menu->actions())
         {
-            if (QStringList{"复制图片路径", "在文件管理器中显示", "移到回收站"}.contains(action->text()))
+            if (QStringList{"复制路径", "定位文件", "移到回收站"}.contains(action->text()))
             {
                 action->trigger();
             }

@@ -101,7 +101,6 @@ void image_viewer_window::set_slideshow_interval(int milliseconds)
 {
     slideshow_timer_->setInterval(milliseconds);
     const auto duration = QString("%1 秒").arg(milliseconds / 1000.0);
-    interval_menu_->setTitle("播放间隔 · " + duration);
     interval_menu_->menuAction()->setIconText(duration);
 }
 
@@ -164,7 +163,7 @@ void image_viewer_window::setup_toolbar()
         update_slideshow_timer();
     });
 
-    interval_menu_ = new QMenu("播放间隔", this);
+    interval_menu_ = new QMenu("播放设置", this);
     interval_menu_->setObjectName("slideshow_interval");
     interval_menu_->menuAction()->setToolTip("设置幻灯片间隔和循环播放");
     track_preview_menu(interval_menu_);
@@ -191,13 +190,14 @@ void image_viewer_window::setup_toolbar()
     slideshow_loop_action_ = interval_menu_->addAction("循环播放");
     slideshow_loop_action_->setCheckable(true);
 
-    copy_path_action_ = addAction(toolbar_icon(":/icons/copy-path.svg"), "复制图片路径", QKeySequence("Ctrl+C"), this, [this]()
+    copy_path_action_ = addAction(toolbar_icon(":/icons/copy-path.svg"), "复制路径", QKeySequence("Ctrl+C"), this, [this]()
     {
         QGuiApplication::clipboard()->setText(current_path_);
         statusBar()->showMessage("已复制图片路径", 2000);
     });
     copy_path_action_->setToolTip("复制图片路径（Ctrl+C）");
-    reveal_action_ = addAction(toolbar_icon(":/icons/folder.svg"), "在文件管理器中显示", this, [this]() { emit request_reveal_path(current_path_); });
+    reveal_action_ = addAction(toolbar_icon(":/icons/folder.svg"), "定位文件", this, [this]() { emit request_reveal_path(current_path_); });
+    reveal_action_->setToolTip("在文件管理器中显示");
     trash_action_ = addAction("移到回收站", QKeySequence(Qt::Key_Delete), this, [this]() { emit request_move_to_trash(current_path_); });
     auto* shortcuts = addAction("快捷键", QKeySequence(Qt::Key_F1), this, [this]()
     {
@@ -223,12 +223,18 @@ void image_viewer_window::setup_toolbar()
     context_menu_ = new QMenu(this);
     context_menu_->setObjectName("preview_context");
     track_preview_menu(context_menu_);
-    context_menu_->addActions({smaller, larger});
-    context_menu_->addActions(view_mode_group_->actions());
+    context_menu_->addAction(full_screen_action_);
+    auto* zoom = context_menu_->addMenu("缩放");
+    zoom->addActions({smaller, larger});
+    zoom->addSeparator();
+    zoom->addActions(view_mode_group_->actions());
+    auto* orientation = context_menu_->addMenu("旋转与翻转");
+    orientation->addActions({left, right});
+    orientation->addSeparator();
+    orientation->addActions({horizontal, vertical});
     context_menu_->addSeparator();
-    context_menu_->addActions({left, right, horizontal, vertical});
-    context_menu_->addSeparator();
-    context_menu_->addActions({full_screen_action_, slideshow_action_, interval_menu_->menuAction(), slideshow_loop_action_});
+    context_menu_->addAction(slideshow_action_);
+    context_menu_->addMenu(interval_menu_);
     context_menu_->addSeparator();
     context_menu_->addActions({copy_path_action_, reveal_action_});
     context_menu_->addSeparator();
@@ -236,5 +242,6 @@ void image_viewer_window::setup_toolbar()
     context_menu_->addAction(shortcuts);
     context_menu_->addSeparator();
     context_menu_->addAction(trash_action_);
+    for (auto* menu : {context_menu_, zoom, orientation}) { simplify_menu_labels(*menu); }
     setMenuWidget(new window_title_bar(this, toolbar, context_menu_));
 }

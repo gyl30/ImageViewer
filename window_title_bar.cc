@@ -30,9 +30,8 @@ QIcon theme_icon(QString path, const QString& directory)
 class toolbar_icon_engine : public QIconEngine
 {
    public:
-    explicit toolbar_icon_engine(const QString& path, bool window_control = false)
-        : source_(path), xp_(theme_icon(path, ":/icons/xp/")), mac_(theme_icon(path, ":/icons/mac/")),
-          window_control_(window_control), palette_icon_(path == ":/icons/theme.svg") {}
+    explicit toolbar_icon_engine(const QString& path)
+        : source_(path), xp_(theme_icon(path, ":/icons/xp/")), mac_(theme_icon(path, ":/icons/mac/")) {}
     QIconEngine* clone() const override { return new toolbar_icon_engine(*this); }
     bool isNull() override { return source_.isNull(); }
 
@@ -47,7 +46,7 @@ class toolbar_icon_engine : public QIconEngine
         QPixmap result = icon.pixmap(size, 1.0, QIcon::Normal, state);
         if (result.isNull()) { return result; }
         const bool enabled = mode == QIcon::Normal || mode == QIcon::Active;
-        if (enabled && ((xp && palette_icon_) || (mac && !mac_.isNull()))) { return result; }
+        if (enabled && mac && !mac_.isNull()) { return result; }
         const QPalette palette = QApplication::palette();
         const auto group = mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active;
         const auto role = mode == QIcon::Selected ? QPalette::HighlightedText : QPalette::ButtonText;
@@ -59,20 +58,7 @@ class toolbar_icon_engine : public QIconEngine
         }
         QPainter painter(&result);
         painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        const bool outline_for_light_menus = xp && !window_control_ && mode == QIcon::Normal;
-        if (outline_for_light_menus)
-        {
-            painter.fillRect(result.rect(), QColor("#16489d"));
-            const QPixmap outline = result.copy();
-            painter.fillRect(result.rect(), color);
-            painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-            const int offset = qMax(1, size.width() / 20);
-            painter.drawPixmap(offset, 0, outline);
-            painter.drawPixmap(-offset, 0, outline);
-            painter.drawPixmap(0, offset, outline);
-            painter.drawPixmap(0, -offset, outline);
-        }
-        else { painter.fillRect(result.rect(), color); }
+        painter.fillRect(result.rect(), color);
         return result;
     }
 
@@ -84,14 +70,7 @@ class toolbar_icon_engine : public QIconEngine
 
    private:
     QIcon source_, xp_, mac_;
-    bool window_control_;
-    bool palette_icon_;
 };
-
-QIcon window_icon(const QString& path)
-{
-    return QIcon(new toolbar_icon_engine(path, true));
-}
 }
 
 QIcon toolbar_icon(const QString& path)
@@ -130,7 +109,7 @@ window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu*
     controls_layout_ = new QHBoxLayout(controls);
     auto* minimize = new QToolButton(controls);
     minimize->setObjectName("window_minimize");
-    minimize->setIcon(window_icon(":/icons/minimize.svg"));
+    minimize->setIcon(toolbar_icon(":/icons/minimize.svg"));
     minimize->setToolTip("最小化");
     minimize->setAccessibleName("最小化");
     controls_layout_->addWidget(minimize);
@@ -143,7 +122,7 @@ window_title_bar::window_title_bar(QMainWindow* owner, QToolBar* toolbar, QMenu*
 
     close_button_ = new QToolButton(controls);
     close_button_->setObjectName("window_close");
-    close_button_->setIcon(window_icon(":/icons/close.svg"));
+    close_button_->setIcon(toolbar_icon(":/icons/close.svg"));
     close_button_->setToolTip("关闭");
     close_button_->setAccessibleName("关闭");
     controls_layout_->addWidget(close_button_);
@@ -222,7 +201,7 @@ void window_title_bar::update_window_controls()
 {
     const bool maximized = window()->isMaximized();
     const bool full_screen = window()->isFullScreen();
-    maximize_button_->setIcon(window_icon(maximized ? ":/icons/restore.svg" : ":/icons/maximize.svg"));
+    maximize_button_->setIcon(toolbar_icon(maximized ? ":/icons/restore.svg" : ":/icons/maximize.svg"));
     maximize_button_->setToolTip(maximized ? "还原" : "最大化");
     maximize_button_->setAccessibleName(maximize_button_->toolTip());
     maximize_button_->setEnabled(!full_screen);

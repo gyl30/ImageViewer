@@ -81,9 +81,10 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
 {
     QString style = QStringLiteral(
         "QToolTip { color: @tooltip_text; background-color: @tooltip_base; border: 1px solid @border; padding: 4px; }"
-        "QMenu { background-color: @surface; color: @text; border: 1px solid @border; padding: 4px; }"
-        "QMenu::item { background: transparent; color: @text; padding: 6px 12px; }"
-        "QMenu::item:selected { background-color: @raised; color: @text; }"
+        "QMenu { min-width: 136px; background-color: @surface; color: @text; border: 1px solid @border; padding: 4px; }"
+        "QMenu::item { background: transparent; color: @text; padding: 7px 24px 7px 14px; }"
+        "QMenu#preview_context::item { padding-left: 6px; }"
+        "QMenu::item:selected { background-color: @accent; color: @on_accent; }"
         "QMenu::item:disabled { color: @disabled; }"
         "QMenu::separator { height: 1px; background: @border; margin: 4px 8px; }"
         "QStatusBar { background-color: @surface; color: @text; border-top: 1px solid @border; padding: 0; margin: 0; }"
@@ -121,6 +122,7 @@ QString make_style_sheet(const theme_colors& colors, const QPalette& palette)
         {"@disabled", colors.disabled_text},
         {"@border", colors.border},
         {"@scrollbar", colors.scrollbar},
+        {"@on_accent", colors.on_accent},
         {"@accent", colors.accent}};
     for (const auto& [token, value] : tokens)
     {
@@ -181,6 +183,16 @@ void apply_app_theme(app_theme theme)
     {
         settings.remove(kClassicTheme);
         settings.setValue(kDarkTheme, theme == app_theme::dark);
+    }
+}
+
+// 同一个动作可供工具栏和菜单使用。只在菜单里省去装饰图标和快捷键列。
+void simplify_menu_labels(QMenu& menu)
+{
+    for (auto* action : menu.actions())
+    {
+        action->setIconVisibleInMenu(false);
+        action->setShortcutVisibleInContextMenu(false);
     }
 }
 

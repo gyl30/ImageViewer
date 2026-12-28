@@ -140,8 +140,8 @@ void gallery_test::context_menu_keeps_path_data()
 {
     QTest::addColumn<QString>("action_text");
     QTest::newRow("trash") << QString("移到回收站");
-    QTest::newRow("reveal") << QString("在文件管理器中显示");
-    QTest::newRow("copy") << QString("复制图片路径");
+    QTest::newRow("reveal") << QString("定位文件");
+    QTest::newRow("copy") << QString("复制路径");
 }
 
 void gallery_test::context_menu_keeps_path()
@@ -185,7 +185,7 @@ void gallery_test::context_menu_keeps_path()
     QApplication::sendEvent(&scene, &event);
 
     QVERIFY(rebound);
-    QCOMPARE(action_text == "复制图片路径" ? QGuiApplication::clipboard()->text() : result, image_path(0));
+    QCOMPARE(action_text == "复制路径" ? QGuiApplication::clipboard()->text() : result, image_path(0));
 }
 
 void gallery_test::content_near_viewport_height_is_stable()
@@ -504,6 +504,7 @@ void gallery_test::context_menu_marks_card()
     visible_cards(scene).value("a")->setSelected(true);
     QSignalSpy opened(&scene, &waterfall_scene::image_double_clicked);
     QString marked;
+    QStringList commands;
     QTimer::singleShot(0, &scene, [&]()
     {
         auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
@@ -512,6 +513,10 @@ void gallery_test::context_menu_marks_card()
             return;
         }
         marked = scene.selected_path();
+        for (auto* action : menu->actions())
+        {
+            if (!action->isSeparator()) { commands.append(action->text()); }
+        }
         menu->actions().constFirst()->trigger();
         menu->close();
     });
@@ -519,6 +524,7 @@ void gallery_test::context_menu_marks_card()
     event.setScenePos(visible_cards(scene).value("b")->sceneBoundingRect().center());
     event.setScreenPos(QPoint(100, 100));
     QApplication::sendEvent(&scene, &event);
+    QCOMPARE(commands, QStringList({"预览", "复制路径", "定位文件", "移到回收站"}));
     QCOMPARE(marked, QString("b"));
     QCOMPARE(opened.size(), 1);
     QCOMPARE(opened.first().first().toString(), QString("b"));

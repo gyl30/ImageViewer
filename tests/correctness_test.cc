@@ -1446,7 +1446,7 @@ void correctness_test::theme_styles_menus_and_scrollbars()
     QVERIFY(theme != nullptr);
     theme->actions().at(0)->trigger();
     theme->actions().at(1)->trigger();
-    QVERIFY(qApp->styleSheet().contains("padding: 6px 12px;"));
+    QVERIFY(qApp->styleSheet().contains("QMenu::item:selected"));
 
     QMenu menu;
     menu.addAction("排序");
@@ -2387,13 +2387,30 @@ void correctness_test::compact_preview_controls()
     QTRY_VERIFY(play && play->isVisible() && viewer.rect().contains(play->mapTo(&viewer, play->rect().bottomRight())));
     auto* menu = viewer.findChild<QMenu*>("preview_context");
     QVERIFY(menu);
-    const auto commands = menu->actions();
-    QVERIFY(commands.contains(play->defaultAction()));
-    for (const auto& command : {"缩小", "放大", "适应宽度", "左转", "右转", "水平翻转", "垂直翻转", "全屏",
-                                "复制图片路径", "循环播放", "主题", "快捷键", "移到回收站"})
+    QVERIFY(menu->actions().contains(play->defaultAction()));
+    QStringList top, nested;
+    for (auto* action : menu->actions())
     {
-        QVERIFY2(std::any_of(commands.cbegin(), commands.cend(),
-                             [command](QAction* action) { return action->text() == command; }), command);
+        if (action->isSeparator()) { continue; }
+        top.append(action->text());
+        QVERIFY(!action->isIconVisibleInMenu());
+        QVERIFY(!action->isShortcutVisibleInContextMenu());
+        if (auto* child = action->menu())
+        {
+            for (auto* item : child->actions())
+            {
+                QVERIFY(!item->menu());
+                if (!item->shortcut().isEmpty()) { QVERIFY(!item->isShortcutVisibleInContextMenu()); }
+                nested.append(item->text());
+            }
+        }
+    }
+    QCOMPARE(top, QStringList({"全屏", "缩放", "旋转与翻转", "幻灯片", "播放设置",
+                               "复制路径", "定位文件", "主题", "快捷键", "移到回收站"}));
+    for (const auto* command : {"缩小", "放大", "适应窗口", "1:1", "适应宽度", "左转", "右转",
+                                "水平翻转", "垂直翻转", "自定义…", "循环播放"})
+    {
+        QCOMPARE(nested.count(command), 1);
     }
     QTest::mouseClick(back, Qt::LeftButton);
     QVERIFY(!viewer.isVisible());
@@ -2666,7 +2683,7 @@ void correctness_test::preview_toolbar_actions()
     preview.show();
     auto* toolbar = preview.findChild<QToolBar*>("preview_toolbar");
     QVERIFY(toolbar);
-    for (const auto& name : {"适应窗口", "1:1", "适应宽度", "左转", "右转", "幻灯片", "全屏", "复制图片路径", "在文件管理器中显示"})
+    for (const auto& name : {"适应窗口", "1:1", "适应宽度", "左转", "右转", "幻灯片", "全屏", "复制路径", "定位文件"})
     {
         QToolButton* found = nullptr;
         for (auto* button : toolbar->findChildren<QToolButton*>())
@@ -2695,7 +2712,7 @@ void correctness_test::preview_toolbar_actions()
         if (action->text() == "5 秒") { action->trigger(); }
     }
     interval->hide();
-    QVERIFY(interval->title().contains("5 秒"));
+    QCOMPARE(interval->title(), QString("播放设置"));
     QCOMPARE(interval_button->text(), "5 秒");
 }
 
@@ -2833,7 +2850,14 @@ void correctness_test::sorting_is_in_context_menu()
         const auto actions = menu->actions();
         menu->close();
         QStringList top;
-        for (auto* action : actions) { top.append(action->text()); }
+        for (auto* action : actions)
+        {
+            if (action->isSeparator()) { continue; }
+            QVERIFY(!action->isShortcutVisibleInContextMenu());
+            QVERIFY(!action->isIconVisibleInMenu());
+            top.append(action->text());
+        }
+        QCOMPARE(top.size(), 7);
         for (const auto* name : {"打开文件夹", "打开图片", "最近打开", "排序", "快捷键", "主题"})
         {
             QCOMPARE(top.count(name), 1);

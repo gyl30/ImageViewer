@@ -105,8 +105,8 @@ QMenu* main_window::create_gallery_menu()
 {
     auto* menu = new QMenu(this);
     menu->setObjectName("gallery_context");
-    auto* act_open = addAction(toolbar_icon(":/icons/folder.svg"), "打开文件夹", QKeySequence::Open, this, &main_window::on_add_folder);
-    auto* act_open_file = addAction(toolbar_icon(":/icons/image.svg"), "打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
+    auto* act_open = addAction("打开文件夹", QKeySequence::Open, this, &main_window::on_add_folder);
+    auto* act_open_file = addAction("打开图片", QKeySequence("Ctrl+Shift+O"), this, [this]()
     {
         QStringList patterns;
         const auto formats = QImageReader::supportedImageFormats();
@@ -125,7 +125,7 @@ QMenu* main_window::create_gallery_menu()
     });
     act_open_file->setObjectName("open_image");
     menu->addActions({act_open, act_open_file});
-    auto* recent = menu->addMenu(toolbar_icon(":/icons/history.svg"), "最近打开");
+    auto* recent = menu->addMenu("最近打开");
     recent->setObjectName("recent_menu");
     recent->setToolTipsVisible(true);
     connect(recent, &QMenu::aboutToShow, this, [this, recent]() { populate_recent_menu(*recent); });
@@ -141,12 +141,12 @@ QMenu* main_window::create_gallery_menu()
             if (index < paths.size()) { open_path(paths.at(index)); }
         });
     }
-    auto* sort = scene_->create_sort_menu(menu);
-    sort->setIcon(toolbar_icon(":/icons/sort.svg"));
-    menu->addMenu(sort);
+    menu->addSeparator();
+    menu->addMenu(scene_->create_sort_menu(menu));
+    menu->addMenu(create_theme_menu(menu, [this](app_theme theme) { set_theme(theme); }));
     menu->addSeparator();
 
-    auto* act_shortcuts = addAction(toolbar_icon(":/icons/help.svg"), "快捷键", QKeySequence(Qt::Key_F1), this, [this]()
+    auto* act_shortcuts = addAction("快捷键", QKeySequence(Qt::Key_F1), this, [this]()
     {
         const QList<shortcut_entry> gallery_shortcuts = {
             {"图库", "打开文件夹", "Ctrl+O"},
@@ -163,11 +163,8 @@ QMenu* main_window::create_gallery_menu()
     });
     act_shortcuts->setObjectName("show_shortcuts");
     menu->addAction(act_shortcuts);
-    auto* themes = create_theme_menu(menu, [this](app_theme theme) { set_theme(theme); });
-    themes->setIcon(toolbar_icon(":/icons/theme.svg"));
-    menu->addMenu(themes);
-    menu->addSeparator();
     menu->addAction("清理缩略图缓存", scene_, &waterfall_scene::request_clear_thumbnail_cache);
+    simplify_menu_labels(*menu);
     return menu;
 }
 
@@ -176,9 +173,9 @@ void main_window::setup_ui()
     setWindowTitle("ImageViewer");
     scene_ = new waterfall_scene(this);
     auto* gallery_menu = create_gallery_menu();
-    connect(scene_, &waterfall_scene::populate_context_menu, this, [gallery_menu](QMenu* menu)
+    connect(scene_, &waterfall_scene::gallery_menu_requested, gallery_menu, [gallery_menu](const QPoint& pos)
     {
-        menu->addActions(gallery_menu->actions());
+        gallery_menu->exec(pos);
     });
 
     auto* toolbar = new QToolBar("浏览", this);
@@ -534,6 +531,7 @@ void main_window::populate_recent_menu(QMenu& menu)
         if (index < kRecentShortcutCount)
         {
             action->setShortcut(QKeySequence(QString("Alt+%1").arg(index + 1)));
+            action->setShortcutVisibleInContextMenu(false);
         }
         connect(action, &QAction::triggered, this, [this, path]() { open_path(path, true); });
     }

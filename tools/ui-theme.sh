@@ -62,9 +62,9 @@ else:
 toggle_theme() {
     xdotool windowactivate --sync "$gallery"
     if [ "${binary##*/}" = ImageViewer ]; then
-        # 从图库空白处打开右键菜单，倒数第二项为主题。
+        # 从图库空白处打开右键菜单，倒数第三项为主题。
         xdotool mousemove --window "$gallery" 240 408 click 3
-        xdotool key --delay 120 Up Up Right
+        xdotool key --delay 120 Up Up Up Right
         if [ "$theme" = Light ]; then xdotool key Down; fi
         xdotool key Return
     else
