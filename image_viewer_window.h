@@ -50,6 +50,7 @@ class image_viewer_window : public QMainWindow
 
    protected:
     void resizeEvent(QResizeEvent* event) override;
+    bool event(QEvent* event) override;
     void changeEvent(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
@@ -125,6 +126,7 @@ class image_viewer_window : public QMainWindow
     QLabel* zoom_label_ = nullptr;
     QTimer* loading_timer_ = nullptr;
     QTimer* slideshow_timer_ = nullptr;
+    bool blocked_by_dialog_ = false;
     QTimer* cursor_timer_ = nullptr;
     QAction* copy_path_action_ = nullptr;
     QAction* reveal_action_ = nullptr;

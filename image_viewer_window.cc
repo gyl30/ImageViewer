@@ -777,6 +777,16 @@ void image_viewer_window::resizeEvent(QResizeEvent* event)
 
 }
 
+bool image_viewer_window::event(QEvent* event)
+{
+    if (event->type() == QEvent::WindowBlocked || event->type() == QEvent::WindowUnblocked)
+    {
+        blocked_by_dialog_ = event->type() == QEvent::WindowBlocked;
+        update_slideshow_timer();
+    }
+    return QMainWindow::event(event);
+}
+
 void image_viewer_window::changeEvent(QEvent* event)
 {
     QMainWindow::changeEvent(event);
@@ -1092,7 +1102,7 @@ void image_viewer_window::change_orientation(const QTransform& screen_change)
 void image_viewer_window::update_slideshow_timer()
 {
     // 场景为空表示仍在加载，显示图片或失败提示后会再次调用。
-    if (slideshow_action_->isChecked() && !scene_->items().isEmpty())
+    if (!blocked_by_dialog_ && slideshow_action_->isChecked() && !scene_->items().isEmpty())
     {
         slideshow_timer_->start();
     }

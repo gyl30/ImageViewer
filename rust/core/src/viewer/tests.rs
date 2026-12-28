@@ -390,6 +390,29 @@ fn single_slide_keeps_the_view_until_explicit_navigation() {
 }
 
 #[test]
+fn dismissing_a_dialog_gives_the_current_slide_a_full_interval() {
+    for dialog in [Trash, Help(true), Help(false)] {
+        let mut v = gallery();
+        v.dispatch(Preview(0));
+        wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+        v.dispatch(Slideshow);
+        v.dispatch(dialog);
+        let now = Instant::now();
+        v.preview
+            .as_mut()
+            .unwrap()
+            .restart_slide(now - Duration::from_secs(4));
+        v.tick_at(now);
+        assert!(v.current(true).unwrap().ends_with("color.bmp"));
+        v.dispatch(Respond(false));
+        v.tick_at(now + Duration::from_secs(2));
+        assert!(v.current(true).unwrap().ends_with("color.bmp"));
+        v.tick_at(now + Duration::from_secs(4));
+        assert!(v.current(true).unwrap().ends_with("color.gif"));
+    }
+}
+
+#[test]
 fn changing_the_interval_restarts_the_countdown_before_wrapping() {
     let mut v = gallery();
     v.settings.preview.looping = true;

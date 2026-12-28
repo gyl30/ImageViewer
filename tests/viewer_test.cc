@@ -82,6 +82,7 @@ class viewer_test : public QObject
     void slideshow_waits_for_decode();
     void slideshow_restarts_on_manual_navigation();
     void slideshow_pause_and_resume();
+    void slideshow_waits_for_modal_dialog();
     void slideshow_stops_on_close();
     void slideshow_end_of_list_data();
     void slideshow_end_of_list();
@@ -201,6 +202,25 @@ void viewer_test::slideshow_pause_and_resume()
     play->trigger();
     QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 300));
     play->trigger();
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+}
+
+void viewer_test::slideshow_waits_for_modal_dialog()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_list(paths);
+    viewer.set_image_path(paths[0]);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    find_action(viewer, "幻灯片")->trigger();
+
+    QDialog dialog(&viewer);
+    dialog.setModal(true);
+    dialog.show();
+    QTRY_COMPARE(QApplication::activeModalWidget(), &dialog);
+    QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 300));
+    dialog.reject();
     QTRY_VERIFY(is_displaying(viewer, paths[1]));
 }
 

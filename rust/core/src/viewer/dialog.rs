@@ -1,6 +1,6 @@
 //! 模态操作只由发起窗口响应。确认期间锁定路径，Enter 默认取消。
 use super::{Action, Viewer, name, platform, shortcuts};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 #[derive(Debug)]
 enum Content {
@@ -103,6 +103,9 @@ impl Viewer {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if let Some(preview) = &mut self.preview {
+            preview.restart_slide(Instant::now());
+        }
         if !alternate {
             return;
         }

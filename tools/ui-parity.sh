@@ -127,7 +127,14 @@ for file in color.bmp color.gif; do
 done
 xdotool key Return
 wait_for focused 'Viewer - color.jpg (128x96) [1/3]'
+preview=$(xdotool getwindowfocus)
 xdotool key F5
+open_confirmation
+sleep 3.3
+test "$(xdotool getwindowname "$preview")" = 'Viewer - color.jpg (128x96) [1/3]'
+xdotool key Escape
+sleep 0.4
+focused 'Viewer - color.jpg (128x96) [1/3]'
 wait_for focused 'Viewer - color.png (128x96) [2/3]'
 xdotool key F5
 xdotool key Home
