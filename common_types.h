@@ -35,7 +35,8 @@ struct layout_result
     int max_height = 0;
     int view_width = 0;
     int generation = 0;
-    size_t count = 0;
+    size_t input_count = 0;
+    bool compact = false;
 };
 
 Q_DECLARE_METATYPE(load_task)

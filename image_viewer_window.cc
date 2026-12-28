@@ -150,6 +150,13 @@ void image_viewer_window::setup_ui()
     update_navigation_buttons();
 }
 
+void image_viewer_window::open_from_list(const QStringList& paths, qsizetype index)
+{
+    if (index < 0 || index >= paths.size()) { return; }
+    image_list_ = paths;
+    open_at(index);
+}
+
 void image_viewer_window::set_image_path(const QString& path)
 {
     open_image(path, image_list_.indexOf(path));
@@ -165,6 +172,7 @@ void image_viewer_window::open_image(QString path, qsizetype index)
     slideshow_timer_->stop();
     statusBar()->clearMessage();
     current_path_ = path;
+    wheel_remainder_ = 0;
     has_manual_zoom_ = false;
     update_view_mode_actions();
     image_info_label_->clear();
@@ -769,7 +777,7 @@ bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
 bool image_viewer_window::handle_wheel(const QWheelEvent& event)
 {
     // 只有像素位移时按 Qt 平台插件的惯例换算，每像素相当于 2 个角度单位。
-    const int delta = (event.angleDelta().isNull() ? event.pixelDelta() * 2 : event.angleDelta()).y();
+    const qint64 delta = event.angleDelta().isNull() ? qint64{event.pixelDelta().y()} * 2 : event.angleDelta().y();
     if (delta == 0)
     {
         return false;
@@ -792,12 +800,13 @@ bool image_viewer_window::handle_wheel(const QWheelEvent& event)
     {
         return true;
     }
-    wheel_remainder_ = (wheel_remainder_ > 0) == (delta > 0) ? wheel_remainder_ + delta : delta;
-    if (std::abs(wheel_remainder_) >= kWheelNotch)
+    const auto motion = (wheel_remainder_ > 0) == (delta > 0) ? wheel_remainder_ + delta : delta;
+    if (std::abs(motion) < kWheelNotch) { wheel_remainder_ = static_cast<int>(motion); }
+    else
     {
-        navigate_image(wheel_remainder_ > 0 ? -1 : 1);
         wheel_remainder_ = 0;
         wheel_navigation_.start();
+        navigate_image(motion > 0 ? -1 : 1);
     }
     return true;
 }

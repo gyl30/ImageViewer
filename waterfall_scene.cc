@@ -26,7 +26,7 @@
 static constexpr double kThumbnailRefreshRatio = 1.1;
 static constexpr int kBottomPadding = 50;
 // 视图坐标以 int 表示。单张图片的高度已受限，这里防止海量图片累加后溢出。
-static constexpr qint64 kMaxColumnHeight = 2'000'000'000;
+static constexpr int kMaxColumnHeight = 2'000'000'000;
 
 struct column_grid
 {
@@ -44,7 +44,8 @@ static column_grid calculate_columns(int view_width)
 }
 
 // 把图片放进当前最矮的列，并更新该列高度。
-static QRectF place_image(const QSize& original_size, int col_width, std::vector<int>& col_heights)
+static QRectF place_image(const QSize& original_size, int col_width, std::vector<int>& col_heights,
+                          int max_step = kMaxColumnHeight)
 {
     const auto min_itr = std::min_element(col_heights.begin(), col_heights.end());
     const int col = static_cast<int>(std::distance(col_heights.begin(), min_itr));
@@ -56,8 +57,11 @@ static QRectF place_image(const QSize& original_size, int col_width, std::vector
     {
         ratio = static_cast<double>(original_size.height()) / original_size.width();
     }
-    const int h = std::max(1, static_cast<int>(col_width * std::min(ratio, static_cast<double>(kMaxCardAspect))));
-    *min_itr = static_cast<int>(std::min(qint64{*min_itr} + h + kItemMargin, kMaxColumnHeight));
+    const int natural = static_cast<int>(col_width * std::min(ratio, static_cast<double>(kMaxCardAspect)));
+    const int h = std::clamp(natural, 1, std::max(1, max_step - kItemMargin));
+    const int step = std::min(max_step, h + kItemMargin);
+    if (y > kMaxColumnHeight - step) { return {}; }
+    *min_itr += step;
     return QRectF(x, y, col_width, h);
 }
 
@@ -66,7 +70,7 @@ static layout_result calculate_layout_job(const std::vector<QSize>& sizes, int v
     layout_result result;
     result.view_width = view_width;
     result.generation = generation;
-    result.count = sizes.size();
+    result.input_count = sizes.size();
 
     if (sizes.empty() || view_width <= 0)
     {
@@ -74,17 +78,33 @@ static layout_result calculate_layout_job(const std::vector<QSize>& sizes, int v
     }
 
     const column_grid grid = calculate_columns(view_width);
-    result.col_heights.assign(grid.count, kItemMargin);
     result.rects.reserve(sizes.size());
     result.item_bottom_index.reserve(sizes.size());
-
-    int bottom = 0;
-    for (const auto& original_size : sizes)
+    const auto layout = [&](int max_step)
     {
-        const QRectF rect = place_image(original_size, grid.width, result.col_heights);
-        bottom = std::max(bottom, static_cast<int>(rect.bottom()));
-        result.rects.push_back(rect);
-        result.item_bottom_index.push_back(bottom);
+        result.col_heights.assign(grid.count, kItemMargin);
+        result.rects.clear();
+        result.item_bottom_index.clear();
+        int bottom = 0;
+        for (const auto& size : sizes)
+        {
+            const QRectF rect = place_image(size, grid.width, result.col_heights, max_step);
+            if (!rect.isValid()) { return false; }
+            bottom = std::max(bottom, static_cast<int>(rect.bottom()));
+            result.rects.push_back(rect);
+            result.item_bottom_index.push_back(bottom);
+        }
+        return true;
+    };
+    if (!layout(kMaxColumnHeight))
+    {
+        // 每组至多放置列数张，组内始终能选到不高于组前最高点的列。
+        // 只在实际越界时重排，按组分配剩余坐标，优先保留至少一像素图高。
+        const auto groups = 1 + (sizes.size() - 1) / grid.count;
+        const int step = std::max<size_t>(1, (kMaxColumnHeight - kItemMargin) / groups);
+        result.compact = true;
+        // 连一像素都分不到的极端输入只展示可容纳的前缀，不反复调度同一批。
+        layout(step);
     }
 
     result.max_height = *std::max_element(result.col_heights.begin(), result.col_heights.end());
@@ -127,9 +147,12 @@ void waterfall_scene::clear_items()
 
     std::vector<layout_model>().swap(all_models_);
     image_paths_ = QStringList();
+    path_rows_ = {};
+    indexed_count_ = 0;
     std::vector<int>().swap(item_bottom_index_);
     col_heights_.clear();
     last_layout_index_ = 0;
+    compact_layout_ = false;
     request_counter_ = 0;
     pending_view_width_ = 0;
     layout_view_width_ = 0;
@@ -150,38 +173,45 @@ void waterfall_scene::reserve_images(qsizetype count)
 
 void waterfall_scene::add_images(const QList<image_meta>& batch)
 {
-    for (int i = 0; i < batch.size(); ++i)
+    for (const auto& image : batch)
     {
-        layout_model model;
-        image_paths_.append(batch[i].path);
-        model.original_size = batch[i].original_size;
-
-        all_models_.push_back(model);
+        image_paths_.append(image.path);
+        all_models_.push_back({image.original_size, {}});
         item_bottom_index_.push_back(0);
     }
 }
 
-bool waterfall_scene::focus_path(const QString& path, qsizetype index)
+qsizetype waterfall_scene::index_of_path(const QString& path, qsizetype hint)
 {
-    // 倒序后同一张图片通常在镜像位置。换目录或扫描未结束时仍须按路径核实。
-    if (index >= 0 && index < image_paths_.size() && image_paths_.at(index) != path)
+    const auto count = image_paths_.size();
+    if (hint >= 0 && hint < count)
     {
-        index = image_paths_.size() - 1 - index;
+        if (image_paths_.at(hint) == path) { return hint; }
+        const auto mirror = count - 1 - hint;
+        if (image_paths_.at(mirror) == path) { return mirror; }
     }
-    if (index < 0 || index >= image_paths_.size() || image_paths_.at(index) != path)
+    // 预览顺序与图库不同才需要索引，扫描中只补齐追加的部分。
+    if (indexed_count_ < count)
     {
-        index = image_paths_.indexOf(path);
+        path_rows_.reserve(count);
+        for (; indexed_count_ < count; ++indexed_count_)
+        {
+            auto& row = path_rows_[image_paths_.at(indexed_count_)];
+            if (!row) { row = indexed_count_ + 1; }
+        }
     }
-    if (index < 0 || views().isEmpty())
+    return path_rows_.value(path) - 1;
+}
+
+bool waterfall_scene::focus_path(const QString& path, qsizetype hint)
+{
+    const auto index = index_of_path(path, hint);
+    if (index < 0 || static_cast<size_t>(index) >= last_layout_index_ || views().isEmpty())
     {
         return false;
     }
 
     const QRectF target_rect = all_models_[index].layout_rect;
-    if (!target_rect.isValid())
-    {
-        return false;
-    }
 
     QGraphicsView* view = views().first();
     view->centerOn(target_rect.center());
@@ -310,18 +340,21 @@ void waterfall_scene::select_neighbor(direction towards)
     select_nearby(target);
 }
 
-bool waterfall_scene::remove_image(const QString& path)
+std::optional<int> waterfall_scene::remove_image(const QString& path)
 {
-    const int index = static_cast<int>(image_paths_.indexOf(path));
+    // 删除会使后面的下标失效。没有索引时不为一次删除临时建表。
+    const int index = static_cast<int>(indexed_count_ ? index_of_path(path) : image_paths_.indexOf(path));
     if (index < 0)
     {
-        return false;
+        return std::nullopt;
     }
 
     // 进行中的布局仍按旧索引计算，使其失效；清空列高会让下次布局完整重排。
     layout_generation_++;
     col_heights_.clear();
     image_paths_.removeAt(index);
+    path_rows_ = {};
+    indexed_count_ = 0;
     all_models_.erase(all_models_.begin() + index);
     item_bottom_index_.erase(item_bottom_index_.begin() + index);
     if (static_cast<size_t>(index) < last_layout_index_)
@@ -352,11 +385,11 @@ bool waterfall_scene::remove_image(const QString& path)
     {
         setSceneRect(0, 0, 1, 1);
         update();
-        return true;
+        return index;
     }
     // 重排完成前保留其余卡片的旧位置，由 on_layout_finished 以此为锚点保持滚动位置。
     layout_models(layout_view_width_);
-    return true;
+    return index;
 }
 
 void waterfall_scene::layout_models(int view_width)
@@ -374,27 +407,31 @@ void waterfall_scene::layout_models(int view_width)
     }
 
     const column_grid grid = calculate_columns(view_width);
-    bool need_full_relayout = (grid.width != current_col_width_) || (col_heights_.size() != static_cast<size_t>(grid.count));
-
-    if (!need_full_relayout)
+    if (grid.width == current_col_width_ && col_heights_.size() == static_cast<size_t>(grid.count) &&
+        (!compact_layout_ || last_layout_index_ == all_models_.size()))
     {
-        for (size_t i = last_layout_index_; i < all_models_.size(); ++i)
+        size_t i = last_layout_index_;
+        for (; i < all_models_.size(); ++i)
         {
             layout_model& model = all_models_[i];
             model.layout_rect = place_image(model.original_size, grid.width, col_heights_);
+            if (!model.layout_rect.isValid()) { break; }
             const int previous_bottom = i == 0 ? 0 : item_bottom_index_[i - 1];
             item_bottom_index_[i] = std::max(previous_bottom, static_cast<int>(model.layout_rect.bottom()));
         }
-        last_layout_index_ = all_models_.size();
-
-        // 列宽不变时视口宽度仍可能差几个像素，场景范围需要同步。
-        const int max_height = *std::max_element(col_heights_.begin(), col_heights_.end());
-        setSceneRect(0, 0, view_width, max_height + kBottomPadding);
-        if (!views().isEmpty())
+        if (i == all_models_.size())
         {
-            update_viewport(views().first()->mapToScene(views().first()->viewport()->rect()).boundingRect());
+            last_layout_index_ = i;
+            // 列宽不变时视口宽度仍可能差几个像素，场景范围需要同步。
+            const int max_height = *std::max_element(col_heights_.begin(), col_heights_.end());
+            setSceneRect(0, 0, view_width, max_height + kBottomPadding);
+            if (!views().isEmpty())
+            {
+                update_viewport(views().first()->mapToScene(views().first()->viewport()->rect()).boundingRect());
+            }
+            return;
         }
-        return;
+        col_heights_.clear();
     }
 
     std::vector<QSize> sizes;
@@ -462,7 +499,7 @@ void waterfall_scene::on_layout_finished()
         }
     }
 
-    size_t count = std::min(result.count, all_models_.size());
+    size_t count = std::min(result.rects.size(), all_models_.size());
 
     for (size_t i = 0; i < count; ++i)
     {
@@ -470,7 +507,8 @@ void waterfall_scene::on_layout_finished()
         item_bottom_index_[i] = result.item_bottom_index[i];
     }
 
-    col_heights_ = result.col_heights;
+    col_heights_ = std::move(result.col_heights);
+    compact_layout_ = result.compact;
 
     current_col_width_ = static_cast<int>(result.rects.empty() ? kMinColWidth : (result.rects[0].width()));
     last_layout_index_ = count;
@@ -481,7 +519,7 @@ void waterfall_scene::on_layout_finished()
         item->bind_model(all_models_[it.key()], it.key(), image_paths_.at(it.key()), current_col_width_, item->get_request_id());
     }
 
-    if (count < all_models_.size())
+    if (result.input_count < all_models_.size())
     {
         layout_models(result.view_width);
     }

@@ -260,7 +260,8 @@ bool is_streaming_jpeg(QIODevice& device)
 capture_info read_capture_info(const QString& path)
 {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    // PNG 块头只有 8 字节，跨越像素块时避免每次重新预读 16 KiB。
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Unbuffered))
     {
         return {};
     }

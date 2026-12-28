@@ -33,9 +33,10 @@ int main()
     // 量化任意一列。每次只更新最矮列，其他列高度不变。
     const auto top = c.int_const("top"), other = c.int_const("other"), height = c.int_const("h");
     const auto cap = c.int_val(2000000000);
-    const auto next = min(top + height + 10, cap);
-    prove("放置后下一张的顶边不会回退", top >= 10 && other >= top && top <= cap && height >= 1,
-          min(other, next) >= top);
+    const auto advance = c.int_const("advance");
+    const auto next = top + advance;
+    prove("放置后下一张的顶边不会回退", top >= 10 && other >= top && height >= 1 &&
+          height <= advance && next <= cap, min(other, next) >= top && next >= top + height);
     const auto prefix = c.int_const("prefix"), bottom = c.int_const("bottom");
     prove("前缀最大底边覆盖此前每一张图片", bottom <= prefix, bottom <= max(prefix, top + height));
     const auto y = c.real_const("y"), radius = c.real_const("radius");
@@ -96,10 +97,35 @@ int main()
     prove("只接触视口边缘时交集长度为零", lo < hi && left < right && hi == left,
           max(lo, left) == min(hi, right));
 
-    // 回放两个可以在应用中触发的反例，使用实现的界限和 IEEE 754 单精度。
+    // 同组至多放置列数张，放置前至少有一列未动。最矮列不高于该列。
+    const auto group = c.int_const("group"), untouched = c.int_const("untouched");
+    const auto stride = c.int_const("stride"), groups = c.int_const("groups");
+    prove("每组最高点至多增加一个步长", 10 <= top && top <= untouched && untouched <= group &&
+          1 <= advance && advance <= stride && other <= group + stride, max(other, next) <= group + stride);
+    prove("紧凑布局的每组都在坐标上限内", groups > 0 && stride >= 1 && groups * stride <= cap - 10 &&
+          i >= 0 && i < groups && group <= 10 + i * stride, group + stride <= cap);
+
+    const auto bytes = c.int_const("bytes"), limit64 = c.int_val("9223372036854775807");
+    for (int unit : {1024, 1048576})
+    {
+        const int factor = unit == 1024 ? 10 : 100;
+        const auto tail = (bytes % unit) * factor + unit / 2;
+        const auto rounded = (bytes / unit) * factor + tail / unit;
+        const auto error = rounded * unit - bytes * factor;
+        prove(unit == 1024 ? "KB 舍入精度和中间值上界" : "MB 舍入精度和中间值上界",
+              bytes >= unit && bytes <= limit64,
+              tail <= limit64 && rounded <= limit64 && -unit < 2 * error && 2 * error <= unit);
+    }
+    const auto delta = c.int_const("delta"), remainder = c.int_const("remainder");
+    const auto motion = delta * 2 + remainder;
+    prove("像素滚动翻倍加余量后取绝对值不溢出", delta >= c.int_val("-2147483648") &&
+          delta <= 2147483647 && remainder > -120 && remainder < 120,
+          motion >= -limit64 && motion <= limit64);
+
+    // 回放修复前的两个反例，使用旧实现的界限和 IEEE 754 单精度。
     const auto before = min(10 + i * 41910, cap);
     const auto after = min(before + 41910, cap);
-    prove("反例：Qt 极高单列的相邻卡片重叠", i == 47722, before == after && before + 41900 > cap + 50);
+    prove("反例：旧版 Qt 极高单列的相邻卡片重叠", i == 47722, before == after && before + 41900 > cap + 50);
     const auto origin = c.fpa_val(320.46f), extent = c.fpa_val(272.0f);
     prove("反例：视口底边减顶边不能还原高度", c.bool_val(true),
           !z3::fp_eq((origin + extent) - origin, extent));

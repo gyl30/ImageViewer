@@ -146,7 +146,8 @@ void waterfall_item::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     if (state_ == load_state::ready || state_ == load_state::refreshing)
     {
         QRectF source(pixmap().rect());
-        if (original_size_.height() > static_cast<qint64>(original_size_.width()) * kMaxCardAspect)
+        if (original_size_.height() > qint64{original_size_.width()} * kMaxCardAspect ||
+            qint64{original_size_.height()} * target_width_ >= qint64{target_height_ + 1} * original_size_.width())
         {
             // 卡片高度受限时只取顶部，保持图片比例。
             source.setHeight(std::min(source.height(), bounds.height()));

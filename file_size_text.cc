@@ -8,9 +8,10 @@ QString file_size_text(qint64 bytes)
     {
         return QString("%1 B").arg(bytes);
     }
-    if (bytes < kMiB)
-    {
-        return QString("%1 KB").arg(static_cast<double>(bytes) / kKiB, 0, 'f', 1);
-    }
-    return QString("%1 MB").arg(static_cast<double>(bytes) / kMiB, 0, 'f', 2);
+    // 先拆出整单位，再对余数四舍五入，避免大文件的浮点精度损失和乘法溢出。
+    const bool mb = bytes >= kMiB;
+    const qint64 unit = mb ? kMiB : kKiB;
+    const int scale = mb ? 100 : 10;
+    const auto value = (bytes / unit) * scale + ((bytes % unit) * scale + unit / 2) / unit;
+    return QString("%1.%2 %3").arg(value / scale).arg(value % scale, mb ? 2 : 1, 10, QChar('0')).arg(mb ? "MB" : "KB");
 }

@@ -59,7 +59,7 @@ class main_window : public QMainWindow
     void add_recent_path(const QString& path);
     QMenu* create_gallery_menu();
     void populate_recent_menu(QMenu& menu);
-    void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);
+    void show_image_viewer(const QStringList& image_list, qsizetype index, int scan_session_id = 0);
 
     void open_folder(const QString& path, bool add_to_recent);
     void on_selection_changed();

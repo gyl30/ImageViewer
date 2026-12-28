@@ -23,7 +23,6 @@
 #include <QPalette>
 #include <QScrollBar>
 #include <algorithm>
-#include <iterator>
 #include <tuple>
 
 #include "gallery_empty_state.h"
@@ -40,6 +39,7 @@
 #include "window_title_bar.h"
 #include "shortcut_dialog.h"
 #include "file_size_text.h"
+#include "shared_preferences.h"
 
 namespace
 {
@@ -393,8 +393,8 @@ void main_window::save_settings() const
 
 QStringList main_window::refresh_recent_paths()
 {
-    recent_folder_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isDir(); });
-    recent_image_paths_.removeIf([](const QString& path) { return !QFileInfo(path).isFile(); });
+    prune_recent_paths(recent_folder_paths_, true);
+    prune_recent_paths(recent_image_paths_, false);
     return recent_folder_paths_ + recent_image_paths_;
 }
 
@@ -408,14 +408,7 @@ void main_window::open_path(const QString& path, bool add_to_recent)
         {
             add_recent_path(path);
         }
-        if (scene_->get_all_paths().contains(path))
-        {
-            on_image_double_clicked(path);
-        }
-        else
-        {
-            show_image_viewer(path, {path});
-        }
+        on_image_double_clicked(path);
         return;
     }
 
@@ -458,17 +451,10 @@ void main_window::open_folder(const QString& path, bool add_to_recent)
 
 void main_window::add_recent_path(const QString& path)
 {
-    static constexpr qsizetype kMaxRecentPaths = 10;
-
-    QStringList* recent_paths = QFileInfo(path).isDir() ? &recent_folder_paths_ : &recent_image_paths_;
-
-    recent_paths->removeAll(path);
-    recent_paths->prepend(path);
-
-    while (recent_paths->size() > kMaxRecentPaths)
-    {
-        recent_paths->removeLast();
-    }
+    auto& recent = QFileInfo(path).isDir() ? recent_folder_paths_ : recent_image_paths_;
+    recent.removeAll(path);
+    recent.prepend(path);
+    if (recent.size() > kMaxRecentPaths) { recent.resize(kMaxRecentPaths); }
 }
 
 void main_window::populate_recent_menu(QMenu& menu)
@@ -504,7 +490,7 @@ void main_window::populate_recent_menu(QMenu& menu)
     }
 }
 
-void main_window::show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id)
+void main_window::show_image_viewer(const QStringList& image_list, qsizetype index, int scan_session_id)
 {
     viewer_scan_session_id_ = scan_session_id;
     if (viewer_window_ == nullptr)
@@ -522,8 +508,7 @@ void main_window::show_image_viewer(const QString& path, const QStringList& imag
         connect(viewer_window_, &image_viewer_window::request_reveal_path, this, &main_window::on_reveal_path);
     }
 
-    viewer_window_->set_image_list(image_list);
-    viewer_window_->set_image_path(path);
+    viewer_window_->open_from_list(image_list, index);
 
     if (viewer_window_->isMinimized())
     {
@@ -543,19 +528,18 @@ void main_window::on_scan_batch_received(const QList<image_meta>& batch, int ses
     }
 
     // 批次排队期间，其中的图片可能已被移到回收站。
-    QList<image_meta> images;
-    std::copy_if(batch.cbegin(), batch.cend(), std::back_inserter(images),
-                 [this](const image_meta& image) { return !trashed_before_listed_.contains(image.path); });
+    auto images = batch;
+    if (!trashed_before_listed_.isEmpty())
+    {
+        images.removeIf([this](const image_meta& image) { return trashed_before_listed_.contains(image.path); });
+    }
 
     scene_->add_images(images);
     total_count_ += static_cast<int>(images.size());
     empty_state_->setVisible(total_count_ == 0);
     if (viewer_window_ != nullptr && viewer_scan_session_id_ == session_id)
     {
-        QStringList paths;
-        std::transform(images.cbegin(), images.cend(), std::back_inserter(paths),
-                       [](const image_meta& image) { return image.path; });
-        viewer_window_->append_images(paths);
+        viewer_window_->append_images(scene_->get_all_paths().last(images.size()));
     }
     scan_progress_->setValue(total_count_);
     scene_->layout_models(view_->viewport()->width());
@@ -627,7 +611,9 @@ void main_window::on_selection_changed()
 
 void main_window::on_image_double_clicked(const QString& path)
 {
-    show_image_viewer(path, scene_->get_all_paths(), current_scan_session_id_);
+    const auto index = scene_->index_of_path(path, scene_->selected_index());
+    if (index >= 0) { show_image_viewer(scene_->get_all_paths(), index, current_scan_session_id_); }
+    else { show_image_viewer({path}, 0); }
 }
 
 void main_window::on_reveal_path(const QString& path)
@@ -732,8 +718,8 @@ void main_window::on_move_path_to_trash(const QString& path)
     }
 
     const bool was_selected = scene_->selected_path() == path;
-    const int index = static_cast<int>(scene_->get_all_paths().indexOf(path));
-    if (!scene_->remove_image(path))
+    const auto index = scene_->remove_image(path);
+    if (!index)
     {
         if (is_scanning_)
         {
@@ -745,7 +731,7 @@ void main_window::on_move_path_to_trash(const QString& path)
     if (was_selected)
     {
         // 选中补位的图片，可以连续按 Delete 整理。
-        scene_->select_nearby(std::min(index, static_cast<int>(scene_->get_all_paths().size()) - 1));
+        scene_->select_nearby(std::min(*index, static_cast<int>(scene_->get_all_paths().size()) - 1));
     }
 
     --total_count_;

@@ -114,6 +114,8 @@ class gallery_test : public QObject
     void arrows_select_adjacent_cards();
     void generated_navigation();
     void snapshot_focus();
+    void generated_path_lookup();
+    void tall_gallery_stays_reachable();
     void arrows_scroll_only_as_needed();
     void context_menu_marks_card();
     void widened_while_loading_refreshes_afterwards();
@@ -318,6 +320,84 @@ void gallery_test::tooltip_shows_literal_path()
         document.setHtml(tip);
         const QString shown = Qt::mightBeRichText(tip) ? document.toPlainText().replace(QChar::Nbsp, ' ') : tip;
         QCOMPARE(shown, path);
+    }
+}
+
+void gallery_test::generated_path_lookup()
+{
+    waterfall_scene scene;
+    QRandomGenerator random(371);
+    QStringList paths;
+    const auto name = [](int i) { return QString("/相册/%1/%2.jpg").arg(i % 2 ? "A" : "a").arg(i / 2); };
+    for (int step = 0; step < 10000; ++step)
+    {
+        const auto saved = scene.get_all_paths();
+        QCOMPARE(saved, paths);
+        if (step % 251 == 0)
+        {
+            scene.clear_items();
+            paths.clear();
+        }
+        else if (random.bounded(4) == 0)
+        {
+            const auto path = name(random.bounded(32));
+            const auto expected = paths.indexOf(path);
+            const auto removed = scene.remove_image(path);
+            QCOMPARE(removed.value_or(-1), expected);
+            if (removed) { paths.removeAt(expected); }
+        }
+        else if (random.bounded(4) == 0)
+        {
+            QList<image_meta> batch;
+            const auto count = random.bounded(8);
+            for (int i = 0; i < count; ++i)
+            {
+                paths.append(name(random.bounded(32)));
+                batch.append({paths.last(), QSize(40, 20)});
+            }
+            scene.add_images(batch);
+        }
+        const auto path = name(random.bounded(32));
+        QCOMPARE(scene.index_of_path(path), paths.indexOf(path));
+        const auto hint = random.bounded(-1, int(paths.size()) + 2);
+        const auto index = scene.index_of_path(path, hint);
+        if (paths.contains(path)) { QCOMPARE(paths.value(index), path); }
+        else { QCOMPARE(index, -1); }
+    }
+}
+
+void gallery_test::tall_gallery_stays_reachable()
+{
+    waterfall_scene scene;
+    const image_meta tall{"tall", QSize(1, 100)};
+    scene.add_images(QList<image_meta>(47720, tall));
+    scene.layout_models(439);
+    QTRY_COMPARE(scene.last_layout_index_, size_t(47720));
+    scene.add_images(QList<image_meta>(4, tall));
+    scene.layout_models(439);
+    QTRY_COMPARE(scene.last_layout_index_, size_t(47724));
+    for (int width : {439, 430, 440, 439, 649, 650})
+    {
+        if (width == 649)
+        {
+            // 两列也超限，穿插矮图让两列不等高。
+            QList<image_meta> batch(90000, tall);
+            for (int i = 0; i < batch.size(); i += 17) { batch[i].original_size = QSize(100, 1); }
+            scene.add_images(batch);
+        }
+        scene.layout_models(width);
+        QTRY_VERIFY(!scene.is_laying_out_);
+        QCOMPARE(scene.last_layout_index_, scene.all_models_.size());
+        QCOMPARE(scene.compact_layout_, width == 439 || width == 649);
+        QHash<int, int> bottoms;
+        for (const auto& model : scene.all_models_)
+        {
+            const auto& rect = model.layout_rect;
+            auto& bottom = bottoms[int(rect.left())];
+            QVERIFY(rect.top() >= bottom + kItemMargin);
+            QVERIFY(rect.height() >= 1 && rect.bottom() <= scene.sceneRect().bottom());
+            bottom = int(rect.bottom());
+        }
     }
 }
 

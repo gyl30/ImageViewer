@@ -1,6 +1,7 @@
 #ifndef WATERFALL_SCENE_H
 #define WATERFALL_SCENE_H
 
+#include <optional>
 #include <vector>
 #include <QHash>
 #include <QStack>
@@ -33,12 +34,14 @@ class waterfall_scene : public QGraphicsScene
     void layout_models(int view_width);
     void update_viewport(const QRectF& visible_rect);
     enum class direction { left, right, up, down, first, last };
+    [[nodiscard]] qsizetype index_of_path(const QString& path, qsizetype hint = -1);
     bool focus_path(const QString& path, qsizetype index = -1);
     void select_neighbor(direction towards);
     bool select_nearby(int index);
+    [[nodiscard]] int selected_index() const;
     [[nodiscard]] QString selected_path() const;
     void copy_path(const QString& path);
-    bool remove_image(const QString& path);
+    std::optional<int> remove_image(const QString& path);
     QMenu* create_sort_menu(QWidget* parent);
     void set_sort_state(int mode, bool descending);
     [[nodiscard]] QStringList get_all_paths() const;
@@ -69,7 +72,6 @@ class waterfall_scene : public QGraphicsScene
    private:
     enum class request_mode { replenish, viewport_changed };
     void select_only(int index);
-    [[nodiscard]] int selected_index() const;
     [[nodiscard]] int neighbor_index(int from, direction towards) const;
     waterfall_item* obtain_item();
     void recycle_item(waterfall_item* item);
@@ -78,6 +80,9 @@ class waterfall_scene : public QGraphicsScene
    private:
     std::vector<layout_model> all_models_;
     QStringList image_paths_;
+    // 行号从 1 开始，0 表示未命中。重复路径不改变首次匹配的位置。
+    QHash<QString, qsizetype> path_rows_;
+    qsizetype indexed_count_ = 0;
     std::vector<int> item_bottom_index_;
     QStack<waterfall_item*> pool_;
     QHash<int, waterfall_item*> active_items_;
@@ -85,6 +90,7 @@ class waterfall_scene : public QGraphicsScene
     int current_col_width_ = kMinColWidth;
     std::vector<int> col_heights_;
     size_t last_layout_index_ = 0;
+    bool compact_layout_ = false;
     int current_session_id_ = 0;
     int sort_mode_ = 0;
     bool sort_descending_ = false;

@@ -455,7 +455,7 @@ class performance_probe : public QObject
             }
             window_.raise();
             window_.activateWindow();
-            QTest::qWaitForWindowExposed(&window_);
+            if (!QTest::qWaitForWindowExposed(&window_)) { return 6; }
             QTest::qWait(300);
             if (!capture_ui(window_, output, "light")) { return 6; }
             window_.set_theme(app_theme::dark);
@@ -469,7 +469,7 @@ class performance_probe : public QObject
             window_.resize(wide);
             QTest::qWait(180);
             if (!wait_idle()) { return 4; }
-            window_.show_image_viewer(window_.scene_->image_paths_.first(), window_.scene_->get_all_paths());
+            window_.show_image_viewer(window_.scene_->get_all_paths(), 0);
             QElapsedTimer wait;
             wait.start();
             while (!window_.viewer_window_->windowTitle().startsWith("Viewer -") && wait.elapsed() < 10000)
@@ -686,9 +686,10 @@ class performance_probe : public QObject
         previews.removeDuplicates();
         int preview_count = 0;
         int preview_failures = 0;
-        for (const auto& path : previews)
+        for (qsizetype i = 0; i < previews.size(); ++i)
         {
-            window_.show_image_viewer(path, previews);
+            const auto& path = previews.at(i);
+            window_.show_image_viewer(previews, i);
             QElapsedTimer decode;
             decode.start();
             while (!window_.viewer_window_->windowTitle().startsWith("Viewer -") &&
@@ -730,7 +731,7 @@ class performance_probe : public QObject
         window_.open_path(scratch.path(), false);
         scan_done_ = false;
         if (!wait_idle()) { return 6; }
-        window_.show_image_viewer(copy, {copy});
+        window_.show_image_viewer({copy}, 0);
         QTimer confirm;
         confirm.setInterval(20);
         bool trash_failed = false;
@@ -847,8 +848,7 @@ class performance_probe : public QObject
             phase = "preview";
             for (int step = 0; step < 3 && !previews.isEmpty() && timer_.elapsed() < duration_ms; ++step)
             {
-                const QString path = previews.at((cycles * 3 + step) % previews.size());
-                window_.show_image_viewer(path, previews);
+                window_.show_image_viewer(previews, (cycles * 3 + step) % previews.size());
                 QElapsedTimer decode;
                 decode.start();
                 while (!window_.viewer_window_->windowTitle().startsWith("Viewer -") &&
@@ -1171,6 +1171,65 @@ static int header_benchmark(const QString& directory, const QString& output)
     return 0;
 }
 
+// 扫描按名称排序的旧列表，再于每批按大小重排的结果到达时定位旧路径。
+static int lookup_benchmark(const QString& directory, const QString& output)
+{
+    waterfall_scene scene;
+    QStringList paths;
+    qint64 lookup_ns = 0;
+    qsizetype queries = 0;
+    const auto measure = [&](const QList<image_meta>& batch)
+    {
+        scene.add_images(batch);
+        QList<qsizetype> found;
+        found.reserve(paths.size());
+        QElapsedTimer clock;
+        clock.start();
+        for (const auto& path : std::as_const(paths)) { found.append(scene.index_of_path(path)); }
+        lookup_ns += clock.nsecsElapsed();
+        queries += found.size();
+        const auto current = scene.get_all_paths();
+        for (qsizetype i = 0; i < found.size(); ++i)
+        {
+            if (found.at(i) != current.indexOf(paths.at(i))) { qFatal("路径定位结果不一致"); }
+        }
+    };
+
+    file_scanner scanner;
+    bool collecting = true;
+    QObject::connect(&scanner, &file_scanner::images_scanned_batch, [&](const QList<image_meta>& batch)
+    {
+        if (!collecting) { return measure(batch); }
+        for (const auto& image : batch) { paths.append(image.path); }
+    });
+    QElapsedTimer clock;
+    clock.start();
+    scanner.start_scan(directory, scanner.stop_scan(), 0, false);
+    const auto scan_ns = clock.nsecsElapsed();
+    if (paths.isEmpty()) { return 2; }
+    collecting = false;
+    scanner.start_scan(directory, scanner.stop_scan(), 2, false);
+    if (scene.get_all_paths().size() != paths.size()) { return 3; }
+    QJsonObject result{{"images", paths.size()}, {"scan_ns", scan_ns}, {"queries", queries}, {"lookup_ns", lookup_ns}};
+
+    // 大图库仅合成路径，避免创建十万个文件。两个规模均计入首次建表。
+    scene.clear_items();
+    paths.clear();
+    lookup_ns = queries = 0;
+    QRandomGenerator random(371);
+    QList<image_meta> large;
+    for (int i = 0; i < 100000; ++i)
+    {
+        large.append({QString("/photos/album-%1/IMG_%2.jpg").arg(i / 1000).arg(i, 6, 10, QChar('0')), QSize(128, 96)});
+    }
+    for (int i = 0; i < 4096; ++i) { paths.append(large.at(random.bounded(100000)).path); }
+    measure(large);
+    result.insert("large_lookup_ns", lookup_ns);
+    QFile file(output);
+    const auto data = QJsonDocument(result).toJson();
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() ? 0 : 4;
+}
+
 int main(int argc, char** argv)
 {
     QApplication app(argc, argv);
@@ -1180,6 +1239,10 @@ int main(int argc, char** argv)
     }
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
     QImageReader::setAllocationLimit(kQtImageReaderAllocMB);
+    if (QString::fromLocal8Bit(argv[1]) == "--lookup")
+    {
+        return lookup_benchmark(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
+    }
     if (QString::fromLocal8Bit(argv[1]) == "--headers")
     {
         return header_benchmark(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));

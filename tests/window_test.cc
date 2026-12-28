@@ -10,6 +10,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QScrollBar>
+#include <QRandomGenerator>
 #include <QStatusBar>
 #include <QTableWidget>
 #include <QContextMenuEvent>
@@ -45,6 +46,7 @@ class window_test : public QObject
     void drop_folder_on_gallery();
     void sorting_rejects_replaced_folder();
     void recent_shortcuts_skip_missing_paths();
+    void generated_recent_paths();
     void recent_menu_shows_ampersand();
     void trash_keeps_gallery_position();
     void trash_last_image_shows_empty_text();
@@ -207,6 +209,42 @@ void window_test::sorting_rejects_replaced_folder()
     QVERIFY(window_->viewer_window_ == nullptr);
     QCOMPARE(window_->scene_->selected_path(), photo);
     QCOMPARE(window_->statusBar()->currentMessage(), QString("路径不存在，请检查后重试"));
+}
+
+void window_test::generated_recent_paths()
+{
+    QStringList folders, files;
+    for (int i = 0; i < 13; ++i)
+    {
+        const auto path = add_image(QString("album-%1/photo.png").arg(i));
+        files.append(path);
+        folders.append(QFileInfo(path).absolutePath());
+    }
+    QRandomGenerator random(371);
+    for (int iteration = 0; iteration < 256; ++iteration)
+    {
+        window_->recent_folder_paths_.clear();
+        window_->recent_image_paths_.clear();
+        QStringList expected;
+        for (bool folder : {true, false})
+        {
+            auto& entries = folder ? window_->recent_folder_paths_ : window_->recent_image_paths_;
+            const auto& valid = folder ? folders : files;
+            const auto& wrong = folder ? files : folders;
+            QStringList live;
+            const auto count = random.bounded(60);
+            for (int i = 0; i < count; ++i)
+            {
+                const int id = random.bounded(16);
+                const auto path = valid.value(id, id == 13 ? wrong.first() : directory_->filePath("missing"));
+                entries.append(path);
+                if (id < 13 && !live.contains(path)) { live.append(path); }
+            }
+            expected += live.mid(0, 10);
+        }
+        QCOMPARE(window_->refresh_recent_paths(), expected);
+        QCOMPARE(window_->refresh_recent_paths(), expected);
+    }
 }
 
 void window_test::recent_shortcuts_skip_missing_paths()

@@ -38,6 +38,7 @@ class image_viewer_window : public QMainWindow
     explicit image_viewer_window(QWidget* parent = nullptr);
     ~image_viewer_window() override;
 
+    void open_from_list(const QStringList& paths, qsizetype index);
     void set_image_path(const QString& path);
     void set_image_list(const QStringList& paths);
     void append_images(const QStringList& paths);

@@ -173,6 +173,23 @@ class capture_info_test : public QObject
         QCOMPARE(info.time, QString("2024:01:01 01:01:01"));
     }
 
+    void png_metadata_after_skipped_payload()
+    {
+        const tiff_builder be{true};
+        for (bool big : {false, true})
+        {
+            const auto exif = tiff_builder{big}.tiff({ascii(0x010f, "Canon")}, {});
+            for (int size : {0, 1, 4096, 16383, 16384, 16385, 65536})
+            {
+                QByteArray png("\x89PNG\r\n\x1a\n", 8);
+                png += be.u32(size) + "IDAT" + QByteArray(size, 'x') + QByteArray(4, '\0');
+                png += be.u32(exif.size()) + "eXIf" + exif + QByteArray(4, '\0');
+                QCOMPARE(read(png).make, QString("Canon"));
+                for (int missing : {1, 4, 5}) { verify_empty(read(png.chopped(missing))); }
+            }
+        }
+    }
+
     void reads_chunk_metadata()
     {
         for (const auto* name : {"6.png", "7.webp", "5prefix.webp", "8anim.webp"})

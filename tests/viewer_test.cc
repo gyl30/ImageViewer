@@ -96,6 +96,8 @@ class viewer_test : public QObject
     void zoom_stays_in_range();
     void double_click_toggles_actual_size();
     void wheel_turns_page_when_image_fits();
+    void wheel_motion_is_local_to_the_image();
+    void generated_file_sizes();
     void context_menu_acts_on_current_image();
     void boundary_navigation_is_reported();
     void full_screen_hides_bars();
@@ -624,6 +626,57 @@ void viewer_test::double_click_toggles_actual_size()
     QCOMPARE(view->transform().m11(), 1.0);
     QTest::mouseDClick(view->viewport(), Qt::LeftButton);
     QCOMPARE(view->transform().m11(), fitted);
+}
+
+void viewer_test::generated_file_sizes()
+{
+    QRandomGenerator random(371);
+    for (int i = 0; i < 10000; ++i)
+    {
+        const qint64 bytes = i % 2 ? random.generate64() >> 1 : random.bounded(2 * 1024 * 1024);
+        const auto text = file_size_text(bytes);
+        if (bytes < 1024)
+        {
+            QCOMPARE(text, QString::number(bytes) + " B");
+            continue;
+        }
+        const bool mb = bytes >= 1048576;
+        const int unit = mb ? 1048576 : 1024;
+        const int scale = mb ? 100 : 10;
+        auto number = text.section(' ', 0, 0);
+        QCOMPARE(text.section(' ', 1), mb ? QString("MB") : QString("KB"));
+        QCOMPARE(number.section('.', 1).size(), mb ? 2 : 1);
+        const auto delta = number.remove('.').toLongLong() - (bytes / unit) * scale;
+        const auto error = delta * unit - (bytes % unit) * scale;
+        QVERIFY2(-unit < 2 * error && 2 * error <= unit, qPrintable(QString::number(bytes) + " -> " + text));
+    }
+}
+
+void viewer_test::wheel_motion_is_local_to_the_image()
+{
+    const QStringList paths{write_image("a.png"), write_image("b.png"), write_image("c.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    auto* view = viewer.findChild<QGraphicsView*>();
+    const auto turn = [view](int angle, int pixels)
+    {
+        QWheelEvent event({}, {}, QPoint(0, pixels), QPoint(0, angle), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(view->viewport(), &event);
+    };
+    QRandomGenerator random(371);
+    for (int i = 0; i < 16; ++i)
+    {
+        const int index = i % 2;
+        if (i) { QTest::keyClick(&viewer, index ? Qt::Key_Right : Qt::Key_Left); }
+        QTRY_VERIFY(is_displaying(viewer, paths.at(index)));
+        if (i < 2) { turn(-60, 0); }
+        else if (index) { turn(random.bounded(-119, 120), 0); }
+        else { turn(0, random.bounded(-59, 60)); }
+        QCOMPARE(viewer.current_image_index(), index);
+    }
+    turn(0, std::numeric_limits<int>::min());
+    QCOMPARE(viewer.current_image_index(), 2);
 }
 
 void viewer_test::wheel_turns_page_when_image_fits()

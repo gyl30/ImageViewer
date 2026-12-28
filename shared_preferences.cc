@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -9,6 +10,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <optional>
+#include <utility>
 
 namespace
 {
@@ -35,20 +37,19 @@ std::optional<QJsonObject> read_settings()
     if (!document.isObject()) { return std::nullopt; }
     return document.object();
 }
-
-QStringList paths(const QJsonArray& entries, const QStringList& previous)
-{
-    QStringList result;
-    for (const auto& item : entries)
-    {
-        if (item.isString() && !item.toString().isEmpty()) { result.append(item.toString()); }
-    }
-    for (const auto& path : previous)
-    {
-        if (!result.contains(path)) { result.append(path); }
-    }
-    return result;
 }
+
+void prune_recent_paths(QStringList& paths, bool folders)
+{
+    QStringList live;
+    for (const auto& path : std::as_const(paths))
+    {
+        if (live.contains(path)) { continue; }
+        const QFileInfo info(path);
+        if (folders ? info.isDir() : info.isFile()) { live.append(path); }
+        if (live.size() == kMaxRecentPaths) { break; }
+    }
+    paths.swap(live);
 }
 
 void import_shared_preferences()
@@ -63,10 +64,14 @@ void import_shared_preferences()
     const auto import_recent = [&](const QString& name, const QString& key, bool folder)
     {
         if (!root[name].isArray()) { return; }
-        const auto previous = migrated ? QStringList{} : settings.value(key).toStringList();
-        auto merged = paths(root[name].toArray(), previous);
-        merged.removeIf([folder](const QString& path) { return folder ? !QFileInfo(path).isDir() : !QFileInfo(path).isFile(); });
-        settings.setValue(key, merged.mid(0, 10));
+        QStringList merged;
+        for (const auto& item : root[name].toArray())
+        {
+            if (item.isString()) { merged.append(item.toString()); }
+        }
+        if (!migrated) { merged += settings.value(key).toStringList(); }
+        prune_recent_paths(merged, folder);
+        settings.setValue(key, merged);
     };
     import_recent("folders", "main_window/recent_folder_paths", true);
     import_recent("images", "main_window/recent_image_paths", false);
