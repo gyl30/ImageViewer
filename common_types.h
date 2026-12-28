@@ -3,9 +3,29 @@
 
 #include <QString>
 #include <QSize>
+#include <QPixmap>
 #include <QList>
 #include <QRectF>
 #include <QMetaType>
+
+struct image_version
+{
+    qint64 bytes = -1;
+    qint64 seconds = 0;
+    qint64 nanos = 0;
+
+    [[nodiscard]] static image_version read(const QString& path);
+    bool operator==(const image_version& other) const
+    {
+        return bytes == other.bytes && seconds == other.seconds && nanos == other.nanos;
+    }
+};
+
+struct gallery_thumbnail
+{
+    QPixmap pixmap;
+    QSize original_size;
+};
 
 struct image_meta
 {

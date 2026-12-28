@@ -12,12 +12,6 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QRegularExpression>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#include <io.h>
-#else
-#include <sys/stat.h>
-#endif
 #include "image_loader.h"
 #include "capture_info.h"
 #include "image_decode.h"
@@ -86,39 +80,16 @@ void image_loader::stop()
     abort_ = true;
 }
 
-QString image_loader::disk_cache_path(const load_task& task) const
+QString image_loader::disk_cache_path(const load_task& task, image_version version) const
 {
     const QString path = QFileInfo(task.path).absoluteFilePath();
-#ifdef Q_OS_WIN
-    QFile source(path);
-    FILETIME modified{};
-    if (!source.open(QIODevice::ReadOnly) ||
-        !GetFileTime(reinterpret_cast<HANDLE>(_get_osfhandle(source.handle())), nullptr, nullptr, &modified))
-    {
-        return {};
-    }
-    const qint64 bytes = source.size();
-    const quint64 ticks = (quint64{modified.dwHighDateTime} << 32) | modified.dwLowDateTime;
-    const qint64 seconds = static_cast<qint64>(ticks / 10000000) - 11644473600LL;
-    const auto nanos = ticks % 10000000 * 100;
-#else
-    struct stat info{};
-    if (stat(QFile::encodeName(path).constData(), &info) != 0 || !S_ISREG(info.st_mode)) { return {}; }
-    const auto bytes = info.st_size;
-#ifdef Q_OS_MACOS
-    const auto modified = info.st_mtimespec;
-#else
-    const auto modified = info.st_mtim;
-#endif
-    const auto seconds = modified.tv_sec;
-    const auto nanos = modified.tv_nsec;
-#endif
+    if (version.bytes < 0) { return {}; }
     const QString seed = QString("thumb-v7|%1|%2|%3|%4|%5|%6")
                              .arg(task.target_size.width())
                              .arg(task.target_size.height())
-                             .arg(bytes)
-                             .arg(seconds)
-                             .arg(nanos)
+                             .arg(version.bytes)
+                             .arg(version.seconds)
+                             .arg(version.nanos)
                              .arg(path);
     const QByteArray hash = QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex();
     return disk_cache_dir_ + "/" + QString::fromLatin1(hash) + ".thumb";
@@ -231,7 +202,8 @@ void image_loader::load_next()
 
 void image_loader::load_image_internal(const load_task& current_task)
 {
-    const QString cache_key = disk_cache_path(current_task);
+    const auto version = image_version::read(current_task.path);
+    const QString cache_key = disk_cache_path(current_task, version);
     if (cache_key.isEmpty())
     {
         emit thumbnail_loaded(current_task.id, current_task.path, QImage(), current_task.session_id, thumbnail_source::failed);
@@ -242,7 +214,7 @@ void image_loader::load_image_internal(const load_task& current_task)
         QMutexLocker locker(&mutex_);
         if (cache_.contains(cache_key))
         {
-            emit thumbnail_loaded(current_task.id, current_task.path, *cache_.object(cache_key), current_task.session_id, thumbnail_source::memory);
+            emit thumbnail_loaded(current_task.id, current_task.path, *cache_.object(cache_key), current_task.session_id, thumbnail_source::memory, version);
             return;
         }
     }
@@ -259,7 +231,7 @@ void image_loader::load_image_internal(const load_task& current_task)
         QMutexLocker locker(&mutex_);
         cache_.insert(cache_key, new QImage(image), image.sizeInBytes());
         locker.unlock();
-        emit thumbnail_loaded(current_task.id, current_task.path, image, current_task.session_id, thumbnail_source::disk);
+        emit thumbnail_loaded(current_task.id, current_task.path, image, current_task.session_id, thumbnail_source::disk, version);
         return;
     }
 
@@ -307,7 +279,7 @@ void image_loader::load_image_internal(const load_task& current_task)
     // 解码完成后，自动探测到的格式可能已被清空。
     const QByteArray source_format = reader.format();
     image = reader.read().transformed(orientation.correction);
-    if (!image.isNull() && disk_cache_path(current_task) == cache_key)
+    if (!image.isNull() && image_version::read(current_task.path) == version)
     {
         if (!current_task.target_size.isEmpty() &&
             (image.width() > current_task.target_size.width() || image.height() > current_task.target_size.height()))
@@ -326,7 +298,7 @@ void image_loader::load_image_internal(const load_task& current_task)
             cache_.insert(cache_key, new QImage(image), cost);
         }
 
-        emit thumbnail_loaded(current_task.id, current_task.path, image, current_task.session_id, thumbnail_source::decoded);
+        emit thumbnail_loaded(current_task.id, current_task.path, image, current_task.session_id, thumbnail_source::decoded, version);
         const QFileInfo previous(cache_key);
         const bool existed = previous.exists();
         const qint64 previous_size = previous.size();
@@ -360,5 +332,5 @@ void image_loader::load_image_internal(const load_task& current_task)
         }
         return;
     }
-    emit thumbnail_loaded(current_task.id, current_task.path, image, current_task.session_id, thumbnail_source::failed);
+    emit thumbnail_loaded(current_task.id, current_task.path, QImage(), current_task.session_id, thumbnail_source::failed);
 }

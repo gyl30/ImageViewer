@@ -1342,7 +1342,7 @@ void correctness_test::failed_cache_write_leaves_no_file()
     QMetaObject::invokeMethod(worker.loader, []() {}, Qt::BlockingQueuedConnection);
 
     QVERIFY(!qvariant_cast<QImage>(loaded.first()[2]).isNull());
-    const QFileInfo cached(worker.loader->disk_cache_path(task));
+    const QFileInfo cached(worker.loader->disk_cache_path(task, image_version::read(task.path)));
     QVERIFY(!cached.exists());
     QVERIFY(cached.dir().entryList(QDir::Files).isEmpty());
 #endif
@@ -2084,7 +2084,7 @@ void correctness_test::jpeg_cache_roundtrip()
         if (pass == 0)
         {
             first = decoded;
-            const QByteArray format = QImageReader(worker.loader->disk_cache_path(task)).format();
+            const QByteArray format = QImageReader(worker.loader->disk_cache_path(task, image_version::read(task.path))).format();
             QVERIFY(format == "jpeg" || format == "jpg");
             continue;
         }

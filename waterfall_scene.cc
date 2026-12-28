@@ -203,6 +203,12 @@ qsizetype waterfall_scene::index_of_path(const QString& path, qsizetype hint)
     return path_rows_.value(path) - 1;
 }
 
+gallery_thumbnail waterfall_scene::thumbnail_for(const QString& path, qsizetype hint, image_version version)
+{
+    const auto* item = active_items_.value(index_of_path(path, hint));
+    return item ? item->thumbnail(version) : gallery_thumbnail{};
+}
+
 bool waterfall_scene::focus_path(const QString& path, qsizetype hint)
 {
     const auto index = index_of_path(path, hint);
@@ -723,7 +729,8 @@ void waterfall_scene::recycle_item(waterfall_item* item)
     pool_.push(item);
 }
 
-void waterfall_scene::on_image_loaded(quint64 id, const QString& /*path*/, const QImage& image, int session_id)
+void waterfall_scene::on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id,
+                                      image_loader::thumbnail_source source, image_version version)
 {
     if (session_id != current_session_id_)
     {
@@ -733,9 +740,9 @@ void waterfall_scene::on_image_loaded(quint64 id, const QString& /*path*/, const
     for (auto it = active_items_.begin(); it != active_items_.end(); ++it)
     {
         waterfall_item* item = it.value();
-        if (item->get_request_id() == id)
+        if (item->get_request_id() == id && item->get_path() == path)
         {
-            item->set_pixmap_safe(QPixmap::fromImage(image));
+            item->set_pixmap_safe(source == image_loader::thumbnail_source::failed ? QPixmap() : QPixmap::fromImage(image), version);
             if (!views().isEmpty())
             {
                 auto* view = views().first();

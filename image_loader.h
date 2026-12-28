@@ -33,11 +33,11 @@ class image_loader : public QObject
 
    signals:
     void thumbnail_started(quint64 id, int session_id);
-    void thumbnail_loaded(quint64 id, QString path, QImage image, int session_id, thumbnail_source source);
+    void thumbnail_loaded(quint64 id, QString path, QImage image, int session_id, thumbnail_source source, image_version version = {});
 
    private:
     void load_next();
-    [[nodiscard]] QString disk_cache_path(const load_task& task) const;
+    [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
     void cleanup_disk_cache();
     void load_image_internal(const load_task& task);
 

@@ -77,7 +77,17 @@ void waterfall_item::reset()
     setVisible(false);
 }
 
-void waterfall_item::set_pixmap_safe(const QPixmap& pixmap)
+gallery_thumbnail waterfall_item::thumbnail(image_version version) const
+{
+    if ((state_ != load_state::ready && state_ != load_state::refreshing) ||
+        version.bytes < 0 || !(version_ == version) || original_size_.isEmpty())
+    {
+        return {};
+    }
+    return {pixmap(), original_size_};
+}
+
+void waterfall_item::set_pixmap_safe(const QPixmap& pixmap, image_version version)
 {
     state_ = pixmap.isNull() && state_ != load_state::refreshing ? load_state::failed : load_state::ready;
     if (pixmap.isNull())
@@ -85,6 +95,7 @@ void waterfall_item::set_pixmap_safe(const QPixmap& pixmap)
         update();
         return;
     }
+    version_ = version;
     if (this->pixmap().cacheKey() == pixmap.cacheKey())
     {
         return;

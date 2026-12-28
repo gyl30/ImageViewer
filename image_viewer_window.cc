@@ -75,8 +75,9 @@ class message_item : public QGraphicsTextItem
 
 }
 
-image_viewer_window::image_viewer_window(QWidget* parent)
-    : QMainWindow(parent), current_index_(-1), view_(nullptr), scene_(nullptr), image_item_(nullptr), prev_action_(nullptr), next_action_(nullptr)
+image_viewer_window::image_viewer_window(QWidget* parent, thumbnail_provider thumbnails)
+    : QMainWindow(parent), current_index_(-1), view_(nullptr), scene_(nullptr), image_item_(nullptr),
+      thumbnails_(std::move(thumbnails)), prev_action_(nullptr), next_action_(nullptr)
 {
     setup_ui();
     load_settings();
@@ -123,7 +124,11 @@ void image_viewer_window::setup_ui()
     loading_timer_->setObjectName("loading_hint_timer");
     loading_timer_->setSingleShot(true);
     loading_timer_->setInterval(200);
-    connect(loading_timer_, &QTimer::timeout, this, [this]() { image_info_label_->setText(windowTitle()); });
+    connect(loading_timer_, &QTimer::timeout, this, [this]()
+    {
+        image_info_label_->setText(windowTitle());
+        if (thumbnails_ && !movie_) { show_loading_thumbnail(image_version::read(current_path_)); }
+    });
 
     slideshow_timer_ = new QTimer(this);
     slideshow_timer_->setSingleShot(true);
@@ -176,8 +181,7 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
         image_watcher_ = new QFutureWatcher<preview_result>(this);
     }
 
-    scene_->clear();
-    image_item_ = nullptr;
+    clear_scene();
     setWindowTitle(QString("正在打开 %1…").arg(QFileInfo(path).fileName()));
     loading_timer_->start();
 
@@ -207,6 +211,7 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
         return;
     }
 
+    if (!movie_fallback) { show_loading_thumbnail(request.version); }
     if (!loading_path_.isEmpty() || prefetch_path_ == path) { return; }
     loading_path_ = path;
     connect(image_watcher_, &QFutureWatcherBase::finished, this, [this, movie_fallback]()
@@ -276,7 +281,7 @@ void image_viewer_window::display_error(const QString& error)
     loading_timer_->stop();
     image_info_label_->clear();
     setWindowTitle("加载图片失败");
-    scene_->clear();
+    clear_scene();
     auto* text_item = new message_item(QString("加载图片失败：\n%1").arg(error), view_->viewport()->width() * 0.8);
     scene_->addItem(text_item);
     const QRectF text_rect = text_item->boundingRect();
@@ -352,9 +357,35 @@ void image_viewer_window::save_settings() const
     settings.setValue("viewer_window/slideshow_loop_enabled", slideshow_loop_action_->isChecked());
 }
 
+void image_viewer_window::clear_scene()
+{
+    scene_->clear();
+    image_item_ = nullptr;
+    thumbnail_item_ = nullptr;
+}
+
+void image_viewer_window::show_loading_thumbnail(image_version version)
+{
+    if (!thumbnails_) { return; }
+    const auto thumbnail = thumbnails_(current_path_, current_index_, version);
+    if (thumbnail_item_ && thumbnail_item_->pixmap().cacheKey() == thumbnail.pixmap.cacheKey()) { return; }
+    if (thumbnail_item_) { clear_scene(); }
+    if (thumbnail.pixmap.isNull()) { return; }
+
+    thumbnail_item_ = scene_->addPixmap(thumbnail.pixmap);
+    thumbnail_item_->setTransformationMode(Qt::SmoothTransformation);
+    thumbnail_item_->setShapeMode(QGraphicsPixmapItem::BoundingRectShape);
+    const auto size = thumbnail.pixmap.deviceIndependentSize();
+    thumbnail_item_->setTransform(QTransform::fromScale(thumbnail.original_size.width() / size.width(),
+                                                        thumbnail.original_size.height() / size.height()));
+    scene_->setSceneRect(thumbnail_item_->sceneBoundingRect());
+    apply_auto_view();
+}
+
 void image_viewer_window::display_image(const QPixmap& pixmap, const QString& status)
 {
     loading_timer_->stop();
+    if (thumbnail_item_) { clear_scene(); }
     image_item_ = scene_->addPixmap(pixmap);
     orientation_.reset();
     has_manual_zoom_ = false;
@@ -492,6 +523,7 @@ void image_viewer_window::clear_movie()
 
 void image_viewer_window::start_movie(const QString& path)
 {
+    clear_scene();
     movie_ = new QMovie(path, QByteArray(), this);
     movie_->setCacheMode(QMovie::CacheNone);
 
@@ -555,55 +587,33 @@ void image_viewer_window::update_view_mode_actions()
 
 void image_viewer_window::apply_auto_view()
 {
-    if (image_item_ == nullptr)
-    {
-        return;
-    }
+    auto* item = thumbnail_item_ ? thumbnail_item_ : image_item_;
+    if (!item) { return; }
 
     view_->resetTransform();
-
+    const auto mode = thumbnail_item_ ? view_mode::fit_window : current_view_mode_;
     const QSize viewport_size = view_->viewport()->size();
-    const QRectF image_rect = image_item_->sceneBoundingRect();
+    const QRectF image_rect = item->sceneBoundingRect();
 
-    if (current_view_mode_ == view_mode::actual_size)
+    if (mode == view_mode::fit_width && image_rect.width() > viewport_size.width())
     {
-        view_->centerOn(image_item_);
-        update_zoom_status();
-        return;
+        const qreal scale = viewport_size.width() / image_rect.width();
+        view_->scale(scale, scale);
     }
-
-    if (current_view_mode_ == view_mode::fit_width)
+    else if (mode == view_mode::fit_window &&
+             (image_rect.width() > viewport_size.width() || image_rect.height() > viewport_size.height()))
     {
-        if (image_rect.width() > viewport_size.width() && image_rect.width() > 0.0)
-        {
-            qreal scale = static_cast<qreal>(viewport_size.width()) / image_rect.width();
-            view_->scale(scale, scale);
-        }
-        view_->centerOn(image_item_);
-        update_zoom_status();
-        return;
+        view_->fitInView(item, Qt::KeepAspectRatio);
     }
-
-    if (image_rect.width() > viewport_size.width() || image_rect.height() > viewport_size.height())
-    {
-        view_->fitInView(image_item_, Qt::KeepAspectRatio);
-        update_zoom_status();
-        return;
-    }
-
-    view_->centerOn(image_item_);
-    update_zoom_status();
+    view_->centerOn(item);
+    if (image_item_) { update_zoom_status(); }
 }
 
 void image_viewer_window::resizeEvent(QResizeEvent* event)
 {
     QMainWindow::resizeEvent(event);
 
-    if (image_item_ != nullptr && !has_manual_zoom_)
-    {
-        apply_auto_view();
-    }
-
+    if (!has_manual_zoom_) { apply_auto_view(); }
 }
 
 bool image_viewer_window::event(QEvent* event)
@@ -879,6 +889,7 @@ void image_viewer_window::toggle_actual_size()
 
 void image_viewer_window::zoom_by(qreal factor)
 {
+    if (!image_item_) { return; }
     if (!has_manual_zoom_)
     {
         has_manual_zoom_ = true;
@@ -947,8 +958,8 @@ void image_viewer_window::change_orientation(const QTransform& screen_change)
 
 void image_viewer_window::update_slideshow_timer()
 {
-    // 场景为空表示仍在加载，显示图片或失败提示后会再次调用。
-    if (!blocked_by_dialog_ && open_menus_ == 0 && slideshow_action_->isChecked() && !scene_->items().isEmpty())
+    // 等原图或失败提示就绪后再开始计时。
+    if (!blocked_by_dialog_ && open_menus_ == 0 && slideshow_action_->isChecked() && !thumbnail_item_ && !scene_->items().isEmpty())
     {
         slideshow_timer_->start();
     }
@@ -1037,8 +1048,7 @@ void image_viewer_window::closeEvent(QCloseEvent* event)
     clear_movie();
 
     clear_preview_cache();
-    scene_->clear();
-    image_item_ = nullptr;
+    clear_scene();
     current_path_.clear();
     image_list_ = QStringList();
     current_index_ = -1;

@@ -1,7 +1,12 @@
 #include "image_decode.h"
 
 #include <QBuffer>
-#include <QDateTime>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <io.h>
+#else
+#include <sys/stat.h>
+#endif
 #include <QFile>
 #include <QImageReader>
 #include <QtEndian>
@@ -112,10 +117,38 @@ std::pair<QImage, QString> read_pam(QFile& file)
 }
 }
 
+image_version image_version::read(const QString& path)
+{
+#ifdef Q_OS_WIN
+    QFile source(path);
+    FILETIME modified{};
+    if (!source.open(QIODevice::ReadOnly) ||
+        !GetFileTime(reinterpret_cast<HANDLE>(_get_osfhandle(source.handle())), nullptr, nullptr, &modified))
+    {
+        return {};
+    }
+    const qint64 bytes = source.size();
+    const quint64 ticks = (quint64{modified.dwHighDateTime} << 32) | modified.dwLowDateTime;
+    const qint64 seconds = static_cast<qint64>(ticks / 10000000) - 11644473600LL;
+    const qint64 nanos = (ticks % 10000000) * 100;
+#else
+    struct stat info{};
+    if (stat(QFile::encodeName(path).constData(), &info) != 0 || !S_ISREG(info.st_mode)) { return {}; }
+    const auto bytes = info.st_size;
+#ifdef Q_OS_MACOS
+    const auto modified = info.st_mtimespec;
+#else
+    const auto modified = info.st_mtim;
+#endif
+    const auto seconds = modified.tv_sec;
+    const auto nanos = modified.tv_nsec;
+#endif
+    return {bytes, seconds, nanos};
+}
+
 bool preview_result::is_current() const
 {
-    const QFileInfo current(source.filePath());
-    return current.lastModified() == source.lastModified() && current.size() == source.size();
+    return image_version::read(source.filePath()) == version;
 }
 
 const preview_result* preview_cache::find(const QString& path)

@@ -28,6 +28,8 @@
 #include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "main_window.h"
+#include "pool_blocker.h"
+#include "waterfall_item.h"
 #include "waterfall_scene.h"
 #include "waterfall_view.h"
 
@@ -66,6 +68,9 @@ class window_test : public QObject
     void trash_listed_image_while_scanning();
     void trash_queued_image_while_scanning();
     void reopened_preview_keeps_full_screen();
+    void preview_uses_gallery_thumbnail_while_decoding();
+    void preview_rejects_replaced_thumbnail_data();
+    void preview_rejects_replaced_thumbnail();
     void preview_follows_running_scan();
     void preview_ignores_scan_data();
     void preview_ignores_scan();
@@ -705,6 +710,99 @@ void window_test::trash_queued_image_while_scanning()
     QCOMPARE(window_->scene_->get_all_paths(), (QStringList{first, third}));
     QVERIFY(status_text().contains("2 张图片"));
     QCOMPARE(preview_position(), QString("1 / 2"));
+}
+
+void window_test::preview_uses_gallery_thumbnail_while_decoding()
+{
+    const QString first = directory_->filePath("1.png");
+    const QString second = directory_->filePath("2.png");
+    QImage image(1600, 800, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(first));
+    image.fill(Qt::green);
+    QVERIFY(image.save(second));
+    open_folder(directory_->path());
+    const auto ready = [this]()
+    {
+        int count = 0;
+        for (auto* item : window_->scene_->items())
+        {
+            const auto* card = dynamic_cast<waterfall_item*>(item);
+            if (card && card->state() == waterfall_item::load_state::ready) { ++count; }
+        }
+        return count;
+    };
+    QTRY_COMPARE(ready(), 2);
+
+    pool_blocker pending;
+    window_->on_image_double_clicked(first);
+    auto* viewer = window_->viewer_window_;
+    auto* view = viewer->findChild<QGraphicsView*>();
+    viewer->resize(800, 600);
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    auto* viewport = view->viewport();
+    const auto center_color = [viewport]()
+    {
+        return viewport->grab(QRect(viewport->rect().center(), QSize(1, 1))).toImage().pixelColor(0, 0);
+    };
+    QCOMPARE(center_color(), QColor(Qt::red));
+    QCOMPARE(viewport->grab(QRect(30, viewport->height() / 2, 1, 1)).toImage().pixelColor(0, 0), QColor(Qt::red));
+    QVERIFY(viewer->findChild<QLabel*>("status_zoom")->text().isEmpty());
+    QTest::keyClick(viewer, Qt::Key_Right);
+    QCOMPARE(viewer->current_image_path(), second);
+    QCOMPARE(center_color(), QColor(Qt::green));
+    QTRY_COMPARE(viewer->findChild<QLabel*>("status_image_info")->text(), QString("正在打开 2.png…"));
+    QCOMPARE(center_color(), QColor(Qt::green));
+
+    pending.unblock();
+    QTRY_VERIFY(viewer->windowTitle().contains("2.png (1600x800)"));
+    const auto items = view->scene()->items();
+    QCOMPARE(items.size(), 1);
+    const auto* original = qgraphicsitem_cast<QGraphicsPixmapItem*>(items.first());
+    QVERIFY(original);
+    QCOMPARE(original->pixmap().size(), image.size());
+    QCOMPARE(center_color(), QColor(Qt::green));
+}
+
+void window_test::preview_rejects_replaced_thumbnail_data()
+{
+    QTest::addColumn<bool>("keep_size");
+    QTest::newRow("mtime") << true;
+    QTest::newRow("bytes") << false;
+}
+
+void window_test::preview_rejects_replaced_thumbnail()
+{
+    QFETCH(bool, keep_size);
+    const QString path = add_image("replace.bmp");
+    const auto modified = QDateTime::fromSecsSinceEpoch(1700000000);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    file.close();
+    open_folder(directory_->path());
+    QCOMPARE(window_->scene_->selectedItems().size(), 1);
+    const auto* card = dynamic_cast<waterfall_item*>(window_->scene_->selectedItems().constFirst());
+    QVERIFY(card);
+    QTRY_COMPARE(card->state(), waterfall_item::load_state::ready);
+    QImage replacement(keep_size ? 40 : 50, 30, QImage::Format_RGB32);
+    replacement.fill(Qt::red);
+    QVERIFY(replacement.save(path));
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(keep_size ? modified.addSecs(2) : modified, QFileDevice::FileModificationTime));
+    file.close();
+
+    pool_blocker pending;
+    window_->on_image_double_clicked(path);
+    auto* viewer = window_->viewer_window_;
+    auto* view = viewer->findChild<QGraphicsView*>();
+    QTRY_COMPARE(viewer->findChild<QLabel*>("status_image_info")->text(), QString("正在打开 replace.bmp…"));
+    QVERIFY(view->scene()->items().isEmpty());
+    pending.unblock();
+    QTRY_VERIFY(viewer->windowTitle().startsWith("Viewer - replace.bmp"));
+    const auto* original = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
+    QVERIFY(original);
+    QCOMPARE(original->pixmap().toImage().pixelColor(0, 0), QColor(Qt::red));
 }
 
 void window_test::preview_follows_running_scan()

@@ -22,7 +22,8 @@ class waterfall_item : public QGraphicsPixmapItem
     [[nodiscard]] QSize get_original_size() const { return original_size_; }
     [[nodiscard]] quint64 get_request_id() const { return current_request_id_; }
     [[nodiscard]] load_state state() const { return state_; }
-    void set_pixmap_safe(const QPixmap& pixmap);
+    void set_pixmap_safe(const QPixmap& pixmap, image_version version = {});
+    [[nodiscard]] gallery_thumbnail thumbnail(image_version version) const;
     [[nodiscard]] QRectF boundingRect() const override;
 
    protected:
@@ -37,6 +38,7 @@ class waterfall_item : public QGraphicsPixmapItem
     int index_ = -1;
     QString path_;
     QSize original_size_;
+    image_version version_;
     int target_width_ = 0;
     int target_height_ = 0;
     quint64 current_request_id_ = 0;

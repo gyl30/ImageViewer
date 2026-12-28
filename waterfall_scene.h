@@ -13,6 +13,7 @@
 #include <QtConcurrent>
 #include <QFutureWatcher>
 #include "common_types.h"
+#include "image_loader.h"
 
 class QMenu;
 class waterfall_item;
@@ -35,6 +36,7 @@ class waterfall_scene : public QGraphicsScene
     void update_viewport(const QRectF& visible_rect);
     enum class direction { left, right, up, down, first, last };
     [[nodiscard]] qsizetype index_of_path(const QString& path, qsizetype hint = -1);
+    [[nodiscard]] gallery_thumbnail thumbnail_for(const QString& path, qsizetype hint, image_version version);
     bool focus_path(const QString& path, qsizetype index = -1);
     void select_neighbor(direction towards);
     bool select_nearby(int index);
@@ -60,7 +62,9 @@ class waterfall_scene : public QGraphicsScene
     void request_sort(int mode, bool descending);
 
    public slots:
-    void on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id);
+    void on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id,
+                         image_loader::thumbnail_source source = image_loader::thumbnail_source::decoded,
+                         image_version version = {});
 
    private slots:
     void on_layout_finished();

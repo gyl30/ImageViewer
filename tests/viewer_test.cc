@@ -106,6 +106,7 @@ class viewer_test : public QObject
     void title_tracks_list_changes();
     void generated_list_changes();
     void slow_decode_shows_loading_hint();
+    void loading_thumbnail_lifetime();
     void preview_cache_evicts_by_bytes();
     void repeat_preview_while_decode_pending();
     void prefetch_follows_navigation();
@@ -491,6 +492,44 @@ void viewer_test::slow_decode_shows_loading_hint()
     viewer.close();
     QTest::qWait(300);
     QCOMPARE(label->text(), QString());
+}
+
+void viewer_test::loading_thumbnail_lifetime()
+{
+    const auto still = write_image("slow.png", {640, 320});
+    const auto movie = write_file("movie.gif", animated_gif());
+    const auto broken = write_file("corrupt.png", "broken");
+    QPixmap thumbnail(80, 40);
+    thumbnail.fill(Qt::red);
+    bool available = false;
+    image_viewer_window viewer(nullptr, [&](const QString&, qsizetype, image_version)
+    {
+        return available ? gallery_thumbnail{thumbnail, {640, 320}} : gallery_thumbnail{};
+    });
+    viewer.show();
+    const auto* scene = viewer.findChild<QGraphicsView*>()->scene();
+    pool_blocker pending;
+    viewer.open_from_list({still, movie}, 0);
+    QVERIFY(scene->items().isEmpty());
+    available = true;
+    QTRY_COMPARE(scene->items().size(), 1);
+    auto* play = find_action(viewer, "幻灯片");
+    play->trigger();
+    QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != still; }, 300));
+    play->trigger();
+    viewer.set_image_path(movie);
+    QTRY_VERIFY(is_displaying(viewer, movie));
+    QVERIFY(viewer.windowTitle().contains("movie.gif (2x2)"));
+
+    viewer.set_image_path(still);
+    QCOMPARE(scene->items().size(), 1);
+    QVERIFY(viewer.close());
+    QVERIFY(scene->items().isEmpty());
+    viewer.show();
+    viewer.set_image_path(broken);
+    QCOMPARE(scene->items().size(), 1);
+    pending.unblock();
+    QTRY_VERIFY(is_showing_failure(viewer));
 }
 
 void viewer_test::preview_cache_evicts_by_bytes()

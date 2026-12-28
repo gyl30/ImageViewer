@@ -1,6 +1,7 @@
 #ifndef IMAGE_VIEWER_WINDOW_H
 #define IMAGE_VIEWER_WINDOW_H
 
+#include <functional>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QFutureWatcher>
@@ -35,7 +36,8 @@ class image_viewer_window : public QMainWindow
         fit_width
     };
 
-    explicit image_viewer_window(QWidget* parent = nullptr);
+    using thumbnail_provider = std::function<gallery_thumbnail(const QString&, qsizetype, image_version)>;
+    explicit image_viewer_window(QWidget* parent = nullptr, thumbnail_provider thumbnails = {});
     ~image_viewer_window() override;
 
     void open_from_list(const QStringList& paths, qsizetype index);
@@ -97,6 +99,8 @@ class image_viewer_window : public QMainWindow
     void track_full_screen_pointer(const QMouseEvent& event);
     void load_settings();
     void save_settings() const;
+    void clear_scene();
+    void show_loading_thumbnail(image_version version);
     void display_image(const QPixmap& pixmap, const QString& status);
     void change_orientation(const QTransform& screen_change);
     void apply_image_transform();
@@ -126,6 +130,8 @@ class image_viewer_window : public QMainWindow
     QGraphicsView* view_;
     QGraphicsScene* scene_;
     QGraphicsPixmapItem* image_item_;
+    QGraphicsPixmapItem* thumbnail_item_ = nullptr;
+    thumbnail_provider thumbnails_;
 
     QAction* prev_action_;
     QAction* next_action_;

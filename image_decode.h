@@ -6,15 +6,17 @@
 #include <QImage>
 #include <QString>
 #include <utility>
+#include "common_types.h"
 
 class QImageReader;
 
 struct preview_result
 {
-    explicit preview_result(const QString& path) : source(path) { source.stat(); }
+    explicit preview_result(const QString& path) : source(path), version(image_version::read(path)) {}
     [[nodiscard]] bool is_current() const;
 
     QFileInfo source;
+    image_version version;
     QImage image;
     QString status;
     QString error;
