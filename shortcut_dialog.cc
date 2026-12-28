@@ -133,18 +133,15 @@ class shortcut_table final : public QTableWidget
         setFocusPolicy(Qt::NoFocus);
         setShowGrid(false);
         setTextElideMode(Qt::ElideNone);
-        setAlternatingRowColors(current_theme() == app_theme::mac);
         setVerticalScrollMode(ScrollPerPixel);
         horizontalHeader()->hide();
         horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
         verticalHeader()->hide();
-        verticalHeader()->setMinimumSectionSize(std::max(32, fontMetrics().height() + 12));
         verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
 
         QFile file(":/shortcuts.tsv");
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) { return; }
-        int key_width = 0;
         QString group;
         while (!file.atEnd())
         {
@@ -156,10 +153,6 @@ class shortcut_table final : public QTableWidget
                 const int row = rowCount();
                 insertRow(row);
                 auto* title = new QTableWidgetItem(group);
-                auto bold = font();
-                bold.setBold(true);
-                title->setFont(bold);
-                title->setBackground(QApplication::palette().alternateBase());
                 setItem(row, 0, title);
                 setSpan(row, 0, 1, 2);
             }
@@ -183,22 +176,60 @@ class shortcut_table final : public QTableWidget
                 if (group != "鼠标操作")
                 {
                     label->setObjectName("keycap");
-                    label->setMinimumSize(std::max(24, fontMetrics().horizontalAdvance(key) + 16), fontMetrics().height() + 6);
                 }
                 label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
                 keys->addWidget(label, 0, Qt::AlignVCenter);
             }
             setCellWidget(row, 1, cell);
             cell->ensurePolished();
-            key_width = std::max(key_width, keys->sizeHint().width());
+        }
+        refresh_theme();
+    }
+
+    void changeEvent(QEvent* event) override
+    {
+        QTableWidget::changeEvent(event);
+        if (event->type() == QEvent::PaletteChange || event->type() == QEvent::FontChange) { refresh_theme(); }
+    }
+
+    void refresh_theme()
+    {
+        setAlternatingRowColors(current_theme() == app_theme::mac);
+        const auto metrics = fontMetrics();
+        verticalHeader()->setMinimumSectionSize(std::max(32, metrics.height() + 12));
+        auto bold = font();
+        bold.setBold(true);
+        int key_width = 0;
+        for (int row = 0; row < rowCount(); ++row)
+        {
+            if (columnSpan(row, 0) > 1)
+            {
+                auto* title = item(row, 0);
+                title->setFont(bold);
+                title->setBackground(QApplication::palette().alternateBase());
+            }
+            else if (auto* cell = cellWidget(row, 1))
+            {
+                for (auto* label : cell->findChildren<QLabel*>("keycap"))
+                {
+                    label->setMinimumSize(std::max(24, metrics.horizontalAdvance(label->text()) + 16), metrics.height() + 6);
+                }
+                key_width = std::max(key_width, cell->sizeHint().width());
+            }
         }
         // 按全部组合键确定列宽，避免滚动后才出现的长按键被裁切。
         setColumnWidth(1, key_width + 16);  // 两侧各 8 像素的单元格内边距。
+        update_row_heights();
     }
 
     void resizeEvent(QResizeEvent* event) override
     {
         QTableWidget::resizeEvent(event);
+        update_row_heights();
+    }
+
+    void update_row_heights()
+    {
         // 隐藏表头后，Qt 不会随伸缩列的宽度变化重新计算换行行高。
         const int width = std::max(1, columnWidth(0) - 24);
         const auto metrics = fontMetrics();

@@ -111,7 +111,11 @@ fn update_list(
     }
 }
 
-pub async fn choose(parent: &gtk::ApplicationWindow, viewer: &mut Viewer) {
+pub async fn choose(
+    parent: &gtk::ApplicationWindow,
+    viewer: &mut Viewer,
+    style: &super::style::LiveTheme,
+) {
     let Some(prompt) = viewer.dialog() else {
         return;
     };
@@ -154,7 +158,12 @@ pub async fn choose(parent: &gtk::ApplicationWindow, viewer: &mut Viewer) {
             viewer.poll_picker();
             rx.try_recv().ok()
         } else {
-            rx.recv().await.ok()
+            style
+                .wait(viewer, rx.recv(), |theme| {
+                    super::dialog::update_title(&dialog, theme)
+                })
+                .await
+                .ok()
         };
         match input {
             Some(Input::Action(a)) => viewer.dispatch(a),

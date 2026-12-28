@@ -992,6 +992,53 @@ fn themes_survive_repeated_selections_and_settings_roundtrips() {
 }
 
 #[test]
+fn night_mode_restores_the_last_light_theme_after_restart() {
+    use proptest::prelude::*;
+    proptest!(|(events in prop::collection::vec(0usize..6, 1..50))| {
+        let mut settings = Settings::default();
+        settings.system_theme_changed(false);
+        let mut daylight = Theme::Light;
+        let mut active = daylight;
+        let mut night = false;
+        for event in events {
+            if let Some(&theme) = Theme::ALL.get(event) {
+                settings.set_theme(theme);
+                active = theme;
+                if !theme.is_dark() { daylight = theme; }
+            } else {
+                let dark = event == 5;
+                settings.system_theme_changed(dark);
+                if night != dark {
+                    active = if dark { Theme::Dark } else { daylight };
+                    night = dark;
+                }
+            }
+            let saved = serde_json::to_vec(&settings).unwrap();
+            settings = serde_json::from_slice(&saved).unwrap();
+            settings.system_theme_changed(night);
+            prop_assert_eq!(settings.theme(), active);
+        }
+        settings.system_theme_changed(true);
+        settings.system_theme_changed(false);
+        prop_assert_eq!(settings.theme(),daylight);
+    });
+}
+
+#[test]
+fn night_mode_honors_classic_preferences_when_qt_already_switched_back() {
+    for theme in [Theme::Xp, Theme::Mac] {
+        let mut settings = Settings::default();
+        settings.set_theme(theme);
+        settings.system_theme_changed(true);
+        assert_eq!(settings.theme(), Theme::Dark);
+        settings.dark = Some(false);
+        settings.system_theme_changed(false);
+        assert_eq!(settings.theme(), theme);
+        assert_eq!(settings.classic_theme, Some(theme));
+    }
+}
+
+#[test]
 fn invalid_classic_theme_keeps_shared_preferences() {
     for classic in ["null", "42", r#""unknown""#, r#""light""#] {
         let json =

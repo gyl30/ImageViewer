@@ -42,6 +42,7 @@ add_library(imageviewer_core OBJECT
     preview_toolbar.cc
     shared_preferences.cc
     shortcut_dialog.cc
+    system_theme.cc
     tooltip_text.cc
     waterfall_item.cc
     waterfall_scene.cc
@@ -51,6 +52,12 @@ add_library(imageviewer_core OBJECT
 )
 target_include_directories(imageviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(imageviewer_core PUBLIC Qt6::Widgets Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Svg ZLIB::ZLIB)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Qt6 COMPONENTS DBus QUIET)
+    if(TARGET Qt6::DBus)
+        target_link_libraries(imageviewer_core PUBLIC Qt6::DBus)
+    endif()
+endif()
 
 if(WIN32)
     qt_add_executable(ImageViewer WIN32 main.cc)

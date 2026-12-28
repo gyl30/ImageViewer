@@ -85,6 +85,12 @@ pub struct Settings {
         deserialize_with = "classic_theme"
     )]
     pub classic_theme: Option<Theme>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "classic_theme"
+    )]
+    pub previous_classic_theme: Option<Theme>,
+    pub last_system_dark: Option<bool>,
     pub last_dir: PathBuf,
     pub folders: Vec<PathBuf>,
     pub images: Vec<PathBuf>,
@@ -107,15 +113,36 @@ impl Settings {
             .unwrap_or(if self.dark.unwrap_or_default() {
                 Theme::Dark
             } else {
-                Theme::Light
+                // 另一前端可能已经把共享的明暗偏好切回亮色。
+                self.previous_classic_theme.unwrap_or(Theme::Light)
             })
     }
 
     pub fn set_theme(&mut self, theme: Theme) {
-        // Qt 仍通过 dark 共享普通主题偏好，经典主题可独立覆盖它。
+        // 深色被重复应用（包括重启）时，不能用深色覆盖上次的亮色主题。
+        if !theme.is_dark() {
+            self.previous_classic_theme = None;
+        } else if !self.theme().is_dark() {
+            self.previous_classic_theme = self.classic_theme.or(self.previous_classic_theme);
+        }
         self.classic_theme = theme.is_classic().then_some(theme);
         if !theme.is_classic() {
             self.dark = Some(theme.is_dark());
+        }
+    }
+
+    pub fn system_theme_changed(&mut self, dark: bool) {
+        // 桌面重复通知、重启都应保留用户在当前时段手动选定的主题。
+        let previous = self.last_system_dark.replace(dark);
+        if previous == Some(dark) {
+            return;
+        }
+        if dark {
+            self.set_theme(Theme::Dark);
+        } else if previous.is_some() || self.previous_classic_theme.is_some() {
+            let restore = self.classic_theme.or(self.previous_classic_theme);
+            self.dark = Some(false);
+            self.set_theme(restore.unwrap_or(Theme::Light));
         }
     }
 
@@ -128,7 +155,10 @@ impl Settings {
             .and_then(|p| fs::read(p).ok())
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
-        settings.dark.get_or_insert_with(crate::theme::system_dark);
+        if let Some(dark) = crate::theme::system_dark() {
+            settings.system_theme_changed(dark);
+        }
+        settings.dark.get_or_insert(false);
         settings.gallery_window.validate();
         settings.preview_window.validate();
         settings.prune();

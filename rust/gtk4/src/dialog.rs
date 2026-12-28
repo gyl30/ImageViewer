@@ -2,7 +2,7 @@ use gtk4::{self as gtk, gdk, prelude::*};
 use imageviewer_core::{
     theme::Theme,
     viewer::{
-        Dialog,
+        Dialog, Viewer,
         shortcuts::{Panel, Row},
     },
 };
@@ -164,7 +164,8 @@ fn enable_resize(layer: &gtk::Overlay) {
 pub(super) async fn show_shortcuts(
     screen: &super::Screen,
     rows: impl Iterator<Item = Row>,
-    theme: Theme,
+    viewer: &mut Viewer,
+    style: &super::style::LiveTheme,
 ) {
     let (done, receive) = async_channel::bounded(1);
     let layer = gtk::Overlay::new();
@@ -173,19 +174,34 @@ pub(super) async fn show_shortcuts(
     panel.add_css_class("shortcut-panel");
     panel.set_accessible_role(gtk::AccessibleRole::Dialog);
     panel.update_property(&[gtk::accessible::Property::Label("快捷键")]);
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    controls.add_css_class("controls");
-    controls.set_valign(gtk::Align::Center);
-    let exit = super::toolbar::window_button(
-        &Default::default(),
-        theme,
-        "close",
-        "关闭",
-        imageviewer_core::icons::CLOSE,
-    );
-    exit.set_focusable(false);
-    controls.append(&exit);
-    panel.append(&title_bar("快捷键", theme, &controls));
+    let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    panel.append(&header);
+    let close_button = |button: &gtk::Button| {
+        let tx = done.clone();
+        button.connect_clicked(move |_| {
+            let _ = tx.try_send(());
+        });
+    };
+    let update_header = |theme| {
+        if let Some(previous) = header.first_child() {
+            header.remove(&previous);
+        }
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        controls.add_css_class("controls");
+        controls.set_valign(gtk::Align::Center);
+        let exit = super::toolbar::window_button(
+            &Default::default(),
+            theme,
+            "close",
+            "关闭",
+            imageviewer_core::icons::CLOSE,
+        );
+        exit.set_focusable(false);
+        controls.append(&exit);
+        close_button(&exit);
+        header.append(&title_bar("快捷键", theme, &controls));
+    };
+    update_header(viewer.theme());
     let scroll = shortcuts(rows, &layer, done.clone());
     scroll.set_margin_start(12);
     scroll.set_margin_end(12);
@@ -194,12 +210,7 @@ pub(super) async fn show_shortcuts(
     footer.set_halign(gtk::Align::End);
     footer.add_css_class("dialog-action-area");
     let close = gtk::Button::with_label("关闭");
-    for button in [&exit, &close] {
-        let tx = done.clone();
-        button.connect_clicked(move |_| {
-            let _ = tx.try_send(());
-        });
-    }
+    close_button(&close);
     footer.append(&close);
     enable_resize(&layer);
     panel.append(&footer);
@@ -207,13 +218,14 @@ pub(super) async fn show_shortcuts(
     let focus = gtk::prelude::GtkWindowExt::focus(&screen.window);
     let content = screen.root.child().unwrap();
     content.set_sensitive(false);
+    let tx = done.clone();
     let handler = screen.window.connect_close_request(move |_| {
-        let _ = done.try_send(());
+        let _ = tx.try_send(());
         gtk::glib::Propagation::Stop
     });
     screen.root.add_overlay(&layer);
     close.grab_focus();
-    let _ = receive.recv().await;
+    let _ = style.wait(viewer, receive.recv(), update_header).await;
     screen.window.disconnect(handler);
     screen.root.remove_overlay(&layer);
     content.set_sensitive(true);
@@ -230,12 +242,8 @@ pub(super) fn frame(parent: &gtk::ApplicationWindow, prompt: &Dialog, theme: The
         .destroy_with_parent(true)
         .resizable(prompt.picker().is_some())
         .build();
-    let controls =
-        super::toolbar::window_controls(dialog.upcast_ref(), theme, &Default::default(), true);
-    let bar = title_bar(prompt.title(), theme, &controls);
-    let handle = gtk::WindowHandle::new();
-    handle.set_child(Some(&bar));
-    dialog.set_titlebar(Some(&handle));
+    dialog.set_titlebar(Some(&gtk::WindowHandle::new()));
+    update_title(&dialog, theme);
     let content = dialog.content_area();
     content.set_margin_top(8);
     content.set_margin_start(12);
@@ -244,12 +252,27 @@ pub(super) fn frame(parent: &gtk::ApplicationWindow, prompt: &Dialog, theme: The
     dialog
 }
 
+pub(super) fn update_title(dialog: &gtk::Dialog, theme: Theme) {
+    let controls =
+        super::toolbar::window_controls(dialog.upcast_ref(), theme, &Default::default(), true);
+    if let Some(handle) = dialog.titlebar().and_downcast::<gtk::WindowHandle>() {
+        handle.set_child(Some(&title_bar(
+            &dialog.title().unwrap_or_default(),
+            theme,
+            &controls,
+        )));
+    }
+}
+
 pub async fn show(
     parent: &gtk::ApplicationWindow,
-    prompt: &Dialog,
-    theme: Theme,
+    viewer: &mut Viewer,
+    style: &super::style::LiveTheme,
 ) -> (bool, Option<String>) {
-    let dialog = frame(parent, prompt, theme);
+    let Some(prompt) = viewer.dialog() else {
+        return (false, None);
+    };
+    let dialog = frame(parent, prompt, viewer.theme());
     let content = dialog.content_area();
     let mut interval = None;
     if let Some(seconds) = prompt.interval_input() {
@@ -286,7 +309,11 @@ pub async fn show(
         input.grab_focus();
         input.select_region(0, -1);
     }
-    let response = dialog.run_future().await;
+    let response = style
+        .wait(viewer, dialog.run_future(), |theme| {
+            update_title(&dialog, theme)
+        })
+        .await;
     let seconds = interval.map(|input| input.text().to_string());
     dialog.close();
     (response == gtk::ResponseType::Accept, seconds)

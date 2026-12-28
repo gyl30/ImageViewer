@@ -173,6 +173,11 @@ struct App {
 impl App {
     fn new(mut viewer: Viewer) -> (Self, Task<Message>) {
         let (gallery, task) = Window::open(&mut viewer, false);
+        let (wake, events) = iced::futures::channel::mpsc::unbounded();
+        viewer.watch_theme(move || {
+            let _ = wake.unbounded_send(());
+        });
+        let task = Task::batch([task, Task::run(events, |_| Message::Tick)]);
         (
             Self {
                 viewer,

@@ -153,8 +153,12 @@ async fn open(
     .ok()
 }
 
-fn launch(viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
+fn launch(mut viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
     let (wake, pending) = async_channel::bounded(1);
+    let notify = wake.clone();
+    viewer.watch_theme(move || {
+        let _ = notify.try_send(());
+    });
     let session = cx.new(|_| Session {
         platform,
         wake,

@@ -248,13 +248,12 @@ impl Screen {
 }
 
 fn run(app: &gtk::Application, mut viewer: Viewer) {
-    let style = style::install();
+    let style = style::LiveTheme::new(&mut viewer);
     let (send, events) = async_channel::unbounded();
     let queue = Queue(send);
     let mut gallery = Screen::new(app, &queue, false);
     let mut preview = Screen::new(app, &queue, true);
 
-    let mut theme = None;
     let app = app.clone();
     glib::spawn_future_local(async move {
         let mut next = None;
@@ -338,17 +337,17 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                     };
                     if let Some(rows) = prompt.rows() {
                         other.window.set_sensitive(false);
-                        dialog::show_shortcuts(screen, rows, viewer.theme()).await;
+                        dialog::show_shortcuts(screen, rows, &mut viewer, &style).await;
                         other.window.set_sensitive(true);
                         viewer.dispatch(Action::Respond(false));
                         continue;
                     }
                     let parent = &screen.window;
                     if prompt.picker().is_some() {
-                        picker::choose(parent, &mut viewer).await;
+                        picker::choose(parent, &mut viewer, &style).await;
                         continue;
                     }
-                    let (alternate, seconds) = dialog::show(parent, prompt, viewer.theme()).await;
+                    let (alternate, seconds) = dialog::show(parent, &mut viewer, &style).await;
                     if let Some(s) = seconds {
                         viewer.set_interval_input(&s);
                     }
@@ -357,10 +356,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                 dirty = true;
             }
             let updates = viewer.tick(preview.toolbar.menu_open(&preview.canvas));
-            if theme != Some(viewer.theme()) {
-                style::apply(&style, viewer.theme());
-                theme = Some(viewer.theme());
-            }
+            style.sync(viewer.theme());
             gallery.update(&mut viewer, dirty || updates.gallery);
             preview.update(&mut viewer, dirty || updates.preview);
             if viewer.take_preview_focus() {
@@ -370,7 +366,11 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
             if viewer.busy() {
                 glib::timeout_future(Duration::from_millis(20)).await;
             } else {
-                next = events.recv().await.ok();
+                next = futures_lite::future::or(async { events.recv().await.ok() }, async {
+                    style.notified().await;
+                    Some(Event::Resize)
+                })
+                .await;
                 if next.is_none() {
                     break;
                 }

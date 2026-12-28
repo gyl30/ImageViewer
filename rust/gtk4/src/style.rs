@@ -1,7 +1,59 @@
 use gtk4::{self as gtk, gdk};
-use imageviewer_core::theme::{Palette, Theme};
+use imageviewer_core::{
+    theme::{Palette, Theme},
+    viewer::Viewer,
+};
 
-pub fn install() -> gtk::CssProvider {
+pub struct LiveTheme {
+    provider: gtk::CssProvider,
+    pending: async_channel::Receiver<()>,
+    current: std::cell::Cell<Option<Theme>>,
+}
+
+impl LiveTheme {
+    pub fn new(viewer: &mut Viewer) -> Self {
+        let (wake, pending) = async_channel::bounded(1);
+        viewer.watch_theme(move || {
+            let _ = wake.try_send(());
+        });
+        Self {
+            provider: install(),
+            pending,
+            current: Default::default(),
+        }
+    }
+
+    pub fn sync(&self, theme: Theme) {
+        if self.current.replace(Some(theme)) != Some(theme) {
+            apply(&self.provider, theme);
+        }
+    }
+
+    pub async fn notified(&self) {
+        wait_for_change(&self.pending).await;
+    }
+
+    // GTK 弹窗等待用户输入时主循环暂停，但配色变化仍应立即显示。
+    pub async fn wait<T>(
+        &self,
+        viewer: &mut Viewer,
+        input: impl Future<Output = T>,
+        mut refresh: impl FnMut(Theme),
+    ) -> T {
+        futures_lite::future::or(input, async {
+            loop {
+                self.notified().await;
+                if viewer.update_theme() {
+                    self.sync(viewer.theme());
+                    refresh(viewer.theme());
+                }
+            }
+        })
+        .await
+    }
+}
+
+fn install() -> gtk::CssProvider {
     let provider = gtk::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -13,7 +65,7 @@ pub fn install() -> gtk::CssProvider {
     provider
 }
 
-pub fn apply(provider: &gtk::CssProvider, theme: Theme) {
+fn apply(provider: &gtk::CssProvider, theme: Theme) {
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(theme.is_dark());
     }
@@ -75,4 +127,21 @@ pub fn apply(provider: &gtk::CssProvider, theme: Theme) {
         button.picker {{padding: 3px 8px; min-height: 22px;}}
         button.picker.selected {{background: #{accent:06x}; color: #{on_accent:06x};}}
     "));
+}
+
+// 没有桌面门户时订阅可能直接结束。关闭的通道不能持续唤醒 GTK 主循环。
+async fn wait_for_change(pending: &async_channel::Receiver<()>) {
+    if pending.recv().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[test]
+fn closed_theme_subscription_does_not_starve_user_input() {
+    use futures_lite::future::{block_on, poll_once};
+    let (sender, pending) = async_channel::bounded(1);
+    sender.try_send(()).unwrap();
+    drop(sender);
+    assert_eq!(block_on(poll_once(wait_for_change(&pending))), Some(()));
+    assert_eq!(block_on(poll_once(wait_for_change(&pending))), None);
 }

@@ -1,7 +1,7 @@
 //! 与 Qt 的 app_theme.cc 对应。所有颜色均为不含透明度的 sRGB。
 use mundy::{ColorScheme, Interest, Preferences};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{sync::mpsc, time::Duration};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -115,10 +115,39 @@ impl Palette {
     };
 }
 
-/// 只在还没有保存偏好时读取一次，桌面服务不可用时使用浅色。
-pub fn system_dark() -> bool {
+/// 桌面默认配色（包括门户的 NoPreference）表示未开启夜间模式。
+pub(crate) fn system_dark() -> Option<bool> {
     Preferences::once_blocking(Interest::ColorScheme, Duration::from_millis(150))
-        .is_some_and(|p| p.color_scheme == ColorScheme::Dark)
+        .map(|p| p.color_scheme == ColorScheme::Dark)
+}
+
+/// 后台回调只负责排队和唤醒。所有主题和窗口状态都在界面线程更新。
+pub struct SystemTheme {
+    _subscription: mundy::Subscription,
+    changes: mpsc::Receiver<bool>,
+}
+
+impl SystemTheme {
+    pub fn watch(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let (tx, changes) = mpsc::channel();
+        let subscription = Preferences::subscribe(Interest::ColorScheme, move |p: Preferences| {
+            if tx.send(p.color_scheme.is_dark()).is_ok() {
+                wake();
+            }
+        });
+        Self {
+            _subscription: subscription,
+            changes,
+        }
+    }
+
+    pub fn update(&self, settings: &mut crate::platform::Settings) -> bool {
+        let before = settings.theme();
+        for dark in self.changes.try_iter() {
+            settings.system_theme_changed(dark);
+        }
+        settings.theme() != before
+    }
 }
 
 pub const OPEN_HINT: &str = "右键选择「打开」，或按 Ctrl+O";

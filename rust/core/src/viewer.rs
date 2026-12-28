@@ -180,6 +180,7 @@ impl Notice {
 }
 
 pub struct Viewer {
+    system_theme: Option<crate::theme::SystemTheme>,
     settings: Settings,
     dialog: Option<Dialog>,
     catalog: Catalog,
@@ -208,6 +209,7 @@ impl Viewer {
 
     fn with_settings(settings: Settings, cache: Option<PathBuf>) -> io::Result<Self> {
         Ok(Self {
+            system_theme: None,
             settings,
             dialog: None,
             catalog: Catalog::default(),
@@ -237,6 +239,16 @@ impl Viewer {
         if let Err(e) = self.settings.save() {
             eprintln!("无法保存设置，{e}");
         }
+    }
+
+    pub fn watch_theme(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.system_theme = Some(crate::theme::SystemTheme::watch(wake));
+    }
+
+    pub fn update_theme(&mut self) -> bool {
+        self.system_theme
+            .as_ref()
+            .is_some_and(|watch| watch.update(&mut self.settings))
     }
 
     pub fn theme(&self) -> crate::theme::Theme {
@@ -363,7 +375,12 @@ impl Viewer {
     }
 
     pub fn tick(&mut self, preview_menu_open: bool) -> Updates {
-        self.tick_at(Instant::now(), preview_menu_open)
+        let mut changed = self.tick_at(Instant::now(), preview_menu_open);
+        if self.update_theme() {
+            changed.gallery = true;
+            changed.preview = true;
+        }
+        changed
     }
 
     fn tick_at(&mut self, now: Instant, preview_menu_open: bool) -> Updates {

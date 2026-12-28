@@ -896,6 +896,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         clipboard: RefCell::default(),
     });
     let mut gallery = Window::new(&app, false)?;
+    let wake = gallery.screen.as_weak();
+    app.viewer.borrow_mut().watch_theme(move || {
+        let _ = wake.upgrade_in_event_loop(|screen| screen.invoke_resize());
+    });
     let mut preview: Option<Window> = None;
     gallery.refresh(&mut app.viewer.borrow_mut(), true)?;
 

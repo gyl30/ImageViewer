@@ -208,6 +208,7 @@ class correctness_test : public QObject
     void custom_header();
     void header_follows_theme();
     void classic_themes_follow_both_windows();
+    void night_mode_restores_light_theme();
     void keyboard_context_menu_data();
     void keyboard_context_menu();
     void directory_context();
@@ -2563,6 +2564,49 @@ void correctness_test::classic_themes_follow_both_windows()
     reopened.findChild<QMenu*>("theme_menu")->actions().first()->trigger();
     QCOMPARE(current_theme(), app_theme::light);
     QCOMPARE(saved_theme(), app_theme::light);
+}
+
+void correctness_test::night_mode_restores_light_theme()
+{
+    QSettings settings("gyl30", "ImageViewer");
+    const QStringList keys{"main_window/last_system_dark", "main_window/previous_classic_theme",
+                           "main_window/classic_theme", "main_window/dark_theme"};
+    QVariantMap saved;
+    for (const auto& key : keys) { saved.insert(key, settings.value(key)); }
+    const auto restore = qScopeGuard([&, original = current_theme()]()
+    {
+        apply_app_theme(original);
+        for (const auto& key : keys)
+        {
+            if (saved.value(key).isValid()) { settings.setValue(key, saved.value(key)); }
+            else { settings.remove(key); }
+        }
+    });
+    const auto notify = [](bool dark)
+    {
+        if (auto theme = system_theme_changed(dark)) { apply_app_theme(*theme); }
+    };
+    for (const auto daylight : {app_theme::light, app_theme::xp, app_theme::mac})
+    {
+        settings.remove("main_window/last_system_dark");
+        apply_app_theme(daylight);
+        notify(true);
+        QCOMPARE(current_theme(), app_theme::dark);
+        apply_app_theme(saved_theme());
+        notify(true);
+        QCOMPARE(current_theme(), app_theme::dark);
+        notify(false);
+        QCOMPARE(current_theme(), daylight);
+        QCOMPARE(saved_theme(), daylight);
+
+        notify(true);
+        apply_app_theme(app_theme::xp);
+        notify(true);
+        QCOMPARE(current_theme(), app_theme::xp);
+        apply_app_theme(app_theme::dark);
+        notify(false);
+        QCOMPARE(current_theme(), app_theme::xp);
+    }
 }
 
 void correctness_test::keyboard_context_menu_data()

@@ -71,6 +71,10 @@ main_window::main_window(QWidget* parent) : QMainWindow(parent)
     setup_connections();
     last_open_dir_ = QDir::homePath();
     load_settings();
+    watch_system_theme(this, [this](bool dark)
+    {
+        if (auto theme = system_theme_changed(dark)) { set_theme(*theme); }
+    });
 }
 
 main_window::~main_window()

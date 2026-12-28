@@ -50,6 +50,7 @@ enum Action {
 }
 
 struct App {
+    system_theme: imageviewer_core::theme::SystemTheme,
     startup_path: Option<PathBuf>,
     settings: Settings,
     catalog: Catalog,
@@ -349,6 +350,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.system_theme.update(&mut self.settings) {
+            ui::set_theme(ui.ctx(), self.settings.theme());
+            if self.viewer.is_some() {
+                ui.ctx().request_repaint_of(preview_id());
+            }
+        }
         if self.startup_path.is_some() && ui.ctx().cumulative_frame_nr() == 0 {
             ui.ctx().request_repaint();
         } else if let Some(path) = self.startup_path.take() {
@@ -395,6 +402,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             ui::init(&cc.egui_ctx, settings.theme());
             Ok(Box::new(App {
+                system_theme: imageviewer_core::theme::SystemTheme::watch(repaint(&cc.egui_ctx)),
                 startup_path: path,
                 settings,
                 catalog: Catalog::default(),
