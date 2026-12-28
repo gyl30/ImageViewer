@@ -52,6 +52,17 @@
 namespace
 {
 constexpr int kRecentShortcutCount = 9;
+
+QString first_dropped_path(const QList<QUrl>& urls)
+{
+    for (const QUrl& url : urls)
+    {
+        if (!url.isLocalFile()) { continue; }
+        const QFileInfo target(url.toLocalFile());
+        if (target.isDir() || target.isFile()) { return target.filePath(); }
+    }
+    return {};
+}
 }
 
 QString file_manager_uri(const QString& path)
@@ -346,7 +357,7 @@ void main_window::setup_connections()
         scene_->set_sort_state(mode, descending);
         if (!current_root_path_.isEmpty())
         {
-            open_path(current_root_path_, false);
+            open_folder(current_root_path_, false);
         }
     });
     connect(scene_,
@@ -429,18 +440,12 @@ void main_window::on_add_folder()
         return;
     }
 
-    open_path(dir_path, true);
+    open_folder(dir_path, true);
 }
 
 void main_window::open_path(const QString& path, bool add_to_recent)
 {
-    QFileInfo file_info(path);
-    if (!file_info.exists())
-    {
-        statusBar()->showMessage("路径不存在，请检查后重试", 4000);
-        return;
-    }
-
+    const QFileInfo file_info(path);
     if (file_info.isFile())
     {
         last_open_dir_ = file_info.absolutePath();
@@ -456,6 +461,17 @@ void main_window::open_path(const QString& path, bool add_to_recent)
         {
             show_image_viewer(path, {path});
         }
+        return;
+    }
+
+    open_folder(path, add_to_recent);
+}
+
+void main_window::open_folder(const QString& path, bool add_to_recent)
+{
+    if (!QFileInfo(path).isDir())
+    {
+        statusBar()->showMessage("路径不存在，请检查后重试", 4000);
         return;
     }
 
@@ -813,37 +829,22 @@ void main_window::set_dark_theme(bool enabled)
 
 void main_window::dragEnterEvent(QDragEnterEvent* event)
 {
-    if (event->mimeData()->hasUrls())
+    if (!first_dropped_path(event->mimeData()->urls()).isEmpty())
     {
-        const QList<QUrl> urls = event->mimeData()->urls();
-        if (!urls.isEmpty() && urls.first().isLocalFile())
-        {
-            event->acceptProposedAction();
-            return;
-        }
+        event->acceptProposedAction();
+        return;
     }
-
     QMainWindow::dragEnterEvent(event);
 }
 
 void main_window::dropEvent(QDropEvent* event)
 {
-    const QList<QUrl> urls = event->mimeData()->urls();
-    for (const QUrl& url : urls)
+    const QString path = first_dropped_path(event->mimeData()->urls());
+    if (!path.isEmpty())
     {
-        if (!url.isLocalFile())
-        {
-            continue;
-        }
-
-        QString local_path = url.toLocalFile();
-        if (QFileInfo::exists(local_path))
-        {
-            open_path(local_path, true);
-            event->acceptProposedAction();
-            return;
-        }
+        open_path(path);
+        event->acceptProposedAction();
+        return;
     }
-
     QMainWindow::dropEvent(event);
 }

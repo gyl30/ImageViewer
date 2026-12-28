@@ -3,7 +3,7 @@ pub mod window;
 use crate::{
     Action,
     catalog::{Catalog, SortKey, State, name},
-    platform::{RecentGroup, Settings},
+    platform::{RecentGroup, Settings, accepts_drop},
 };
 use eframe::egui::{
     self, Align, Button, Color32, Context, FontData, FontDefinitions, FontId, Id, Key, Layout,
@@ -301,7 +301,7 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
                 .dropped_files
                 .iter()
                 .filter_map(|file| file.path.as_ref())
-                .find(|p| p.exists())
+                .find(|p| accepts_drop(p))
             {
                 action = Some(Action::Open(path.clone()));
                 return;
@@ -505,6 +505,11 @@ mod tests {
             focused: false,
             dropped_files: vec![
                 egui::DroppedFile::default(),
+                #[cfg(unix)]
+                egui::DroppedFile {
+                    path: Some("/dev/null".into()),
+                    ..Default::default()
+                },
                 egui::DroppedFile {
                     path: Some(path.clone()),
                     ..Default::default()

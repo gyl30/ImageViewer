@@ -178,6 +178,10 @@ impl Settings {
     }
 }
 
+pub fn accepts_drop(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| m.is_file() || m.is_dir())
+}
+
 pub fn trash(path: &Path) -> io::Result<()> {
     if !path.is_file() {
         return Err(io::Error::other("图片不存在或已移动"));
@@ -262,6 +266,18 @@ pub fn reveal(path: PathBuf) {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn drops_accept_only_regular_files_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("photo.png");
+        assert!(accepts_drop(dir.path()));
+        assert!(!accepts_drop(&file));
+        fs::write(&file, []).unwrap();
+        assert!(accepts_drop(&file));
+        #[cfg(unix)]
+        assert!(!accepts_drop(Path::new("/dev/null")));
+    }
 
     #[test]
     fn x11_zoom_counts_pairs_but_keeps_motion_and_fractional_steps() {

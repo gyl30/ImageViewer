@@ -4,6 +4,7 @@ use crate::{Colors, Entry, Prompt, Response, Screen, Shortcut, Tile};
 use imageviewer_core::{
     icons,
     layout::{BarHeights, SCROLLBAR},
+    platform::accepts_drop,
     viewer::{
         Action, Card, Command, GalleryDrag, Menu, Navigation, Tool, Viewer, focus_index,
         navigate_controls,
@@ -483,7 +484,7 @@ impl Controller {
                     return EventResult::Propagate;
                 }
                 WindowEvent::DroppedFile(path)
-                    if !preview && !drop_handled.get() && (path.is_file() || path.is_dir()) =>
+                    if !preview && !drop_handled.get() && accepts_drop(path) =>
                 {
                     drop_handled.set(true);
                     Action::Open(path.clone())

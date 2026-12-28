@@ -1,6 +1,9 @@
 use super::{Event, Queue, Screen};
 use gtk4::{self as gtk, gdk, gio, glib::Propagation, prelude::*};
-use imageviewer_core::viewer::{Action, Menu};
+use imageviewer_core::{
+    platform::accepts_drop,
+    viewer::{Action, Menu},
+};
 use std::{cell::Cell, rc::Rc};
 
 pub(super) fn pointer_position(
@@ -226,7 +229,7 @@ fn connect_gallery(screen: &Screen, queue: &Queue) {
         let path = files
             .into_iter()
             .filter_map(|file| file.path())
-            .find(|path| path.is_dir() || path.is_file());
+            .find(|path| accepts_drop(path));
         if let Some(path) = path {
             send.action(Action::Open(path));
             true

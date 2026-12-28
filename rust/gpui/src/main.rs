@@ -11,6 +11,7 @@ use gpui::{
 use imageviewer_core::{
     icons,
     layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars},
+    platform::accepts_drop,
     viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
 };
 
@@ -446,11 +447,7 @@ impl Render for PhotoWindow {
             }))
             .when(!self.preview, |root| {
                 root.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                    if let Some(path) = paths
-                        .paths()
-                        .iter()
-                        .find(|path| path.is_dir() || path.is_file())
-                    {
+                    if let Some(path) = paths.paths().iter().find(|path| accepts_drop(path)) {
                         this.dispatch(Action::Open(path.clone()), cx);
                     }
                 }))

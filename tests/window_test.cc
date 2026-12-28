@@ -9,6 +9,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QScrollBar>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QContextMenuEvent>
 #include <QFileDialog>
@@ -33,6 +34,7 @@ class window_test : public QObject
     void init();
     void cleanup();
     void drop_folder_on_gallery();
+    void sorting_rejects_replaced_folder();
     void recent_shortcuts_skip_missing_paths();
     void trash_keeps_gallery_position();
     void trash_last_image_shows_empty_text();
@@ -158,13 +160,36 @@ void window_test::drop_folder_on_gallery()
 {
     const QString image = add_image("folder/a.png");
     QMimeData mime;
-    mime.setUrls({QUrl::fromLocalFile(QFileInfo(image).absolutePath())});
+    QList<QUrl> urls{QUrl("data:,ignored"), QUrl::fromLocalFile(directory_->filePath("missing"))};
+#ifdef Q_OS_UNIX
+    urls.append(QUrl::fromLocalFile("/dev/null"));
+#endif
+    urls.append(QUrl::fromLocalFile(QFileInfo(image).absolutePath()));
+    urls.append(QUrl::fromLocalFile(image));
+    mime.setUrls(urls);
     QWidget* target = window_->view_->viewport();
     QDragEnterEvent enter(QPoint(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(target, &enter);
     QDropEvent drop(QPointF(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
     QApplication::sendEvent(target, &drop);
+    QVERIFY(enter.isAccepted());
+    QVERIFY(drop.isAccepted());
     QTRY_COMPARE(window_->scene_->get_all_paths(), QStringList{image});
+    QVERIFY(window_->viewer_window_ == nullptr);
+}
+
+void window_test::sorting_rejects_replaced_folder()
+{
+    const QString photo = add_image("album/photo.png");
+    const QString album = directory_->filePath("album");
+    open_folder(album);
+    QVERIFY(QDir().rename(album, directory_->filePath("moved")));
+    QVERIFY(QFile::copy(directory_->filePath("moved/photo.png"), album));
+
+    emit window_->scene_->request_sort(1, !window_->sort_descending_);
+    QVERIFY(window_->viewer_window_ == nullptr);
+    QCOMPARE(window_->scene_->selected_path(), photo);
+    QCOMPARE(window_->statusBar()->currentMessage(), QString("路径不存在，请检查后重试"));
 }
 
 void window_test::recent_shortcuts_skip_missing_paths()

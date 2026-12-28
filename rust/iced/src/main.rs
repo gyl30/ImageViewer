@@ -18,6 +18,7 @@ use iced::{
 use imageviewer_core::{
     icons,
     layout::BarHeights,
+    platform::accepts_drop,
     viewer::{Action, Command, Menu, Navigation, Viewer, navigate_focused},
 };
 use surface::Surface;
@@ -362,7 +363,7 @@ impl App {
                 return Task::none();
             }
             Message::Dropped(id, path) => {
-                if id != self.gallery.id || self.drop_handled || !path.exists() {
+                if id != self.gallery.id || self.drop_handled || !accepts_drop(&path) {
                     return Task::none();
                 }
                 self.drop_handled = true;

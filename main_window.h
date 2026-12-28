@@ -59,6 +59,7 @@ class main_window : public QMainWindow
     void show_recent_menu(const QPoint& global_pos);
     void show_image_viewer(const QString& path, const QStringList& image_list, int scan_session_id = 0);
 
+    void open_folder(const QString& path, bool add_to_recent);
     void on_add_folder();
     void on_selection_changed();
     void on_image_double_clicked(const QString& path);
