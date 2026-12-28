@@ -324,7 +324,7 @@ void image_viewer_window::setup_ui()
     slideshow_loop_action_->setCheckable(true);
     more_menu->addAction("播放间隔", this, &image_viewer_window::configure_slideshow_interval);
     more_menu->addSeparator();
-    copy_path_action_ = more_menu->addAction("复制图片路径", this, [this]()
+    copy_path_action_ = more_menu->addAction("复制图片路径", QKeySequence("Ctrl+C"), this, [this]()
     {
         QGuiApplication::clipboard()->setText(current_path_);
         statusBar()->showMessage("已复制图片路径", 2000);
@@ -336,7 +336,7 @@ void image_viewer_window::setup_ui()
     trash_action_ = more_menu->addAction("移到回收站", QKeySequence(Qt::Key_Delete), this,
                                          [this]() { emit request_move_to_trash(current_path_); });
     addActions(view_mode_group_->actions());
-    addActions({rotate_right_action_, slideshow_action_, trash_action_});
+    addActions({rotate_right_action_, slideshow_action_, copy_path_action_, trash_action_});
     update_view_mode_actions();
 
     // 标题栏不显示窗口标题，解码较慢时在状态栏提示；快速切图不闪烁。

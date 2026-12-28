@@ -211,6 +211,10 @@ impl Preview {
         let now = Instant::now();
         let mut point = input.pointer.hover_pos().unwrap_or_default();
         for event in &input.events {
+            if crate::ui::copy_requested(event, input.modifiers) {
+                commands.push(Command::Copy);
+                continue;
+            }
             if let Some(command) = controls::shortcut(event, fullscreen) {
                 commands.push(command);
                 continue;

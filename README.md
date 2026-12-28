@@ -32,7 +32,7 @@ sudo dnf install ./imageviewer-0.1.0-0.1.rc1.fc43.x86_64.rpm
 安装后从应用菜单打开 ImageViewer，或运行 `ImageViewer`。
 工具栏只保留“打开”文件夹入口和“最近”列表；图片可通过拖放、双击图库项目，或使用 `Ctrl+Shift+O` 直接打开（不显示单独按钮）。
 图库用方向键选择图片，`Enter` 或 `Space` 打开，`Delete` 移到回收站；右键菜单中可以排序。
-点击图库工具栏的问号或按 `F1` 查看快捷键。预览窗口也可以用 `F1` 或“更多”菜单打开快捷键表。
+按 `Ctrl+C` 复制图库选中图片或当前预览图片的路径。点击图库工具栏的问号或按 `F1` 查看快捷键。预览窗口也可以用 `F1` 或“更多”菜单打开快捷键表。
 预览支持方向键、`Space`/`Backspace` 和鼠标侧键翻图，`Esc` 返回图库；全屏时先退出全屏。
 全屏时按 `Q` 或直接关闭预览窗口，下次打开图片仍为全屏，正常退出并重启应用后也会保留。按 `Esc` 退出全屏可恢复原来的窗口位置和大小。
 双击在原始大小和适应窗口之间切换；图片完整显示时滚轮翻图，放大后滚轮滚动画面，`Ctrl`+滚轮缩放。
@@ -88,7 +88,7 @@ GTK4 仅在 Linux X11 下恢复位置，Wayland 下由合成器决定窗口位�
 
 按 `Ctrl+O` 打开文件夹，`Ctrl+Shift+O` 打开单图。用方向键选图后按 `Enter` 打开独立预览。
 按 `Ctrl+Alt+O` 展开最近列表，再按 `1…9` 打开对应项目。图库中也可以直接按 `Alt+1…9`。
-右键菜单按文件夹和图片分别列出仍可打开的路径。按 `F1` 查看快捷键。
+右键菜单按文件夹和图片分别列出仍可打开的路径。按 `Ctrl+C` 复制图库选中图片或当前预览图片的路径，按 `F1` 查看快捷键。
 切换目录或排序时，已打开的预览保留原列表。再次从图库选图会将原预览窗口带到前台。若排序时目录已被移走，图库保留原列表和选中项。
 图库右键菜单始终操作右击的图片，即使幻灯片在菜单展开后切到了下一张。
 
@@ -101,6 +101,7 @@ iced 支持双指触摸缩放。在支持 XInput 2.4 的 Linux X11 系统中，i
 欢迎页、快捷键和删除确认框使用应用主题，文件选择器沿用系统外观。预览状态栏右侧显示当前缩放百分比。
 预览窗口变窄时，右转和播放会移入更多菜单，播放期间暂停按钮保持可见。
 显示方式按钮提供适应窗口、原始大小和适应宽度，更多菜单可按秒选择 1 至 60 秒的播放间隔并设置循环播放。
+打开删除确认或快捷键对话框时，幻灯片停在当前图片，关闭后重新计时。
 使用 `Tab` 和 `Shift+Tab` 移动焦点，用空格或回车激活按钮。
 图库扫描 JPEG、PNG、WebP、GIF 和 BMP。预览支持 GIF 和 WebP 动画。图库和预览按 JPEG、PNG、WebP 的 EXIF 方向显示图片，预览状态栏展示拍摄时间和相机型号。
 单独打开文件时还支持 TIFF、ICO、TGA、PBM、PGM、PPM、SVG、SVGZ、XBM、XPM、WBMP（类型 0）和 ICNS（不含 JPEG 2000 图层）。
@@ -124,7 +125,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo test --workspace --locked
 
 # Linux 桌面测试使用独立的虚拟显示器、临时配置和图片副本
-sudo apt install xvfb xauth x11-utils xdotool i3-wm imagemagick python3 g++ libxfixes-dev
+sudo apt install xvfb xauth x11-utils xdotool xclip i3-wm imagemagick python3 g++ libxfixes-dev
 cargo build --workspace --locked
 tools/rust-smoke.sh --all
 # 也可只测试一个目标

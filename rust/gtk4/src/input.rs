@@ -36,15 +36,9 @@ pub fn connect(screen: &Screen, queue: &Queue) {
             return Propagation::Proceed;
         };
         let ctrl = mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
-        if Menu::shortcut(
-            &name,
-            ctrl,
-            mods.contains(gdk::ModifierType::SHIFT_MASK),
-            mods.contains(gdk::ModifierType::ALT_MASK),
-            preview,
-        )
-        .is_some()
-        {
+        let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+        let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+        if Menu::shortcut(&name, ctrl, shift, alt, preview).is_some() {
             recent.popup();
             return Propagation::Stop;
         }
@@ -63,7 +57,7 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         {
             canvas.grab_focus();
         }
-        if name == "c" && ctrl {
+        if ctrl && !shift && !alt && name.eq_ignore_ascii_case("c") {
             send.send(Event::Copy(preview, None));
         } else {
             let key = match name.as_str() {

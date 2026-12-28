@@ -183,6 +183,9 @@ impl Gallery {
                 return None;
             }
             input.events.iter().find_map(|event| {
+                if crate::ui::copy_requested(event, input.modifiers) {
+                    return Some(Action::Copy(photos[self.selection?].path.clone()));
+                }
                 let egui::Event::Key {
                     key,
                     pressed: true,

@@ -40,6 +40,7 @@ enum Action {
     Sort(Sort),
     ClearCache,
     Notice(&'static str),
+    Copy(PathBuf),
     Reveal(PathBuf),
     Trash(PathBuf),
     ConfirmTrash(PathBuf),
@@ -173,6 +174,10 @@ impl App {
             Action::ClearCache => {
                 self.gallery.clear_cache();
                 self.notice = Some((Instant::now(), "已清理缩略图缓存"));
+            }
+            Action::Copy(path) => {
+                ctx.copy_text(path.display().to_string());
+                self.notice = Some((Instant::now(), "已复制图片路径"));
             }
             Action::Notice(message) => {
                 self.dialog = None;

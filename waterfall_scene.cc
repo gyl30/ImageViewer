@@ -734,6 +734,13 @@ void waterfall_scene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
     QGraphicsScene::mouseDoubleClickEvent(event);
 }
 
+void waterfall_scene::copy_path(const QString& path)
+{
+    if (path.isEmpty()) { return; }
+    QGuiApplication::clipboard()->setText(path);
+    emit path_copied();
+}
+
 void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
     QGraphicsItem* item = itemAt(event->scenePos(), QTransform());
@@ -751,11 +758,7 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         // 菜单打开期间卡片可能被回收并绑定到其他图片。
         const QString path = wf_item->get_path();
         menu.addAction("打开", QKeySequence(Qt::Key_Return), this, [this, path]() { emit image_double_clicked(path); });
-        menu.addAction("复制图片路径", this, [this, path]()
-        {
-            QGuiApplication::clipboard()->setText(path);
-            emit path_copied();
-        });
+        menu.addAction("复制图片路径", QKeySequence("Ctrl+C"), this, [this, path]() { copy_path(path); });
         menu.addAction("在文件管理器中显示", this, [this, path]() { emit request_reveal_path(path); });
         menu.addSeparator();
         menu.addAction("移到回收站", QKeySequence(Qt::Key_Delete), this, [this, path]() { emit request_move_to_trash(path); });

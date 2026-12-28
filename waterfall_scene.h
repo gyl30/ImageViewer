@@ -36,6 +36,7 @@ class waterfall_scene : public QGraphicsScene
     void select_neighbor(direction towards);
     bool select_nearby(int index);
     [[nodiscard]] QString selected_path() const;
+    void copy_path(const QString& path);
     bool remove_image(const QString& path);
     void set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths);
     void set_sort_state(int mode, bool descending);

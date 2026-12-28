@@ -129,7 +129,7 @@ pub(super) fn context_menu(
 }
 
 fn paths(ui: &mut Ui, cmd: &mut Option<Command>) {
-    menu_item(ui, cmd, "复制图片路径", Copy);
+    menu_item(ui, cmd, "复制图片路径  Ctrl+C", Copy);
     menu_item(ui, cmd, "在文件管理器中显示", Reveal);
 }
 

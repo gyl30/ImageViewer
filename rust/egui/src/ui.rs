@@ -242,6 +242,10 @@ fn sort_menu(ui: &mut Ui, settings: &Settings, result: &mut Option<Action>) {
     });
 }
 
+pub fn copy_requested(event: &egui::Event, modifiers: egui::Modifiers) -> bool {
+    matches!(event, egui::Event::Copy) && !modifiers.shift && !modifiers.alt
+}
+
 pub fn menu(
     ui: &mut Ui,
     catalog: &Catalog,
@@ -254,9 +258,8 @@ pub fn menu(
         if ui.button("打开").clicked() {
             result = Some(Action::Preview(i));
         }
-        if ui.button("复制图片路径").clicked() {
-            ui.ctx().copy_text(path.display().to_string());
-            result = Some(Action::Notice("已复制图片路径"));
+        if ui.button("复制图片路径  Ctrl+C").clicked() {
+            result = Some(Action::Copy(path.clone()));
         }
         if ui.button("在文件管理器中显示").clicked() {
             result = Some(Action::Reveal(path.clone()));

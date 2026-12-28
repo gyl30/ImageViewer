@@ -241,6 +241,7 @@ void main_window::setup_ui()
     {
         add_gallery_action(QKeySequence(key), name, [this, target = towards]() { scene_->select_neighbor(target); });
     }
+    add_gallery_action(QKeySequence("Ctrl+C"), "copy_selected", [this]() { scene_->copy_path(scene_->selected_path()); });
     add_gallery_action(QKeySequence(Qt::Key_Delete), "trash_selected", [this]()
     {
         const QString path = scene_->selected_path();

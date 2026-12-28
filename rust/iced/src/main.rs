@@ -211,9 +211,6 @@ impl App {
             });
             return Some(Task::none());
         }
-        if ctrl && key == "c" {
-            return Some(self.handle(Message::CopyPath(preview, None)));
-        }
         let popup = self.context.filter(|p| p.preview == preview);
         let focus = self
             .cursor
@@ -256,6 +253,9 @@ impl App {
                 Navigation::Dismiss => return Some(self.handle(Message::Dismiss)),
                 Navigation::Pass => {}
             }
+        }
+        if ctrl && !mods.alt() && !mods.shift() && key == "c" {
+            return Some(self.handle(Message::CopyPath(preview, None)));
         }
         None
     }

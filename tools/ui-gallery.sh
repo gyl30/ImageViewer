@@ -77,7 +77,21 @@ drag 9 320 60
 open_tile 02 2
 echo "图库滚动通过 $binary"
 
-xdotool key Home Return
+clipboard_is() {
+    [ "$(timeout 2 xclip -selection clipboard -out 2>/dev/null)" = "$1" ]
+}
+xdotool key --delay 120 Home ctrl+c
+wait_for clipboard_is "$work/-album/01.bmp"
+xdotool key Return
+wait_for focused 'Viewer - 01.bmp (128x96) [1/30]'
+xdotool key Right
+wait_for focused 'Viewer - 02.bmp (128x96) [2/30]'
+xdotool keydown ctrl keydown shift key c sleep 0.2 keyup shift keyup ctrl
+clipboard_is "$work/-album/01.bmp"
+xdotool key ctrl+c
+wait_for clipboard_is "$work/-album/02.bmp"
+echo "复制路径通过 $binary"
+xdotool key Home
 wait_for focused 'Viewer - 01.bmp (128x96) [1/30]'
 preview=$(xdotool getwindowfocus)
 xdotool windowactivate --sync "$gallery" sleep 0.3 key End Return

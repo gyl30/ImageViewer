@@ -22,4 +22,8 @@ pub const PREVIEW: &[(&str, &str)] = &[
     ("幻灯片", "F5"),
     ("全屏", "F11 / F，鼠标移到顶部显示工具栏"),
 ];
-pub const COMMON: &[(&str, &str)] = &[("移到回收站", "Delete"), ("显示快捷键", "F1")];
+pub const COMMON: &[(&str, &str)] = &[
+    ("复制图片路径", "Ctrl+C"),
+    ("移到回收站", "Delete"),
+    ("显示快捷键", "F1"),
+];
