@@ -132,10 +132,16 @@ fn preview_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Mode, D::E
 
 fn slide_seconds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
     let value = serde_json::Value::deserialize(input)?;
-    Ok(match value.as_f64() {
-        Some(seconds) if (0.1..=60.).contains(&seconds) => (seconds * 1000.).round() / 1000.,
-        _ => PreviewSettings::default().seconds,
-    })
+    Ok(value
+        .as_f64()
+        .and_then(interval_seconds)
+        .unwrap_or_else(|| PreviewSettings::default().seconds))
+}
+
+pub fn interval_seconds(seconds: f64) -> Option<f64> {
+    (0.1..=60.)
+        .contains(&seconds)
+        .then(|| (seconds * 1000.).round() / 1000.)
 }
 
 impl Default for PreviewSettings {

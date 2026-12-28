@@ -1,18 +1,20 @@
 use gpui::{
-    Animation, AnimationExt, Context, Decorations, Div, MouseButton, Pixels, Point, Role,
-    ScrollHandle, Size, Window, anchored, div, img, point, prelude::*, px, relative, rgb,
+    Animation, AnimationExt, Context, Div, MouseButton, Pixels, Point, Role, ScrollHandle, Size,
+    Window, anchored, div, img, point, prelude::*, px, relative, rgb,
 };
 use imageviewer_core::{
     icons,
     layout::BarHeights,
+    theme::Theme,
     viewer::{Action, Command, Menu, focus_index},
 };
 
-use super::PhotoWindow;
+use super::{PhotoWindow, frame};
 
 #[derive(Clone, Copy)]
 pub(super) struct Popup {
     pub menu: Menu,
+    pub parent: Option<Menu>,
     pub position: Point<Pixels>,
 }
 
@@ -36,9 +38,9 @@ pub(super) use imageviewer_core::theme::Palette;
 pub(super) fn image(
     cache: &icons::Cache<std::sync::Arc<gpui::RenderImage>>,
     svg: &'static [u8],
-    dark: bool,
+    theme: Theme,
 ) -> gpui::Img {
-    img(cache.get(svg, dark, |mut rgba| {
+    img(cache.get(svg, theme, |mut rgba| {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
@@ -71,12 +73,11 @@ impl PhotoWindow {
             Command::Run(a) => self.dispatch(a, cx),
             Command::Copy(path) => self.copy_path(path.as_deref(), cx),
             Command::Show(menu) => {
-                let menu = self
-                    .session
-                    .update(cx, |app, _| app.viewer.open_menu(menu, self.preview));
-                self.menu_scroll = gpui::ScrollHandle::new();
-                self.menu = Some(Popup { menu, position });
-                cx.notify();
+                let parent = self.menu.map(|popup| popup.menu);
+                self.context_menu(menu, position, cx);
+                if let Some(popup) = &mut self.menu {
+                    popup.parent = parent;
+                }
             }
             Command::Label => {}
         }
@@ -95,10 +96,65 @@ impl PhotoWindow {
             .cursor
             .as_ref()
             .and_then(|cmd| focus_index(&tools, cmd));
-        let dark = viewer.dark();
-        let custom =
-            !self.fullscreen && matches!(window.window_decorations(), Decorations::Client { .. });
-        let compact = self.preview && custom && width < 620.;
+        let theme = viewer.theme();
+        let custom = self.custom_frame && !self.fullscreen;
+        let xp = theme == Theme::Xp;
+        let mac = theme == Theme::Mac;
+        let compact = self.preview && width < 570.;
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .when(xp, |s| s.gap(px(2.)));
+        if custom {
+            let allowed = window.window_controls();
+            let (label, icon) = if window.is_maximized() {
+                ("还原", icons::RESTORE)
+            } else {
+                ("最大化", icons::MAXIMIZE)
+            };
+            let button = |label: &'static str, svg| {
+                frame::window_button(theme, svg == icons::CLOSE)
+                    .id(label)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .child(image(&self.icons, svg, theme).size(px(if mac {
+                        14.
+                    } else if xp {
+                        16.
+                    } else {
+                        20.
+                    })))
+                    .tooltip(move |_, cx| cx.new(|_| Tip(label.into(), palette)).into())
+            };
+            let close = || button("关闭", icons::CLOSE).on_click(|_, w, _| w.remove_window());
+            if mac {
+                controls = controls.child(close());
+            }
+            if allowed.minimize {
+                controls = controls.child(
+                    button("最小化", icons::MINIMIZE).on_click(|_, w, _| w.minimize_window()),
+                );
+            }
+            if allowed.maximize {
+                controls = controls.child(button(label, icon).on_click(|_, w, _| w.zoom_window()));
+            }
+            if !mac {
+                controls = controls.child(close());
+            }
+        }
+        let spacer = || {
+            div().flex_1().h_full().when(!self.fullscreen, |space| {
+                space.on_mouse_down(MouseButton::Left, |event, window, _| {
+                    if event.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+            })
+        };
+        let mut trailing = false;
         let heights = BarHeights::for_window(self.preview);
         let mut bar = div()
             .id("toolbar")
@@ -109,10 +165,18 @@ impl PhotoWindow {
             .w_full()
             .flex()
             .items_center()
-            .px_3()
-            .gap_1()
-            .when(compact, |bar| bar.gap_0().px_1())
-            .bg(rgb(palette.surface));
+            .px(px(7.))
+            .gap(px(1.))
+            .when(compact, |bar| bar.gap_0())
+            .bg(frame::title(theme))
+            .when(xp, |bar| {
+                bar.text_color(rgb(0xffffff))
+                    .font_weight(gpui::FontWeight::BOLD)
+            });
+        let mut controls = custom.then_some(controls);
+        if mac {
+            bar = bar.children(controls.take());
+        }
         for (i, tool) in tools.into_iter().enumerate() {
             if tool.command == Command::Label {
                 bar = bar.child(
@@ -121,32 +185,47 @@ impl PhotoWindow {
                         .role(Role::Label)
                         .aria_value(tool.label.clone())
                         .text_size(px(13.))
+                        .px_1()
+                        .when(!self.preview, |title| {
+                            title.on_mouse_down(MouseButton::Left, |e, w, _| {
+                                if e.click_count == 2 {
+                                    w.zoom_window()
+                                } else {
+                                    w.start_window_move()
+                                }
+                            })
+                        })
                         .truncate()
                         .child(tool.label),
                 );
                 continue;
             }
-            if tool.command == Command::Run(Action::Help(false))
-                || (self.preview && tool.command == Command::Show(Menu::More))
-            {
-                bar = bar.child(div().flex_1().h_full().when(!self.fullscreen, |space| {
-                    space.on_mouse_down(MouseButton::Left, |event, window, _| {
-                        if event.click_count == 2 {
-                            window.zoom_window();
-                        } else {
-                            window.start_window_move();
-                        }
-                    })
-                }));
+            if !trailing && matches!(tool.command, Command::Copy(_)) {
+                bar = bar.child(spacer());
+                trailing = true;
             }
-            let mut button = control(palette.raised)
+            let mut button = control(if xp { 0x3476df } else { palette.raised })
                 .id(("tool", i))
                 .role(Role::Button)
                 .aria_label(tool.label.clone())
-                .when(compact, |b| b.px(px(2.)))
+                .px(px(if compact { 4. } else { 6. }))
                 .border_2()
                 .border_color(gpui::transparent_black())
-                .active(move |s| s.bg(rgb(palette.border)))
+                .when(tool.checked, |b| {
+                    b.bg(rgb(if xp {
+                        0x3476df
+                    } else if mac {
+                        0xb4b4b4
+                    } else {
+                        palette.raised
+                    }))
+                    .border_color(rgb(if xp {
+                        0x91b7ff
+                    } else {
+                        palette.border
+                    }))
+                })
+                .active(move |s| s.bg(rgb(if xp { 0x083aa9 } else { palette.border })))
                 .when(self.menu.is_none() && focus == Some(i), |b| {
                     b.aria_active_descendant().border_color(rgb(palette.accent))
                 });
@@ -155,7 +234,7 @@ impl PhotoWindow {
             }
             if let Some(svg) = tool.icon {
                 button = button
-                    .child(image(&self.icons, svg, dark).size(px(20.)))
+                    .child(image(&self.icons, svg, theme).size(px(20.)))
                     .tooltip(move |_, cx| cx.new(|_| Tip(tool.label.clone(), palette)).into());
             } else {
                 button = button.child(tool.label);
@@ -177,33 +256,10 @@ impl PhotoWindow {
             }
             bar = bar.child(button);
         }
-        if custom {
-            let controls = window.window_controls();
-            let (label, icon) = if window.is_maximized() {
-                ("还原", icons::RESTORE)
-            } else {
-                ("最大化", icons::MAXIMIZE)
-            };
-            let button = |label: &'static str, svg| {
-                control(palette.raised)
-                    .id(label)
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .px(px(6.))
-                    .child(image(&self.icons, svg, dark).size(px(18.)))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(label.into(), palette)).into())
-            };
-            if controls.minimize {
-                bar = bar.child(
-                    button("最小化", icons::MINIMIZE).on_click(|_, w, _| w.minimize_window()),
-                );
-            }
-            if controls.maximize {
-                bar = bar.child(button(label, icon).on_click(|_, w, _| w.zoom_window()));
-            }
-            bar = bar.child(button("关闭", icons::CLOSE).on_click(|_, w, _| w.remove_window()));
+        if !trailing {
+            bar = bar.child(spacer());
         }
-        bar
+        bar.children(controls)
     }
 
     pub(super) fn footer(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -214,6 +270,9 @@ impl PhotoWindow {
         let progress = viewer.scan_progress().filter(|_| !self.preview);
         div()
             .id("status")
+            .when(viewer.theme() == Theme::Mac, |bar| {
+                bar.bg(frame::gradient(0xd9d9d9, 0xb6b6b6))
+            })
             .role(Role::Status)
             .aria_label(format!("{status} {detail}"))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), p)).into())
@@ -271,23 +330,30 @@ impl PhotoWindow {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let items = self
-            .session
-            .read(cx)
-            .viewer
-            .menu(popup.menu, self.preview, size.width.into());
+        let items = self.session.read(cx).viewer.menu(popup.menu, self.preview);
         let focus = self
             .cursor
             .as_ref()
             .and_then(|cmd| focus_index(&items, cmd));
+        let theme = self.session.read(cx).viewer.theme();
         let panel = div()
             .id("menu")
             .role(Role::Menu)
             .max_h(size.height - px(56.))
-            .w(px(270.))
-            .p_1()
-            .bg(rgb(palette.surface))
-            .rounded_lg()
+            .w(px(if popup.menu == Menu::Recent {
+                340.
+            } else {
+                210.
+            }))
+            .p(px(if theme.is_classic() { 2. } else { 4. }))
+            .bg(rgb(match theme {
+                Theme::Xp => 0xffffff,
+                Theme::Mac => 0xfafafa,
+                _ => palette.surface,
+            }))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .when(!theme.is_classic(), |s| s.rounded_md())
             .shadow_lg()
             .occlude()
             .overflow_y_scroll()
@@ -298,18 +364,31 @@ impl PhotoWindow {
                 cx.notify();
             }))
             .children(items.into_iter().enumerate().map(|(i, item)| {
-                let button = control(palette.raised)
+                let button = div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .px_2()
+                    .cursor_pointer()
                     .id(("option", i))
+                    .h(px(30.))
+                    .when(item.separator_before, |b| {
+                        b.mt(px(3.)).border_t_1().border_color(rgb(palette.border))
+                    })
+                    .when(!theme.is_classic(), |b| b.rounded_md())
+                    .when(item.enabled, |b| {
+                        b.hover(move |s| {
+                            s.bg(rgb(palette.accent)).text_color(rgb(palette.on_accent))
+                        })
+                    })
                     .role(Role::MenuItem)
                     .aria_label(item.label.clone())
-                    .border_2()
-                    .border_color(gpui::transparent_black())
                     .when(focus == Some(i), |b| {
                         b.aria_active_descendant()
-                            .bg(rgb(palette.raised))
-                            .border_color(rgb(palette.accent))
+                            .bg(rgb(palette.accent))
+                            .text_color(rgb(palette.on_accent))
                     })
-                    .child(div().truncate().child(item.label))
+                    .child(div().flex_1().truncate().child(item.label))
                     .when(matches!(item.command, Command::Show(_)), |b| b.child("  ›"));
                 if item.enabled {
                     button.on_click(cx.listener(move |this, _, _, cx| {
@@ -366,12 +445,19 @@ fn scroll_indicator(scroll: ScrollHandle, p: Palette) -> impl IntoElement {
     .w(px(4.))
 }
 
-fn shortcut_row(action: &'static str, keys: &'static str) -> Div {
+fn shortcut_row(scope: &'static str, action: &'static str, keys: &'static str, color: u32) -> Div {
     div()
         .flex()
         .gap_3()
         .py(px(3.))
-        .child(div().w(relative(0.42)).flex_shrink_0().child(action))
+        .child(
+            div()
+                .w(px(40.))
+                .text_color(rgb(color))
+                .flex_shrink_0()
+                .child(scope),
+        )
+        .child(div().w(relative(0.37)).flex_shrink_0().child(action))
         .child(div().flex_1().min_w_0().child(keys))
 }
 
@@ -414,6 +500,33 @@ impl PhotoWindow {
                     .child(label),
             );
         }
+        let theme = self.session.read(cx).viewer.theme();
+        let title = div()
+            .flex()
+            .items_center()
+            .h(px(34.))
+            .px_2()
+            .gap_2()
+            .bg(frame::title(theme))
+            .when(theme == Theme::Xp, |t| t.text_color(rgb(0xffffff)))
+            .child(
+                div()
+                    .flex_1()
+                    .when(theme == Theme::Mac, |t| t.text_center())
+                    .child(dialog.title()),
+            );
+        let close = frame::window_button(theme, true)
+            .id("close-dialog")
+            .role(Role::Button)
+            .aria_label("关闭")
+            .child(
+                image(&self.icons, icons::CLOSE, theme).size(px(if theme == Theme::Mac {
+                    14.
+                } else {
+                    16.
+                })),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.dispatch(Action::Respond(false), cx)));
         let mut panel = div()
             .id("dialog")
             .role(Role::Dialog)
@@ -421,10 +534,18 @@ impl PhotoWindow {
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
-            .rounded_lg()
+            .border_1()
+            .border_color(rgb(if theme == Theme::Xp {
+                0x0a50ce
+            } else {
+                p.border
+            }))
             .bg(rgb(p.surface))
-            .child(div().text_size(px(17.)).child(dialog.title()));
+            .child(
+                title
+                    .when(theme == Theme::Mac, |t| t.flex_row_reverse())
+                    .child(close),
+            );
         let mut body = div()
             .id("dialog-body")
             .overflow_y_scroll()
@@ -432,38 +553,61 @@ impl PhotoWindow {
             .pr_2();
         if let Some(rows) = dialog.rows() {
             panel = panel.w(px(600.).min(size.width - px(24.))).child(
-                shortcut_row("操作", "快捷键")
+                shortcut_row("范围", "操作", "快捷键", p.muted)
+                    .mx_3()
                     .text_color(rgb(p.muted))
                     .pr_2()
                     .border_b_1()
                     .border_color(rgb(p.border)),
             );
+            let mut previous = "";
             body = body
+                .when(theme.is_classic(), |b| b.bg(rgb(0xffffff)))
                 .max_h(size.height - px(160.))
-                .children(rows.enumerate().map(|(i, (action, keys))| {
-                    shortcut_row(action, keys)
+                .children(rows.enumerate().map(|(i, (scope, action, keys))| {
+                    let header = if scope == previous { "" } else { scope };
+                    previous = scope;
+                    shortcut_row(header, action, keys, p.accent)
+                        .when(theme == Theme::Mac && i % 2 == 1, |r| r.bg(rgb(0xedf3fc)))
                         .id(("shortcut", i))
                         .role(Role::Label)
-                        .aria_value(format!("{action} {keys}"))
+                        .aria_value(format!("{scope} {action} {keys}"))
                 }));
         } else {
             panel = panel.w(px(440.).min(size.width - px(24.)));
-            let prompt = dialog.body();
-            body = body
-                .role(Role::Label)
-                .aria_value(prompt.clone())
-                .max_h(size.height - px(120.))
-                .child(prompt);
+            body = body.max_h(size.height - px(120.));
+            if let Some(value) = dialog.interval_input() {
+                body = body.child("每张图片显示的秒数（0.1 至 60）").child(
+                    div()
+                        .id("interval-input")
+                        .role(Role::TextInput)
+                        .aria_label("播放间隔（秒）")
+                        .aria_value(value.to_owned())
+                        .p_2()
+                        .mt_2()
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .bg(rgb(p.raised))
+                        .child(format!("{value}│")),
+                );
+            } else {
+                let prompt = dialog.body();
+                body = body
+                    .role(Role::Label)
+                    .aria_value(prompt.clone())
+                    .child(prompt);
+            }
         }
         layer.child(
             panel
                 .child(
                     div()
                         .relative()
+                        .mx_3()
                         .child(body)
                         .child(scroll_indicator(scroll.clone(), p)),
                 )
-                .child(row),
+                .child(row.mx_3().mb_2()),
         )
     }
 }

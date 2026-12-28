@@ -1,3 +1,4 @@
+use crate::theme::Theme;
 use crate::{catalog::Sort, view::PreviewSettings};
 use directories::ProjectDirs;
 
@@ -79,6 +80,11 @@ impl Geometry {
 #[serde(default)]
 pub struct Settings {
     pub dark: Option<bool>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "classic_theme"
+    )]
+    pub classic_theme: Option<Theme>,
     pub last_dir: PathBuf,
     pub folders: Vec<PathBuf>,
     pub images: Vec<PathBuf>,
@@ -88,13 +94,29 @@ pub struct Settings {
     pub preview_window: Geometry,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecentGroup {
-    Folders,
-    Images,
+fn classic_theme<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Theme>, D::Error> {
+    let value = serde_json::Value::deserialize(input)?;
+    Ok(Theme::deserialize(value).ok().filter(|t| t.is_classic()))
 }
 
 impl Settings {
+    pub fn theme(&self) -> Theme {
+        self.classic_theme
+            .unwrap_or(if self.dark.unwrap_or_default() {
+                Theme::Dark
+            } else {
+                Theme::Light
+            })
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        // Qt 仍通过 dark 共享普通主题偏好，经典主题可独立覆盖它。
+        self.classic_theme = theme.is_classic().then_some(theme);
+        if !theme.is_classic() {
+            self.dark = Some(theme.is_dark());
+        }
+    }
+
     fn path() -> Option<PathBuf> {
         Some(dirs()?.config_dir().join("settings.json"))
     }
@@ -153,24 +175,11 @@ impl Settings {
         Ok(())
     }
 
-    pub fn recent_groups(&self) -> impl Iterator<Item = (&'static str, RecentGroup)> {
-        [
-            ("最近文件夹", RecentGroup::Folders),
-            ("最近图片", RecentGroup::Images),
-        ]
-        .into_iter()
-        .filter(|&(_, group)| self.available_recent(Some(group)).next().is_some())
-    }
-
-    pub fn available_recent(&self, group: Option<RecentGroup>) -> impl Iterator<Item = &PathBuf> {
+    pub fn available_recent(&self) -> impl Iterator<Item = &PathBuf> {
         self.folders
             .iter()
-            .filter(move |path| group != Some(RecentGroup::Images) && path.is_dir())
-            .chain(
-                self.images
-                    .iter()
-                    .filter(move |path| group != Some(RecentGroup::Folders) && path.is_file()),
-            )
+            .filter(|p| p.is_dir())
+            .chain(self.images.iter().filter(|p| p.is_file()))
     }
 
     pub fn recent(&self) -> impl Iterator<Item = &PathBuf> {

@@ -1,0 +1,27 @@
+window.csd:not(.fullscreen), window.solid-csd:not(.fullscreen) { border: 3px solid #0a50ce; }
+.toolbar {
+    background: linear-gradient(#3c8cf6, #2d74ea 8%, #1462dd 18%, #0a5ad8 55%, #0853cf 88%, #0640ae);
+    color: white;
+    font-weight: bold;
+}
+.toolbar button { color: white; border-radius: 3px; }
+.toolbar button:disabled { color: #b4cdf4; }
+.toolbar button:hover, .toolbar button.selected { background: #3476df; border-color: #91b7ff; }
+.toolbar button:active { background: #083aa9; }
+.toolbar button:focus-visible { outline-color: white; }
+.toolbar .controls button {
+    min-height: 20px; min-width: 22px; padding: 1px;
+    background: linear-gradient(to bottom right, #7daaf8, #3a72e6 45%, #1c4fc9);
+    border: 1px solid white;
+}
+.toolbar .controls button.close { background: linear-gradient(to bottom right, #ee9c80, #d9572f 45%, #b53a13); }
+.toolbar .controls button:hover { border-color: #ffe17d; }
+popover > contents { background: white; border-radius: 0; }
+popover button:hover, popover button:focus { background: #316ac5; color: white; border-radius: 0; }
+.shortcuts { background: white; border-color: #7f9db9; }
+dialog .dialog-action-area button, .shortcuts .header {
+    background: linear-gradient(white, #ecebe6 86%, #d6d0c5); border: 1px solid #aca899;
+}
+dialog .dialog-action-area button { border-color: #003c74; border-radius: 3px; }
+tooltip { background: #ffffe1; color: black; }
+scrollbar slider { background: linear-gradient(to right, #d2defc, #adc3f4); border: 1px solid #9ab0e8; }

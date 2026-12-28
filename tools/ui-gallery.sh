@@ -187,9 +187,8 @@ if abs(w-int(sys.argv[1])) > 1 or abs(h-int(sys.argv[2])) > 1:
 print(w,h)
 ' "$1" "$2"
 }
-# Qt 的缩放热区覆盖在画布上，适应窗口时仍然各留 2 像素。
-canvas_width=1190
-if [ "${binary##*/}" = ImageViewer ]; then canvas_width=1200; fi
+# 缩放热区覆盖在画布上，适应窗口时仍然各留 2 像素。
+canvas_width=1200
 check_width() {
     import -window "$preview" -crop 1200x1+0+408 -depth 8 rgb:- | python3 -c '
 import sys

@@ -1,6 +1,7 @@
 use gtk4::{gdk, glib, graphene::Rect, prelude::*, subclass::prelude::*};
 use imageviewer_core::{
     layout::SCROLLBAR,
+    theme::Theme,
     viewer::{Card, GalleryScroll},
 };
 use std::{
@@ -15,7 +16,7 @@ mod imp {
     pub struct Canvas {
         pub(super) queue: std::cell::OnceCell<super::super::Queue>,
         pub cards: RefCell<Vec<Card>>,
-        pub dark: Cell<bool>,
+        pub theme: Cell<Option<Theme>>,
         pub scroll: Cell<Option<GalleryScroll>>,
         pub textures: RefCell<HashMap<u64, gdk::MemoryTexture>>,
     }
@@ -59,7 +60,7 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             let textures = self.textures.borrow();
-            let p = imageviewer_core::theme::Palette::new(self.dark.get());
+            let p = self.theme.get().unwrap_or(Theme::Light).palette();
             let color = |rgb: u32| {
                 let [_, r, g, b] = rgb.to_be_bytes();
                 gdk::RGBA::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.)
@@ -143,8 +144,8 @@ impl Canvas {
         self.scroll().is_some() && x as f32 >= self.width() as f32 - SCROLLBAR
     }
 
-    pub fn update(&self, cards: Vec<Card>, dark: bool, scroll: Option<GalleryScroll>) {
-        self.imp().dark.set(dark);
+    pub fn update(&self, cards: Vec<Card>, theme: Theme, scroll: Option<GalleryScroll>) {
+        self.imp().theme.set(Some(theme));
         self.imp().scroll.set(scroll);
         let mut textures = self.imp().textures.borrow_mut();
         *textures = cards

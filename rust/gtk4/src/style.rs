@@ -1,5 +1,5 @@
 use gtk4::{self as gtk, gdk};
-use imageviewer_core::theme::Palette;
+use imageviewer_core::theme::{Palette, Theme};
 
 pub fn install() -> gtk::CssProvider {
     let provider = gtk::CssProvider::new();
@@ -13,9 +13,9 @@ pub fn install() -> gtk::CssProvider {
     provider
 }
 
-pub fn apply(provider: &gtk::CssProvider, dark: bool) {
+pub fn apply(provider: &gtk::CssProvider, theme: Theme) {
     if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(dark);
+        settings.set_gtk_application_prefer_dark_theme(theme.is_dark());
     }
     let Palette {
         surface,
@@ -27,11 +27,27 @@ pub fn apply(provider: &gtk::CssProvider, dark: bool) {
         on_accent,
         disabled,
         scrollbar,
-    } = Palette::new(dark);
+    } = theme.palette();
+    let classic = match theme {
+        Theme::Mac => include_str!("mac.css"),
+        Theme::Xp => include_str!("xp.css"),
+        _ => "",
+    };
     provider.load_from_data(&format!("
         window, .toolbar, popover > contents, popover > arrow, tooltip {{
             background: #{surface:06x}; color: #{text:06x}; border-color: #{border:06x};
         }}
+        window.csd, window.solid-csd {{border-radius: 0; border: none; padding: 0; box-shadow: none;}}
+        window decoration, popover > contents {{box-shadow: none;}}
+        .toolbar {{padding: 2px 6px;}}
+        .toolbar .controls button {{min-height: 20px; padding: 6px;}}
+        .toolbar button.selected {{background: #{raised:06x}; border-color: #{accent:06x};}}
+        .shortcuts {{border: 1px solid #{border:06x};}}
+        .shortcuts label {{padding: 4px 8px; min-height: 20px;}}
+        .shortcuts .header {{border-bottom: 1px solid #{border:06x}; color: #{muted:06x};}}
+        .shortcuts .scope {{font-weight: bold; color: #{accent:06x};}}
+        popover > contents {{border: 1px solid #{border:06x}; padding: 4px;}}
+        popover button {{min-height: 20px; padding: 4px 10px;}}
         label {{color: inherit;}}
         button {{
             color: #{text:06x}; background: #{raised:06x}; border: 1px solid #{border:06x};
@@ -39,7 +55,7 @@ pub fn apply(provider: &gtk::CssProvider, dark: bool) {
         }}
         .toolbar button, popover button {{background: transparent; border-color: transparent;}}
         .gallery-toolbar {{padding-top: 1px; padding-bottom: 1px;}}
-        .toolbar button {{min-width: 20px; padding: 5px 7px;}}
+        .toolbar button {{min-height: 20px; min-width: 20px; padding: 4px 6px; margin: 0;}}
         button:hover, .toolbar button:hover, popover button:hover {{background: #{raised:06x};}}
         button:active, button:checked, .toolbar button:active, .toolbar button:checked {{background: #{border:06x};}}
         button:focus-visible {{outline: 2px solid #{accent:06x}; outline-offset: -2px;}}
@@ -54,5 +70,6 @@ pub fn apply(provider: &gtk::CssProvider, dark: bool) {
         progressbar progress {{background: #{accent:06x};}}
         scrollbar slider {{background: #{scrollbar:06x};}}
         scrollbar slider:hover {{background: #{accent:06x};}}
+        {classic}
     "));
 }

@@ -84,7 +84,7 @@ expected() {
     esac
 }
 
-read -r _ _ _ last < "$work/resize"
+read -r _ _ first last < "$work/resize"
 xdotool key --delay 120 End shift+F1 shift+Home shift+Left Return
 wait_for focused "Viewer - $last (128x96) [5/5]"
 mode=windowed
@@ -124,31 +124,20 @@ window_count() {
     [ "$(xdotool search --onlyvisible --pid "$app" | wc -l)" -eq "$1" ]
 }
 
-# Qt 使用右键菜单快捷键，其他界面用 Tab 倒序聚焦“更多”。
-focus_menu() {
-    case "${binary##*/}" in
-        ImageViewer) return 0 ;;
-        imageviewer) xdotool key --delay 120 shift+Tab shift+Tab shift+Tab ;;
-        *) xdotool key --delay 120 shift+Tab ;;
-    esac
-}
-
 xdotool key --delay 120 Home Return
-activate=Return
+wait_for focused "Viewer - $first (128x96) [1/5]"
 while read -r width height first last; do
-    menu_key=$activate
-    if [ "${binary##*/}" = ImageViewer ]; then menu_key=shift+F10; fi
-    echo "菜单焦点  ${width}x$height  $menu_key Escape End"
+    xdotool key Home
+    echo "菜单焦点  ${width}x$height  Shift+F10 Escape End"
     wait_for focused "Viewer - $first (128x96) [1/5]"
-    focus_menu
     win=$(xdotool getwindowfocus)
     xdotool windowsize "$win" "$width" "$height"
     wait_for resized
     # 原生弹窗消失时，i3 会把焦点交给指针下的窗口。让指针留在预览画布内。
     xdotool mousemove --window "$win" "$((width / 2))" "$((height / 2))"
     sleep 0.15
-    # 激活按钮不能同时翻图。Escape 只应关闭菜单，End 应能翻到末张。
-    xdotool key --delay 150 "$menu_key"
+    # 打开菜单不能同时翻图。Escape 只应关闭菜单，End 应能翻到末张。
+    xdotool key --delay 150 shift+F10
     wait_for focused "Viewer - $first (128x96) [1/5]"
     case "${binary##*/}" in
         imageviewer-gtk4|ImageViewer)
@@ -159,8 +148,6 @@ while read -r width height first last; do
         *) xdotool key --delay 150 Escape End ;;
     esac
     wait_for focused "Viewer - $last (128x96) [5/5]"
-    if [ "$activate" = Return ]; then xdotool key Home; fi
-    activate=space
 done < "$work/resize"
 xdotool key Escape
 wait_for focused ImageViewer

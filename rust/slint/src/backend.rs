@@ -5,6 +5,7 @@ use imageviewer_core::{
     icons,
     layout::{BarHeights, SCROLLBAR},
     platform::accepts_drop,
+    theme::Theme,
     viewer::{
         Action, Card, Command, GalleryDrag, Menu, Navigation, Tool, Viewer, focus_index,
         navigate_controls,
@@ -28,8 +29,8 @@ use std::{
     time::Duration,
 };
 
-fn icon(cache: &icons::Cache<Image>, svg: &'static [u8], dark: bool) -> Image {
-    cache.get(svg, dark, |rgba| {
+fn icon(cache: &icons::Cache<Image>, svg: &'static [u8], theme: Theme) -> Image {
+    cache.get(svg, theme, |rgba| {
         Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
             &rgba,
             icons::SIZE,
@@ -38,10 +39,13 @@ fn icon(cache: &icons::Cache<Image>, svg: &'static [u8], dark: bool) -> Image {
     })
 }
 
-fn colors(dark: bool) -> Colors {
-    let p = imageviewer_core::theme::Palette::new(dark);
+fn colors(theme: Theme) -> Colors {
+    let p = theme.palette();
     let color = |v: u32| slint::Color::from_argb_encoded(0xff000000 | v);
     Colors {
+        xp: theme == Theme::Xp,
+        mac: theme == Theme::Mac,
+        scrollbar: color(p.scrollbar),
         surface: color(p.surface),
         raised: color(p.raised),
         text: color(p.text),
@@ -52,22 +56,18 @@ fn colors(dark: bool) -> Colors {
     }
 }
 
-fn entries(items: &[Tool], icons: &icons::Cache<Image>, dark: bool) -> ModelRc<Entry> {
+fn entries(items: &[Tool], icons: &icons::Cache<Image>, theme: Theme) -> ModelRc<Entry> {
     ModelRc::new(VecModel::from_iter(items.iter().map(|item| {
         let icon = item
             .icon
-            .map(|svg| icon(icons, svg, dark))
+            .map(|svg| icon(icons, svg, theme))
             .unwrap_or_default();
         Entry {
-            label: if item.icon.is_none()
-                && matches!(
-                    item.command,
-                    Command::Show(Menu::Interval | Menu::Display | Menu::Sort)
-                ) {
-                format!("{}  ›", item.label).into()
-            } else {
-                item.label.as_str().into()
-            },
+            label: item.label.as_str().into(),
+            submenu: matches!(item.command, Command::Show(_)),
+            checked: item.checked,
+            separator: item.separator_before,
+            label_only: item.command == Command::Label,
             icon,
             has_icon: item.icon.is_some(),
             enabled: item.enabled,
@@ -102,15 +102,13 @@ impl Controls {
         }
     }
 
-    fn show(&self, ui: &Screen, v: &Viewer, menu: Menu) {
-        let options = v.menu(menu, ui.get_preview(), ui.get_view_width());
-        ui.set_options(entries(&options, &self.icons, v.dark()));
+    fn show(&self, ui: &Screen, v: &Viewer, menu: Menu, anchor: [f32; 2]) {
+        let options = v.menu(menu, ui.get_preview());
+        ui.set_options(entries(&options, &self.icons, v.theme()));
         self.options.replace(options);
         self.menu.set(Some(menu));
-        ui.set_menu_right(matches!(
-            menu,
-            Menu::More | Menu::Interval | Menu::Context | Menu::Background | Menu::Sort
-        ));
+        ui.set_menu_x(anchor[0]);
+        ui.set_menu_y(anchor[1]);
         ui.set_cursor_index(-1);
         ui.set_menu_open(true);
     }
@@ -137,6 +135,7 @@ fn key_name(text: &str) -> String {
         (Key::Delete, "delete"),
         (Key::F1, "f1"),
         (Key::F5, "f5"),
+        (Key::F10, "f10"),
         (Key::F11, "f11"),
     ];
     for (key, name) in special {
@@ -191,6 +190,12 @@ impl Controller {
     }
 
     fn activate(&self, ui: &Screen, controls: &Controls, cmd: Command) {
+        let nested = ui.get_menu_open();
+        let anchor = if nested {
+            [ui.get_menu_x(), ui.get_menu_y()]
+        } else {
+            controls.pointer.get().unwrap_or([8., ui.get_canvas_top()])
+        };
         ui.set_cursor_index(-1);
         ui.set_menu_open(false);
         match cmd {
@@ -200,7 +205,12 @@ impl Controller {
                     eprintln!("复制路径失败，{e}");
                 }
             }
-            Command::Show(menu) => controls.show(ui, &self.viewer.borrow(), menu),
+            Command::Show(menu) => {
+                controls.show(ui, &self.viewer.borrow(), menu, anchor);
+                if nested {
+                    ui.set_cursor_index(0);
+                }
+            }
             Command::Label => {}
         }
     }
@@ -252,12 +262,28 @@ impl Controller {
         screen.on_folder(move || app.act(Action::Folder));
         let app = self.clone();
         screen.on_answer(move |alt| app.act(Action::Respond(alt)));
+        let app = self.clone();
+        screen.on_edit_interval(move |value| app.viewer.borrow_mut().set_interval_input(&value));
         let weak = screen.as_weak();
         screen.on_drag_window(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.window().with_winit_window(|native| {
                     let _ = native.drag_window();
                 });
+            }
+        });
+        let weak = screen.as_weak();
+        screen.on_minimize(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().set_minimized(true);
+            }
+        });
+        let app = self.clone();
+        screen.on_close_window(move || {
+            if preview {
+                app.act(Action::Close);
+            } else {
+                let _ = slint::quit_event_loop();
             }
         });
         let weak = screen.as_weak();
@@ -298,7 +324,12 @@ impl Controller {
                 } else {
                     Menu::Background
                 };
-                buttons.show(&ui, &app.viewer.borrow(), menu);
+                buttons.show(
+                    &ui,
+                    &app.viewer.borrow(),
+                    menu,
+                    buttons.pointer.get().unwrap_or([8., 8.]),
+                );
             }
         });
         let app = self.clone();
@@ -349,7 +380,12 @@ impl Controller {
                 return true;
             }
             if let Some(menu) = Menu::shortcut(&key, ctrl, shift, alt, preview) {
-                controls.show(&ui, &app.viewer.borrow(), menu);
+                let anchor = if menu == Menu::Recent {
+                    [8., ui.get_canvas_top() + 8.]
+                } else {
+                    [ui.get_view_width() / 2., ui.get_view_height() / 2.]
+                };
+                controls.show(&ui, &app.viewer.borrow(), menu, anchor);
                 return true;
             }
             if ui.get_menu_open() || ui.get_cursor_index() >= 0 || key == "tab" {
@@ -400,12 +436,12 @@ impl Controller {
         #[cfg(target_os = "linux")]
         let mut zoom_lines = imageviewer_core::platform::X11Wheel::default();
         let drop_handled = Cell::new(false);
+        let first_resize = Cell::new(true);
         screen.window().on_winit_window_event(move |window, event| {
             if !matches!(event, WindowEvent::DroppedFile(_)) {
                 drop_handled.set(false);
             }
-            if preview
-                && let WindowEvent::CursorMoved { position, .. } = event
+            if let WindowEvent::CursorMoved { position, .. } = event
                 && let Some(ui) = weak.upgrade()
             {
                 let pos = position.to_logical::<f32>(window.scale_factor().into());
@@ -430,6 +466,25 @@ impl Controller {
                         return;
                     }
                     let scale = native.scale_factor();
+                    if matches!(event, WindowEvent::Resized(_))
+                        && first_resize.replace(false)
+                        && !native.is_maximized()
+                        && let Some(monitor) = native.current_monitor()
+                    {
+                        let bounds = monitor.size();
+                        let size = native.inner_size();
+                        if size.width > bounds.width || size.height > bounds.height {
+                            let w = size.width.min(bounds.width);
+                            let h = size.height.min(bounds.height);
+                            let mut origin = monitor.position();
+                            origin.x += ((bounds.width - w) / 2) as i32;
+                            origin.y += ((bounds.height - h) / 2) as i32;
+                            native.set_outer_position(origin);
+                            let _ = native.request_inner_size(
+                                slint::winit_030::winit::dpi::PhysicalSize::new(w, h),
+                            );
+                        }
+                    }
                     #[cfg(target_os = "linux")]
                     if matches!(event, WindowEvent::Resized(_))
                         && let Some(pos) = restore_position.take()
@@ -489,7 +544,7 @@ impl Controller {
                     drop_handled.set(true);
                     Action::Open(path.clone())
                 }
-                WindowEvent::CursorLeft { .. } if preview => {
+                WindowEvent::CursorLeft { .. } => {
                     native.pointer.set(None);
                     return EventResult::Propagate;
                 }
@@ -534,6 +589,7 @@ struct Window {
     screen: Screen,
     preview: bool,
     size: (f32, f32),
+    theme: Option<Theme>,
     images: HashMap<u64, Image>,
     tiles: Rc<VecModel<Tile>>,
 }
@@ -554,6 +610,7 @@ impl Window {
             screen,
             preview,
             size: (0., 0.),
+            theme: None,
             images: HashMap::new(),
             tiles,
         })
@@ -626,8 +683,14 @@ impl Window {
         if !dirty && self.size == size {
             return Ok(());
         }
-        let tools = viewer.toolbar(self.preview, size.0);
-        if *self.controls.tools.borrow() != tools || viewer.dark() != self.screen.get_dark() {
+        let theme = viewer.theme();
+        let reserved = match theme {
+            Theme::Mac => 80.,
+            Theme::Xp => 106.,
+            _ => 130.,
+        };
+        let tools = viewer.toolbar(self.preview, size.0 - reserved);
+        if *self.controls.tools.borrow() != tools || self.theme != Some(theme) {
             if !self.screen.get_menu_open()
                 && let Ok(i) = usize::try_from(self.screen.get_cursor_index())
             {
@@ -638,24 +701,46 @@ impl Window {
                 self.screen.set_cursor_index(focus.map_or(-1, |i| i as i32));
             }
             self.screen
-                .set_tools(entries(&tools, &self.controls.icons, viewer.dark()));
+                .set_tools(entries(&tools, &self.controls.icons, theme));
+            let split = tools
+                .iter()
+                .position(|item| matches!(item.command, Command::Copy(_)))
+                .unwrap_or(tools.len());
+            self.screen.set_split(split as i32);
             self.controls.tools.replace(tools);
         }
-        let dark = viewer.dark();
-        self.screen.set_dark(dark);
-        self.screen.set_colors(colors(dark));
+        if self.theme != Some(theme) {
+            self.theme = Some(theme);
+            self.screen.set_colors(colors(theme));
+            let window_icon = |svg| icon(&self.controls.icons, svg, theme);
+            self.screen.set_minimize_icon(window_icon(icons::MINIMIZE));
+            self.screen.set_close_icon(window_icon(icons::CLOSE));
+        }
+        let maximize = if self.screen.window().is_maximized() {
+            icons::RESTORE
+        } else {
+            icons::MAXIMIZE
+        };
+        self.screen
+            .set_maximize_icon(icon(&self.controls.icons, maximize, theme));
         self.screen.set_prompt(match viewer.dialog() {
             Some(d) if d.preview == self.preview => {
                 let rows = d.rows().map(|rows| {
-                    ModelRc::new(VecModel::from_iter(rows.map(|(action, keys)| Shortcut {
-                        action: action.into(),
-                        keys: keys.into(),
+                    ModelRc::new(VecModel::from_iter(rows.map(|(scope, action, keys)| {
+                        Shortcut {
+                            scope: scope.into(),
+                            action: action.into(),
+                            keys: keys.into(),
+                        }
                     })))
                 });
                 Prompt {
                     blocked: true,
                     title: d.title().into(),
-                    body: d.body().into(),
+                    interval: d.interval_input().is_some(),
+                    body: d
+                        .interval_input()
+                        .map_or_else(|| d.body().into(), Into::into),
                     rows: rows.unwrap_or_default(),
                     buttons: ModelRc::new(VecModel::from_iter(d.buttons().iter().copied().map(
                         |(alternate, label)| Response {
@@ -679,7 +764,7 @@ impl Window {
                 self.screen
                     .set_formats(imageviewer_core::theme::FORMATS_HINT.into());
                 self.screen
-                    .set_welcome_icon(icon(&self.controls.icons, icons::IMAGE, dark));
+                    .set_welcome_icon(icon(&self.controls.icons, icons::IMAGE, theme));
             } else {
                 self.screen.set_welcome_title(Default::default());
             }

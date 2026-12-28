@@ -20,8 +20,8 @@ enum Event {
     Motion(f32),
     Copy(bool, Option<std::path::PathBuf>),
     Context(bool, Menu, i32, i32),
+    KeyboardMenu(bool, Menu),
     Resize,
-    MenuClosed,
     Quit,
 }
 
@@ -42,6 +42,7 @@ struct Screen {
     preview: bool,
     canvas: Canvas,
     toolbar: toolbar::Bar,
+    header: gtk::ScrolledWindow,
     queue: Queue,
     status: gtk::Label,
     progress: gtk::ProgressBar,
@@ -68,16 +69,18 @@ impl Screen {
         overlay.add_overlay(&welcome.root);
         let heights = BarHeights::for_window(preview);
         let toolbar = toolbar::Bar::new();
+        let titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        window.set_titlebar(Some(&titlebar));
+        titlebar.set_visible(false);
         if !preview {
             toolbar.root.add_css_class("gallery-toolbar");
-            toolbar.root.set_height_request(heights.toolbar as i32);
         }
         let status = gtk::Label::builder()
             .xalign(0.)
             .margin_start(12)
             .margin_end(12)
-            .margin_top(6)
-            .margin_bottom(6)
+            .margin_top(3)
+            .margin_bottom(3)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -101,7 +104,15 @@ impl Screen {
         footer.append(&detail);
         let handle = gtk::WindowHandle::new();
         handle.set_child(Some(&toolbar.root));
-        content.append(&handle);
+        // 当前工具组的最小宽度不能阻止窗口缩小，按画布新宽度再决定保留哪些组。
+        let header = gtk::ScrolledWindow::builder()
+            .child(&handle)
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .build();
+        header.set_height_request(heights.toolbar as i32);
+        content.append(&header);
         content.append(&overlay);
         content.append(&footer);
         window.set_child(Some(&content));
@@ -119,6 +130,7 @@ impl Screen {
             canvas,
             preview,
             toolbar,
+            header,
             status,
             progress,
             welcome,
@@ -156,7 +168,7 @@ impl Screen {
                 if !self.full {
                     geometry::record(&self.window, v.geometry(true));
                 }
-                self.canvas.update(Vec::new(), v.dark(), None);
+                self.canvas.update(Vec::new(), v.theme(), None);
                 self.window.hide();
                 if self.full {
                     // 复用全屏表面会让 GTK 把屏幕尺寸当成普通窗口尺寸。
@@ -184,7 +196,7 @@ impl Screen {
             self.reveal = false;
         }
         let bars = !full || self.reveal;
-        self.toolbar.root.set_visible(bars);
+        self.header.set_visible(bars);
         self.footer.set_visible(bars);
         self.window.set_title(Some(&v.title(self.preview)));
         let status = v.status(self.preview);
@@ -213,9 +225,10 @@ impl Screen {
             }
         }
         self.welcome.update(v, self.preview, cards.is_empty());
-        self.toolbar.update(v, self.preview, w, &self.queue);
+        self.toolbar
+            .update(v, self.preview, w, &self.queue, self.window.upcast_ref());
         let scroll = v.gallery_scroll().filter(|_| !self.preview);
-        self.canvas.update(cards, v.dark(), scroll);
+        self.canvas.update(cards, v.theme(), scroll);
         if opening {
             geometry::present(&self.window, *v.geometry(self.preview), self.preview);
             self.canvas.grab_focus();
@@ -233,7 +246,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
     let mut gallery = Screen::new(app, &queue, false);
     let mut preview = Screen::new(app, &queue, true);
 
-    let mut dark = None;
+    let mut theme = None;
     let app = app.clone();
     glib::spawn_future_local(async move {
         let mut next = None;
@@ -246,7 +259,6 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
             {
                 match event {
                     Event::Resize => continue,
-                    Event::MenuClosed => {}
                     Event::Quit => {
                         geometry::record(&gallery.window, viewer.geometry(false));
                         geometry::record(&preview.window, viewer.geometry(true));
@@ -265,6 +277,20 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                             continue;
                         }
                         preview.reveal = value;
+                    }
+                    Event::KeyboardMenu(owner, menu) => {
+                        let canvas = if owner {
+                            &preview.canvas
+                        } else {
+                            &gallery.canvas
+                        };
+                        let (x, y) = if menu == Menu::Recent {
+                            (8, 8)
+                        } else {
+                            (canvas.width() / 2, canvas.height() / 2)
+                        };
+                        toolbar::context(canvas, x, y, &viewer, owner, menu, &queue);
+                        continue;
                     }
                     Event::Context(owner, menu, x, y) => {
                         let screen = if owner { &preview } else { &gallery };
@@ -302,15 +328,18 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                     } else {
                         &gallery.window
                     };
-                    let alternate = dialog::show(parent, prompt).await;
+                    let (alternate, seconds) = dialog::show(parent, prompt, viewer.theme()).await;
+                    if let Some(s) = seconds {
+                        viewer.set_interval_input(&s);
+                    }
                     viewer.dispatch(Action::Respond(alternate));
                 }
                 dirty = true;
             }
             let updates = viewer.tick(preview.toolbar.menu_open(&preview.canvas));
-            if dark != Some(viewer.dark()) {
-                style::apply(&style, viewer.dark());
-                dark = Some(viewer.dark());
+            if theme != Some(viewer.theme()) {
+                style::apply(&style, viewer.theme());
+                theme = Some(viewer.theme());
             }
             gallery.update(&mut viewer, dirty || updates.gallery);
             preview.update(&mut viewer, dirty || updates.preview);

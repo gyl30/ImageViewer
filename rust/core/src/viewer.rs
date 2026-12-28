@@ -1,6 +1,7 @@
 mod commands;
 pub use commands::{
-    Command, Menu, Navigation, Tool, focus_index, navigate_controls, navigate_focused,
+    Command, Controls, Menu, Navigation, PreviewControls, Tool, focus_index, navigate_controls,
+    navigate_focused,
 };
 mod dialog;
 pub use dialog::Dialog;
@@ -105,7 +106,7 @@ pub enum Action {
     Recent(usize),
     Sort(SortKey),
     Reverse,
-    Theme,
+    SetTheme(crate::theme::Theme),
     ClearCache,
     Help(bool),
     Respond(bool),
@@ -136,6 +137,7 @@ pub enum Action {
     Slideshow,
     Loop,
     Interval(u32),
+    CustomInterval,
     Fullscreen,
     TrashSelection,
     Trash,
@@ -235,8 +237,8 @@ impl Viewer {
         }
     }
 
-    pub fn dark(&self) -> bool {
-        self.settings.dark.unwrap_or(false)
+    pub fn theme(&self) -> crate::theme::Theme {
+        self.settings.theme()
     }
 
     pub fn zoom_label(&self) -> String {
@@ -399,10 +401,7 @@ impl Viewer {
 
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
         let photos = self.catalog.photos();
-        let size = vec2(
-            (width - 2. * crate::layout::FRAME - crate::layout::SCROLLBAR).max(1.),
-            height.max(1.),
-        );
+        let size = vec2((width - crate::layout::SCROLLBAR).max(1.), height.max(1.));
         let viewport = self
             .layout
             .reflow(photos, self.viewport, size, self.selection);
@@ -428,7 +427,7 @@ impl Viewer {
                 let photo = &photos[i];
                 let tile = self.thumbs.tile(photo);
                 let image = tile.and_then(|t| t.texture.clone());
-                let bounds = self.layout.cards[i].translate(vec2(crate::layout::FRAME, -scroll));
+                let bounds = self.layout.cards[i].translate(vec2(0., -scroll));
                 let mut card = Card::new(
                     i,
                     bounds,
@@ -450,16 +449,7 @@ impl Viewer {
     }
 
     pub fn preview(&mut self, width: f32, height: f32) -> Option<Card> {
-        let window = self.settings.preview_window;
-        let inset = if window.fullscreen || window.maximized {
-            0.
-        } else {
-            crate::layout::FRAME.min(((width - 1.) * 0.5).max(0.))
-        };
-        let viewport = Rect::from_min_size(
-            pos2(inset, 0.),
-            vec2((width - 2. * inset).max(1.), height.max(1.)),
-        );
+        let viewport = Rect::from_min_size(pos2(0., 0.), vec2(width.max(1.), height.max(1.)));
         self.preview
             .as_mut()?
             .card(viewport, self.settings.preview.mode)
@@ -627,7 +617,7 @@ impl Viewer {
                     }
                 }
             }
-            Theme => self.settings.dark = Some(!self.dark()),
+            SetTheme(theme) => self.settings.set_theme(theme),
             ClearCache => {
                 self.thumbs.clear();
                 self.notice = Some(Notice::cache_cleared());
@@ -697,6 +687,7 @@ impl Viewer {
                     },
                 );
             }
+            CustomInterval => self.dialog = Some(Dialog::interval(self.settings.preview.seconds)),
             Interval(seconds) => {
                 self.settings.preview.seconds = f64::from(seconds.clamp(1, 60));
                 if let Some(p) = &mut self.preview {

@@ -2,9 +2,7 @@ use imageviewer_core::{layout, thumbnails};
 
 use eframe::egui::{
     self, Align2, CursorIcon, FontId, Key, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui,
-    pos2,
-    scroll_area::{ScrollBarVisibility, ScrollSource},
-    vec2,
+    pos2, scroll_area::ScrollSource, vec2,
 };
 
 use crate::{Action, catalog::Photo};
@@ -17,7 +15,7 @@ pub struct Gallery {
     viewport: Rect,
     selection: Option<usize>,
     selection_scroll: Option<SelectionScroll>,
-    menu_target: Option<usize>,
+    pub menu_target: Option<std::path::PathBuf>,
 }
 
 impl Gallery {
@@ -67,13 +65,7 @@ impl Gallery {
         }
     }
 
-    pub fn ui(
-        &mut self,
-        ui: &mut Ui,
-        photos: &[Photo],
-        blocked: bool,
-        mut menu: impl FnMut(&mut Ui, Option<usize>) -> Option<Action>,
-    ) -> Option<Action> {
+    pub fn ui(&mut self, ui: &mut Ui, photos: &[Photo], blocked: bool) -> Option<Action> {
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         let size = ui.available_size() - vec2(layout::SCROLLBAR, 0.0);
         if photos.is_empty() || size.x < 1.0 || size.y < 1.0 {
@@ -98,7 +90,6 @@ impl Gallery {
             .content_margin(0)
             .auto_shrink([false, false])
             .scroll_source(ScrollSource::ALL)
-            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
             .vertical_scroll_offset(offset)
             .show_viewport(ui, |ui, viewport| {
                 let mut visible = self.layout.visible(viewport).collect::<Vec<_>>();
@@ -145,11 +136,9 @@ impl Gallery {
                         action = hovered.map(Action::Preview);
                     }
                     if response.secondary_clicked() {
-                        self.menu_target = hovered;
+                        self.menu_target = hovered.map(|i| photos[i].path.clone());
+                        crate::ui::menu::context(&response, hovered.is_some());
                     }
-                    response.context_menu(|ui| {
-                        action = menu(ui, self.menu_target);
-                    });
                 }
                 for i in visible {
                     let card = self.layout.cards[i].translate(rect.min.to_vec2());
@@ -347,7 +336,7 @@ mod tests {
         };
         let mut action = None;
         let _ = ctx.run_ui(input, |ui| {
-            action = gallery.ui(ui, photos, false, |_, _| None);
+            action = gallery.ui(ui, photos, false);
         });
         action
     }

@@ -1,15 +1,16 @@
 import { ProgressIndicator } from "std-widgets.slint";
 
 export struct Colors {
-    surface: color, raised: color, text: color, muted: color,
+    surface: color, raised: color, text: color, muted: color, scrollbar: color,
+    xp: bool, mac: bool,
     border: color, accent: color, on-accent: color,
 }
 
-export struct Shortcut { action: string, keys: string }
+export struct Shortcut { scope: string, action: string, keys: string }
 export struct Response { label: string, alternate: bool }
 export struct Prompt {
     blocked: bool, title: string, body: string, rows: [Shortcut],
-    buttons: [Response], alternate: bool,
+    buttons: [Response], alternate: bool, interval: bool,
 }
 
 export struct Tile {
@@ -30,6 +31,7 @@ export struct Entry {
     icon: image,
     enabled: bool,
     has-icon: bool,
+    checked: bool, separator: bool, submenu: bool, label-only: bool,
 }
 
 component Tool inherits Rectangle {
@@ -42,14 +44,24 @@ component Tool inherits Rectangle {
     in property <bool> accent;
     in property <bool> highlighted;
     in property <bool> trailing;
+    in property <bool> titlebar;
+    in property <bool> selected;
+    in property <bool> menu-item;
+    in property <bool> submenu;
+    in property <bool> label-only;
+    private property <bool> hovered: enabled && (tap.has-hover || highlighted);
+    private property <bool> inverted: (colors.xp && titlebar) || (menu-item && (colors.xp || colors.mac) && hovered);
     border-width: highlighted || (accent && tap.has-hover) ? 2px : 0px;
     border-color: accent ? colors.text : colors.accent;
     callback triggered;
     height: 32px;
     width: has-icon ? 34px : max(46px, caption.preferred-width + 20px);
-    border-radius: 6px;
-    background: accent ? colors.accent : tap.pressed ? colors.border
-        : tap.has-hover ? colors.raised : transparent;
+    border-radius: menu-item ? 2px : colors.xp ? 3px : 5px;
+    background: accent ? colors.accent
+        : menu-item && hovered && colors.xp ? colors.accent
+        : menu-item && hovered && colors.mac ? @linear-gradient(180deg,#4f86dc,#1f5bc6)
+        : titlebar && colors.xp && (hovered || selected) ? #3476df
+        : tap.pressed || selected ? colors.border : hovered ? colors.raised : transparent;
     accessible-role: button;
     accessible-label: label;
     accessible-enabled: enabled;
@@ -82,11 +94,21 @@ component Tool inherits Rectangle {
         accessible-role: none;
         visible: !root.has-icon;
         text: root.label;
-        color: root.accent ? root.colors.on-accent : root.colors.text;
+        x: root.menu-item ? 12px : 0px;
+        width: parent.width - (root.menu-item ? 35px : 0px);
+        font-weight: root.titlebar && (root.colors.xp || root.label-only) ? 700 : 400;
+        color: root.inverted ? white : root.accent ? root.colors.on-accent : root.colors.text;
         font-size: 14px;
-        horizontal-alignment: center;
+        horizontal-alignment: root.menu-item ? left : center;
         vertical-alignment: center;
         overflow: elide;
+    }
+    if root.menu-item && root.submenu: Text {
+        x: parent.width - 20px;
+        text: "›";
+        color: root.inverted ? white : root.colors.muted;
+        font-size: 18px;
+        vertical-alignment: center;
     }
     tap := TouchArea {
         enabled: root.enabled;
@@ -97,16 +119,57 @@ component Tool inherits Rectangle {
 
 component ToolbarButton inherits Tool {
     in property <Entry> item;
-    label: item.label;
+    titlebar: true;
+    selected: item.checked;
+    label-only: item.label-only;
+    label: item.submenu ? item.label + " ▾" : item.label;
     has-icon: item.has-icon;
     icon: item.icon;
+}
+
+component WindowButton inherits Rectangle {
+    in property <Colors> colors;
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> danger;
+    callback triggered;
+    width: colors.mac ? 18px : colors.xp ? 26px : 34px;
+    height: colors.xp ? 24px : 32px;
+    border-width: colors.xp ? 1px : 0;
+    border-radius: 3px;
+    border-color: pad.has-hover ? #ffe17d : white;
+    background: colors.xp ? (danger
+        ? @linear-gradient(135deg,#ee9c80,#d9572f 45%,#b53a13)
+        : @linear-gradient(135deg,#7daaf8,#3a72e6 45%,#1c4fc9))
+        : pad.has-hover && !colors.mac ? colors.raised : transparent;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => {root.triggered();}
+    Image {
+        width: root.colors.mac ? 14px : root.colors.xp ? 16px : 20px;
+        height: self.width;
+        source: root.icon;
+    }
+    pad := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.triggered(); }
+    }
 }
 
 export component Screen inherits Window {
     in property <bool> preview;
     in property <length> toolbar-height;
     in property <length> status-height;
-    in property <bool> dark;
+    no-frame: true;
+    resize-border-width: immersive ? 0px : 5px;
+    in property <image> close-icon;
+    in property <image> minimize-icon;
+    in property <image> maximize-icon;
+    callback close-window();
+    callback minimize();
+    private property <brush> header: colors.xp ? @linear-gradient(180deg,#3c8cf6,#2d74ea 8%,#1462dd 18%,#0a5ad8 55%,#0853cf 88%,#0640ae)
+        : colors.mac ? @linear-gradient(180deg,#d9d9d9,#b6b6b6) : surface;
+    private property <color> frame: colors.xp ? #0a50ce : colors.mac ? #7a7a7a : line;
     in property <Colors> colors;
     in property <Prompt> prompt;
     in property <string> detail;
@@ -116,6 +179,10 @@ export component Screen inherits Window {
     in property <string> formats;
     callback folder();
     callback answer(bool);
+    callback edit-interval(string);
+    changed prompt => {
+        if !root.prompt.blocked { keyboard.focus(); }
+    }
     callback drag-window();
     callback maximize();
     in property <bool> immersive;
@@ -146,7 +213,8 @@ export component Screen inherits Window {
     in property <[Entry]> options;
     in-out property <bool> menu-open;
     in-out property <int> cursor-index: -1;
-    in property <bool> menu-right;
+    in property <length> menu-x;
+    in property <length> menu-y;
     callback resize();
     changed view-width => {root.resize();}
     changed view-height => {root.resize();}
@@ -169,7 +237,7 @@ export component Screen inherits Window {
     private property <bool> bars-visible: !immersive || reveal || menu-open || cursor-index >= 0;
     private property <length> bar-height: bars-visible ? toolbar-height : 0px;
     private property <length> footer-height: bars-visible ? status-height : 0px;
-    private property <int> split: max(0, tools.length - (preview ? 1 : 3));
+    in property <int> split;
     title: caption;
     background: surface;
     preferred-width: preview ? 1200px : 1024px;
@@ -195,11 +263,26 @@ export component Screen inherits Window {
         accessible-role: navigation;
         accessible-label: root.preview ? "预览工具栏" : "图库工具栏";
         height: root.bar-height;
-        background: root.surface;
+        background: root.header;
+        TouchArea {
+            enabled: !root.immersive;
+            property <bool> dragging;
+            changed pressed => { self.dragging = false; }
+            moved => {
+                if self.pressed && !self.dragging {
+                    self.dragging = true;
+                    root.drag-window();
+                }
+            }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.context-menu(-1); }
+            }
+            double-clicked => { root.maximize(); }
+        }
         HorizontalLayout {
+            x: root.colors.mac ? 72px : 8px;
+            width: parent.width - self.x - (root.colors.mac ? 8px : root.colors.xp ? 98px : 122px);
             padding-top: (root.bar-height - 32px) / 2;
-            padding-left: 12px;
-            padding-right: 12px;
             spacing: 4px;
             for i in root.split: ToolbarButton {
                 item: root.tools[i];
@@ -208,19 +291,7 @@ export component Screen inherits Window {
                 colors: root.colors;
                 triggered => { root.tool(i,false); }
             }
-            TouchArea {
-                horizontal-stretch: 1;
-                enabled: !root.immersive;
-                property <bool> dragging;
-                changed pressed => { self.dragging = false; }
-                moved => {
-                    if self.pressed && !self.dragging {
-                        self.dragging = true;
-                        root.drag-window();
-                    }
-                }
-                double-clicked => { root.maximize(); }
-            }
+            Rectangle { horizontal-stretch: 1; }
             for offset in root.tools.length - root.split: ToolbarButton {
                 property <int> i: root.split + offset;
                 item: root.tools[i];
@@ -229,6 +300,37 @@ export component Screen inherits Window {
                 enabled: self.item.enabled && !root.prompt.blocked;
                 colors: root.colors;
                 triggered => { root.tool(i,false); }
+            }
+        }
+        HorizontalLayout {
+            width: self.preferred-width;
+            height: self.preferred-height;
+            x: root.colors.mac ? 7px : parent.width - self.width - 7px;
+            spacing: 2px;
+            if root.colors.mac: WindowButton {
+                colors: root.colors;
+                label: "关闭";
+                icon: root.close-icon;
+                triggered => { root.close-window(); }
+            }
+            WindowButton {
+                colors: root.colors;
+                label: "最小化";
+                icon: root.minimize-icon;
+                triggered => { root.minimize(); }
+            }
+            WindowButton {
+                colors: root.colors;
+                label: "最大化";
+                icon: root.maximize-icon;
+                triggered => { if !root.immersive {root.maximize();} }
+            }
+            if !root.colors.mac: WindowButton {
+                colors: root.colors;
+                label: "关闭";
+                danger: true;
+                icon: root.close-icon;
+                triggered => { root.close-window(); }
             }
         }
         Rectangle { y: parent.height - self.height; height: 1px; background: root.line; }
@@ -300,7 +402,7 @@ export component Screen inherits Window {
                     width: root.track-width - 2px;
                     height: root.thumb-length;
                     border-radius: self.width / 2;
-                    background: root.colors.muted;
+                    background: root.colors.scrollbar;
                 }
             }
             for tile in root.tiles: Rectangle {
@@ -379,6 +481,7 @@ export component Screen inherits Window {
     footer := Rectangle {
         accessible-role: content-info;
         accessible-label: "状态栏";
+        background: root.colors.mac ? root.header : root.surface;
         y: root.height - self.height;
         height: root.footer-height;
         visible: root.bars-visible;
@@ -434,17 +537,58 @@ export component Screen inherits Window {
             visible: root.prompt.title != "";
             width: min(root.prompt.rows.length > 0 ? 600px : 440px, parent.width - 24px);
             height: content.preferred-height;
-            border-width: 1px;
-            border-color: root.line;
-            border-radius: 7px;
+            border-width: root.colors.xp ? 3px : 1px;
+            border-color: root.frame;
             background: root.surface;
             content := VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
-                Text { text: root.prompt.title; font-size: 17px; color: root.ink; }
+                padding: parent.border-width;
+                spacing: 8px;
                 Rectangle {
-                    height: min(body.preferred-height, root.height - 125px);
+                    height: 34px;
+                    background: root.header;
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: root.prompt.title;
+                        font-weight: 700;
+                        font-size: 14px;
+                        color: root.colors.xp ? white : root.ink;
+                        horizontal-alignment: root.colors.mac ? center : left;
+                        vertical-alignment: center;
+                    }
+                    WindowButton {
+                        x: root.colors.mac ? 6px : parent.width - self.width - 6px;
+                        colors: root.colors;
+                        label: "关闭";
+                        danger: true;
+                        icon: root.close-icon;
+                        triggered => { root.answer(false); }
+                    }
+                }
+                Rectangle {
+                    height: min(body.preferred-height + heading.height + 2px, root.height - 132px);
+                    width: parent.width - 24px;
+                    background: (root.colors.xp || root.colors.mac) && root.prompt.rows.length > 0 ? white : root.surface;
+                    border-width: root.prompt.rows.length > 0 ? 1px : 0;
+                    border-color: root.line;
+                    heading := Rectangle {
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: root.prompt.rows.length > 0 ? 30px : 0px;
+                        visible: self.height > 0px;
+                        background: root.colors.xp || root.colors.mac ? @linear-gradient(180deg,white,#ebebeb) : root.colors.raised;
+                        for name[i] in ["范围", "操作", "快捷键"]: Text {
+                            x: i == 0 ? 8px : i == 1 ? 56px : 56px + (body.width - 56px) * 0.45;
+                            text: name;
+                            font-size: 14px;
+                            color: root.colors.muted;
+                            vertical-alignment: center;
+                        }
+                    }
                     prompt-scroll := Flickable {
+                        y: heading.height + 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - heading.height - 2px;
                         property <string> page: root.prompt.title;
                         changed page => { self.content-y = 0px; }
                         content-height: body.preferred-height;
@@ -452,32 +596,74 @@ export component Screen inherits Window {
                         body := VerticalLayout {
                             width: prompt-scroll.width - 10px;
                             height: self.preferred-height;
-                            spacing: 8px;
-                            if root.prompt.body != "": Text {
+                            if root.prompt.interval: VerticalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "每张图片显示的秒数（0.1 至 60）";
+                                    color: root.ink;
+                                    font-size: 14px;
+                                }
+                                Rectangle {
+                                    height: 32px;
+                                    background: root.colors.xp || root.colors.mac ? white : root.colors.raised;
+                                    border-width: 1px;
+                                    border-color: root.colors.accent;
+                                    TextInput {
+                                        init => { self.focus(); self.select-all(); }
+                                        accessible-label: "播放间隔（秒）";
+                                        width: parent.width - 14px;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        text: root.prompt.body;
+                                        color: root.ink;
+                                        font-size: 14px;
+                                        input-type: decimal;
+                                        edited => { root.edit-interval(self.text); }
+                                        accepted => { root.answer(true); }
+                                        key-pressed(event) => {
+                                            if event.text == Key.Escape {
+                                                root.answer(false);
+                                                return accept;
+                                            }
+                                            return reject;
+                                        }
+                                    }
+                                }
+                            }
+                            if !root.prompt.interval && root.prompt.body != "": Text {
                                 text: root.prompt.body;
                                 color: root.ink;
                                 font-size: 14px;
                                 wrap: char-wrap;
                             }
-                            for row in root.prompt.rows: Rectangle {
-                                height: max(action.preferred-height, keys.preferred-height);
+                            for row[i] in root.prompt.rows: Rectangle {
+                                height: max(28px, max(action.preferred-height, keys.preferred-height) + 6px);
+                                background: root.colors.mac && mod(i,2) == 1 ? #edf3fc : transparent;
+                                if i == 0 || row.scope != root.prompt.rows[max(0,i - 1)].scope: Text {
+                                    x: 8px;
+                                    text: row.scope;
+                                    color: root.colors.accent;
+                                    font-weight: 700;
+                                    font-size: 14px;
+                                    vertical-alignment: center;
+                                }
                                 action := Text {
-                                    x: 0;
-                                    y: 0;
-                                    width: body.width * 0.45;
+                                    x: 56px;
+                                    width: (body.width - 56px) * 0.45 - 8px;
                                     text: row.action;
                                     color: root.ink;
                                     font-size: 14px;
                                     wrap: word-wrap;
+                                    vertical-alignment: center;
                                 }
                                 keys := Text {
-                                    x: action.width + 10px;
-                                    y: 0;
+                                    x: action.x + action.width + 8px;
                                     width: body.width - self.x;
                                     text: row.keys;
-                                    color: root.colors.muted;
+                                    color: root.ink;
                                     font-size: 14px;
                                     wrap: word-wrap;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
@@ -485,14 +671,16 @@ export component Screen inherits Window {
                     if prompt-scroll.content-height > prompt-scroll.height: Rectangle {
                         width: 5px;
                         x: parent.width - self.width;
-                        height: parent.height * (parent.height / prompt-scroll.content-height);
-                        y: -prompt-scroll.content-y * (parent.height / prompt-scroll.content-height);
+                        height: prompt-scroll.height * (prompt-scroll.height / prompt-scroll.content-height);
+                        y: prompt-scroll.y - prompt-scroll.content-y * (prompt-scroll.height / prompt-scroll.content-height);
                         border-radius: 2px;
-                        background: root.colors.muted;
+                        background: root.colors.scrollbar;
                     }
                 }
                 HorizontalLayout {
                     alignment: end;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
                     spacing: 8px;
                     for button in root.prompt.buttons: Tool {
                         label: button.label;
@@ -508,14 +696,14 @@ export component Screen inherits Window {
         z: 3;
         TouchArea { clicked => {root.cursor-index = -1; root.menu-open = false;} }
         Rectangle {
-            x: root.menu-right ? root.width - self.width - 12px : 12px;
-            y: root.bar-height > 0 ? root.bar-height - 4px : 6px;
-            width: min(280px, root.width - 24px);
+            x: clamp(root.menu-x, 6px, root.width - self.width - 6px);
+            y: clamp(root.menu-y, 6px, root.height - self.height - 6px);
+            width: min(218px, root.width - 24px);
             height: min(root.height - 55px, root.options.length * 32px + 10px);
-            background: root.surface;
+            background: root.colors.xp ? white : root.colors.mac ? #fafafa : root.surface;
             border-color: root.line;
             border-width: 1px;
-            border-radius: 6px;
+            border-radius: root.colors.xp ? 0px : 6px;
             clip: true;
             Flickable {
                 content-height: root.options.length * 32px + 10px;
@@ -530,6 +718,9 @@ export component Screen inherits Window {
                     highlighted: root.cursor-index == i;
                     width: parent.width - 12px;
                     label: item.label;
+                    menu-item: true;
+                    submenu: item.submenu;
+                    if item.separator: Rectangle { y: 0; height: 1px; background: root.line; }
                     enabled: item.enabled;
                     opacity: item.enabled ? 1 : 0.48;
                     colors: root.colors;
@@ -537,5 +728,10 @@ export component Screen inherits Window {
                 }
             }
         }
+    }
+    if !root.immersive && (root.colors.xp || root.colors.mac): Rectangle {
+        z: 4;
+        border-width: root.colors.xp ? 3px : 1px;
+        border-color: root.frame;
     }
 }

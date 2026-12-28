@@ -260,7 +260,7 @@ impl PhotoWindow {
                             super::controls::image(
                                 &self.icons,
                                 imageviewer_core::icons::IMAGE,
-                                v.dark(),
+                                v.theme(),
                             )
                             .size(px(42.)),
                         )

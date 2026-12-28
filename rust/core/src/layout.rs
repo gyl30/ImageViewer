@@ -29,6 +29,18 @@ pub fn scroll_step(height: f32) -> f32 {
     (height / 20.).floor().max(1.)
 }
 
+/// 横向溢出时按 Qt 扣除水平滚动条后的可见高度翻页。
+pub fn preview_scroll_step(viewport: Vec2, image: Vec2, page: bool) -> f32 {
+    if !page {
+        return scroll_step(viewport.y);
+    }
+    if image.x > viewport.x + 0.5 {
+        (viewport.y - SCROLLBAR).max(1.)
+    } else {
+        viewport.y
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct BarHeights {
     pub toolbar: f32,
@@ -37,12 +49,12 @@ pub struct BarHeights {
 
 impl BarHeights {
     pub const GALLERY: Self = Self {
-        toolbar: 37. + FRAME,
-        status: 28. + FRAME,
+        toolbar: 37.,
+        status: 28.,
     };
     pub const PREVIEW: Self = Self {
-        toolbar: 48.,
-        status: 32.,
+        toolbar: 44.,
+        status: 28.,
     };
 
     pub fn for_window(preview: bool) -> Self {

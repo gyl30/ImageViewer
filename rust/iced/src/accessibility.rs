@@ -122,7 +122,7 @@ impl Accessibility {
                     group.set_label(dialog.title());
                     let mut description = Node::new(Role::Label);
                     let text = if let Some(rows) = dialog.rows() {
-                        rows.map(|(action, keys)| format!("{action}  {keys}"))
+                        rows.map(|(scope, action, keys)| format!("{scope}  {action}  {keys}"))
                             .collect::<Vec<_>>()
                             .join("\n")
                     } else {
@@ -150,13 +150,16 @@ impl Accessibility {
                         None => (
                             NodeId(3),
                             Node::new(Role::Toolbar),
-                            viewer.toolbar(preview, width),
+                            viewer.toolbar(
+                                preview,
+                                crate::frame::available(
+                                    width,
+                                    preview && viewer.fullscreen(),
+                                    viewer.theme(),
+                                ),
+                            ),
                         ),
-                        Some(m) => (
-                            NodeId(4),
-                            Node::new(Role::Menu),
-                            viewer.menu(m, preview, width),
-                        ),
+                        Some(m) => (NodeId(4), Node::new(Role::Menu), viewer.menu(m, preview)),
                     };
                     group.set_label(if preview { "预览" } else { "图库" });
                     let focus = cursor

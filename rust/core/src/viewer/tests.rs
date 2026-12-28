@@ -1,4 +1,5 @@
 use super::*;
+use crate::theme::Theme;
 use Action::*;
 
 fn fixtures() -> PathBuf {
@@ -52,9 +53,24 @@ fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
     let mut v = gallery();
     v.dispatch(SelectContext(4));
     let target = fixtures().join("color.webp");
-    let background = v.menu(Menu::Background, false, 800.);
-    let photo = v.menu(Menu::Context, false, 800.);
-    assert_eq!(background[0].command, Command::Show(Menu::Sort));
+    let background = v.menu(Menu::Background, false);
+    let photo = v.menu(Menu::Context, false);
+    assert_eq!(
+        background
+            .iter()
+            .map(|t| t.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "打开文件夹",
+            "打开图片",
+            "最近打开",
+            "排序",
+            "主题",
+            "快捷键",
+            "清理缩略图缓存"
+        ]
+    );
+    assert!(background.iter().all(|t| t.icon.is_none()));
     assert!(!background.iter().any(|t| matches!(
         t.command,
         Command::Copy(_) | Command::Run(PreviewPath(_) | TrashPath(_) | RevealPath(_))
@@ -74,7 +90,7 @@ fn gallery_background_menu_preserves_selection_without_targeting_the_file() {
             &Command::Run(TrashPath(target))
         ]
     );
-    assert_eq!(photo[4..], background);
+    assert_eq!(photo.len(), 4);
 
     v.dispatch(Select(None));
     assert_eq!(v.current(false), None);
@@ -523,19 +539,14 @@ fn wheel_turns_the_page_after_fitting_to_a_fractional_height() {
 }
 
 #[test]
-fn preview_reserves_side_borders_only_in_a_resizable_window() {
+fn preview_uses_the_full_canvas_even_in_a_resizable_window() {
     let mut v = gallery();
     v.dispatch(Preview(0));
     wait_for(&mut v, |v| v.preview(110., 120.).is_some());
-    for (maximized, fullscreen, inset) in [
-        (false, false, 5.),
-        (true, false, 0.),
-        (false, true, 0.),
-        (false, false, 5.),
-    ] {
+    for (maximized, fullscreen) in [(false, false), (true, false), (false, true), (false, false)] {
         v.geometry(true).maximized = maximized;
         v.geometry(true).fullscreen = fullscreen;
-        for (action, margin) in [(Fit, inset + 2.), (FitWidth, inset)] {
+        for (action, margin) in [(Fit, 2.), (FitWidth, 0.)] {
             v.dispatch(action);
             let card = v.preview(110., 120.).unwrap();
             assert_eq!((card.x, card.w), (margin, 110. - 2. * margin));
@@ -573,7 +584,7 @@ fn duplicate_wheel_events_do_not_skip_an_image() {
 }
 
 #[test]
-fn toolbar_and_overflow_keep_actions_reachable_once() {
+fn preview_keeps_navigation_and_playback_when_groups_collapse() {
     let mut v = gallery();
     v.dispatch(Preview(0));
     for width in [420., 539., 540., 1200.] {
@@ -582,19 +593,39 @@ fn toolbar_and_overflow_keep_actions_reachable_once() {
                 v.dispatch(Slideshow);
             }
             let bar = v.toolbar(true, width);
-            let more = v.menu(Menu::More, true, width);
-            for action in [RotateRight, Slideshow, FitWidth, Next, Previous] {
-                let display = v.menu(Menu::Display, true, width);
+            let context = v.menu(Menu::Context, true);
+            for action in [Slideshow, Next, Previous, Close] {
                 assert_eq!(
                     bar.iter()
-                        .chain(&more)
-                        .chain(&display)
                         .filter(|t| t.command == Command::Run(action.clone()))
                         .count(),
                     1
                 );
             }
-            assert!(bar.iter().any(|t| t.command == Command::Show(Menu::More)));
+            for (menu, action) in [
+                (Menu::Orientation, RotateRight),
+                (Menu::Display, FitWidth),
+                (Menu::Interval, CustomInterval),
+            ] {
+                assert!(context.iter().any(|t| t.command == Command::Show(menu)));
+                assert!(
+                    v.menu(menu, true)
+                        .iter()
+                        .any(|t| t.command == Command::Run(action.clone()))
+                );
+            }
+            let visible = |action: Action| {
+                bar.iter()
+                    .any(|t| t.command == Command::Run(action.clone()))
+            };
+            assert_eq!(visible(RotateLeft), visible(RotateRight));
+            assert_eq!(visible(Fit), visible(FitWidth));
+            assert_eq!(visible(Original), visible(FitWidth));
+            if width >= 1200. {
+                assert!(
+                    visible(Fullscreen) && visible(Reveal) && visible(RotateLeft) && visible(Fit)
+                );
+            }
             assert!(
                 !bar.iter()
                     .find(|t| t.command == Command::Run(Previous))
@@ -625,24 +656,25 @@ fn menu_shortcuts_and_explicit_settings_do_not_cycle() {
     assert!(!v.key("o", true, false, true, false));
     assert!(matches!(v.catalog.state, State::Ready(_)));
     assert!(Menu::shortcut("O", true, true, true, false).is_none());
-    let items = v.menu(Menu::Recent, false, 500.);
+    let items = v.menu(Menu::Recent, false);
     assert_eq!(
         Menu::Recent.numbered("1", &items),
         Some(Command::Run(Open(fixtures())))
     );
-    let intervals = v.menu(Menu::Interval, true, 600.);
-    for seconds in 1..=60 {
+    let intervals = v.menu(Menu::Interval, true);
+    assert_eq!(intervals.len(), 10);
+    for seconds in [1, 2, 3, 5, 10, 15, 30, 60] {
         assert!(
             intervals
                 .iter()
                 .any(|t| t.enabled && t.command == Command::Run(Interval(seconds)))
         );
     }
-    v.dispatch(Interval(17));
+    v.dispatch(Interval(15));
     assert!(
-        v.menu(Menu::Interval, true, 600.)
+        v.menu(Menu::Interval, true)
             .iter()
-            .any(|t| t.label.starts_with('✓') && t.command == Command::Run(Interval(17)))
+            .any(|t| t.label.starts_with('✓') && t.command == Command::Run(Interval(15)))
     );
     v.dispatch(Sort(SortKey::Size));
     wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
@@ -700,7 +732,7 @@ fn preview_focus_follows_the_command_across_resize() {
     proptest!(|(
         before in 420u16..=1600,
         after in 420u16..=1600,
-        tabs in 1usize..=6,
+        tabs in 1usize..=5,
         space in any::<bool>(),
     )| {
         let bar = viewer.toolbar(true, before.into());
@@ -716,17 +748,12 @@ fn preview_focus_follows_the_command_across_resize() {
         let focused = &bar[i].command;
         let resized = viewer.toolbar(true, after.into());
         let expected = if resized.iter().any(|t| &t.command == focused) {
-            focused.clone()
+            Navigation::Activate(focused.clone())
         } else {
-            prop_assert!(viewer.menu(Menu::More, true, after.into())
-                .iter().any(|t| &t.command == focused));
-            Command::Show(Menu::More)
+            Navigation::Dismiss
         };
         let key = if space { "space" } else { "enter" };
-        prop_assert_eq!(
-            navigate_focused(&resized, None, Some(focused), key, false),
-            Navigation::Activate(expected)
-        );
+        prop_assert_eq!(navigate_focused(&resized, None, Some(focused), key, false), expected);
     });
 }
 
@@ -747,7 +774,7 @@ fn invalid_focus_does_not_activate_the_first_item() {
             Navigation::Dismiss
         );
     }
-    let recent = viewer.menu(Menu::Recent, false, 420.);
+    let recent = viewer.menu(Menu::Recent, false);
     assert_eq!(
         navigate_controls(&recent, Some(Menu::Recent), None, "enter", false),
         Navigation::Activate(Command::Run(Open(fixtures())))
@@ -839,8 +866,8 @@ fn trash_confirmation_is_modal_and_rechecks_the_target() {
     assert!(path.exists());
 
     v.dispatch(Trash);
-    v.dispatch(Theme);
-    assert!(!v.dark());
+    v.dispatch(SetTheme(Theme::Dark));
+    assert_eq!(v.theme(), Theme::Light);
     v.dialog_key(true, "tab");
     assert!(v.dialog().unwrap().alternate);
     v.dialog_key(true, "escape");
@@ -864,27 +891,22 @@ fn switching_themes_preserves_gallery_and_preview_state() {
     v.dispatch(Zoom(1.2));
     let image = v.preview(900., 480.).unwrap().image.unwrap().id;
     let selected = v.current(false).unwrap().to_owned();
-    for dark in [true, false] {
-        v.dispatch(Theme);
-        assert_eq!(v.dark(), dark);
+    for theme in Theme::ALL {
+        v.dispatch(SetTheme(theme));
+        assert_eq!(v.theme(), theme);
         assert_eq!(v.current(false), Some(selected.as_path()));
         assert_eq!(v.current(true), Some(selected.as_path()));
         assert_eq!(v.preview(900., 480.).unwrap().image.unwrap().id, image);
         assert_eq!(v.zoom_label(), "120%");
-        let (svg, label) = crate::theme::toggle(dark);
-        for width in [420., 900.] {
-            let items = v.toolbar(false, width);
-            let item = items
+        for preview in [false, true] {
+            let options = v.menu(Menu::Themes, preview);
+            assert_eq!(options.len(), 4);
+            let checked: Vec<_> = options
                 .iter()
-                .find(|t| t.command == Command::Run(Theme))
-                .unwrap();
-            assert_eq!(item.icon, Some(svg));
-            assert_eq!(item.label, label);
-            assert!(
-                v.menu(Menu::More, true, width)
-                    .iter()
-                    .any(|t| t.label == label)
-            );
+                .filter(|t| t.checked)
+                .map(|t| t.command.clone())
+                .collect();
+            assert_eq!(checked, [Command::Run(SetTheme(theme))]);
         }
     }
 }
@@ -894,53 +916,75 @@ fn help_handles_keys_only_in_its_own_window() {
     let mut v = gallery();
     v.dispatch(Preview(0));
     v.key("F1", false, false, false, true);
-    assert_eq!(v.dialog().unwrap().title(), "预览快捷键");
+    let help = v.dialog().unwrap();
+    assert_eq!(help.title(), "快捷键");
+    assert!(help.rows().unwrap().all(|(scope, _, _)| scope != "图库"));
     v.key("Escape", false, false, false, false);
     assert!(v.dialog().is_some());
-    v.key("Tab", false, false, false, true);
     v.key("Return", false, false, false, true);
-    assert_eq!(v.dialog().unwrap().title(), "图库快捷键");
-    v.key("Escape", false, false, false, true);
     assert!(v.dialog().is_none());
     assert!(v.current(true).unwrap().ends_with("color.bmp"));
 }
 
 #[test]
-fn theme_focus_and_icon_survive_arbitrary_toggles() {
+fn themes_survive_repeated_selections_and_settings_roundtrips() {
     use proptest::prelude::*;
-    let viewer = std::cell::RefCell::new(gallery());
-    let command = Command::Run(Theme);
-    proptest!(|(
-        width in 420u16..=2560,
-        clicks in 0u8..32,
-        initial in any::<bool>(),
-    )| {
-        let mut viewer = viewer.borrow_mut();
-        viewer.settings.dark = Some(initial);
-        for _ in 0..clicks {
-            viewer.dispatch(Theme);
+    proptest!(|(choices in prop::collection::vec(0usize..4, 1..32), initial in any::<bool>())| {
+        let mut settings = Settings { dark: Some(initial), ..Settings::default() };
+        let mut dark = initial;
+        for choice in choices {
+            let theme = Theme::ALL[choice];
+            settings.set_theme(theme);
+            if !theme.is_classic() { dark = theme == Theme::Dark; }
+            let saved = serde_json::to_vec(&settings).unwrap();
+            settings = serde_json::from_slice(&saved).unwrap();
+            prop_assert_eq!(settings.theme(), theme);
+            prop_assert_eq!(settings.dark, Some(dark));
         }
-        let dark = initial ^ (clicks % 2 == 1);
-        prop_assert_eq!(viewer.dark(), dark);
-        let tools = viewer.toolbar(false, width.into());
-        let i = focus_index(&tools, &command)
-            .ok_or_else(|| TestCaseError::fail("主题入口不可用"))?;
-        let icon = if dark { crate::icons::SUN } else { crate::icons::THEME };
-        prop_assert_eq!(tools[i].icon, Some(icon));
-        prop_assert_eq!(
-            navigate_focused(&tools, None, Some(&command), "enter", false),
-            Navigation::Activate(command.clone())
-        );
     });
 }
 
 #[test]
-fn gallery_navigation_accounts_for_the_frame_and_scrollbar() {
+fn invalid_classic_theme_keeps_shared_preferences() {
+    for classic in ["null", "42", r#""unknown""#, r#""light""#] {
+        let json =
+            format!(r#"{{"dark":true,"classic_theme":{classic},"preview":{{"seconds":1.25}}}}"#);
+        let settings: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(settings.theme(), Theme::Dark);
+        assert_eq!(settings.preview.seconds, 1.25);
+    }
+}
+
+#[test]
+fn custom_slide_interval_accepts_milliseconds_and_rejects_invalid_input() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    for (value, seconds) in [("0.1", 0.1), ("1.125", 1.125), ("60", 60.)] {
+        v.dispatch(CustomInterval);
+        for key in value.chars() {
+            v.dialog_key(true, &key.to_string());
+        }
+        v.dialog_key(true, "enter");
+        assert!(v.dialog().is_none());
+        assert_eq!(v.settings.preview.seconds, seconds);
+    }
+    for value in ["0", "NaN", "61", "0.099", ""] {
+        v.dispatch(CustomInterval);
+        v.set_interval_input(value);
+        v.dispatch(Respond(true));
+        assert!(v.dialog().is_some());
+        v.dialog_key(true, "escape");
+        assert_eq!(v.settings.preview.seconds, 60.);
+    }
+}
+
+#[test]
+fn gallery_navigation_reserves_only_the_scrollbar() {
     let mut v = gallery();
     for (width, expected) in [
         (440., "color.bmp"),
-        (459., "color.bmp"),
-        (460., "color.gif"),
+        (449., "color.bmp"),
+        (450., "color.gif"),
     ] {
         v.gallery(width, 240.);
         v.key("Home", false, false, false, false);
@@ -955,24 +999,20 @@ fn gallery_navigation_accounts_for_the_frame_and_scrollbar() {
 fn gallery_help_and_sort_are_reachable_and_trash_defaults_to_cancel() {
     let mut v = gallery();
     let toolbar = v.toolbar(false, 440.);
-    assert!(
-        toolbar
-            .iter()
-            .any(|t| t.command == Command::Run(Help(false)))
-    );
-    assert!(
-        v.menu(Menu::More, false, 440.)
-            .iter()
-            .any(|t| t.command == Command::Show(Menu::Sort))
+    assert_eq!(toolbar.len(), 1);
+    assert_eq!(toolbar[0].label, "ImageViewer");
+    let menu = v.menu(Menu::Background, false);
+    assert!(menu.iter().any(|t| t.command == Command::Run(Help(false))));
+    assert!(menu.iter().any(|t| t.command == Command::Show(Menu::Sort)));
+    assert_eq!(
+        navigate_controls(&menu, Some(Menu::Background), Some(4), "right", false),
+        Navigation::Activate(Command::Show(Menu::Themes))
     );
     v.dispatch(Help(false));
-    assert!(
-        v.dialog()
-            .unwrap()
-            .rows()
-            .unwrap()
-            .any(|(_, keys)| keys == "F1")
-    );
+    let rows: Vec<_> = v.dialog().unwrap().rows().unwrap().collect();
+    assert!(rows.contains(&("图库", "打开图片", "Ctrl+Shift+O")));
+    assert!(rows.contains(&("预览", "幻灯片", "F5")));
+    assert!(rows.contains(&("通用", "打开右键菜单", "Shift+F10")));
     v.dialog_key(false, "escape");
     v.dispatch(Select(Some(0)));
     v.dispatch(TrashSelection);
@@ -991,7 +1031,7 @@ fn stale_recent_entries_do_not_steal_the_first_shortcut() {
     let mut v = gallery();
     v.dispatch(Open(tmp.path().to_owned()));
     tmp.close().unwrap();
-    let items = v.menu(Menu::Recent, false, 500.);
+    let items = v.menu(Menu::Recent, false);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].command, Command::Run(Open(fixtures())));
     assert!(v.key("1", false, false, true, false));
@@ -1011,7 +1051,7 @@ fn preview_scroll_keys_move_the_image_and_stop_at_its_edges() {
         ("down", -30.),
         ("up", -28.),
         ("pagedown", -56.),
-        ("pageup", -16.),
+        ("pageup", -26.),
     ] {
         assert!(v.key(key, false, false, false, true));
         assert_eq!(v.preview(64., 40.).unwrap().y, y);
@@ -1077,7 +1117,7 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
     wait_for(&mut v, |v| v.preview(310., 80.).is_some());
     let sample = |v: &mut Viewer| {
         let image = v.preview(310., 80.).unwrap().image.unwrap();
-        assert!((300..=302).contains(&image.pixels.width()));
+        assert!((310..=312).contains(&image.pixels.width()));
         assert_eq!(image.pixels.height(), 4);
         *image.pixels.get_pixel(150, 2)
     };
@@ -1094,27 +1134,23 @@ fn panorama_panning_and_flip_show_the_correct_source_pixels() {
 }
 
 #[test]
-fn recent_context_groups_only_list_existing_paths_and_restart_numbering() {
+fn recent_menu_numbers_folders_then_files_and_drops_missing_paths() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("test.png");
     std::fs::File::create(&file).unwrap();
     let mut viewer = gallery();
     viewer.settings.remember(&file, false);
-    let groups = || viewer.menu(Menu::RecentGroups, false, 500.);
+    let groups = || viewer.menu(Menu::Recent, false);
     let items = groups();
     assert_eq!(items.len(), 2);
-    for (item, label, path) in [
-        (&items[0], "最近文件夹", fixtures()),
-        (&items[1], "最近图片", file.clone()),
-    ] {
-        assert_eq!(item.label, label);
-        let Command::Show(menu) = item.command else {
-            panic!()
-        };
-        let entries = viewer.menu(menu, false, 500.);
-        assert!(entries[0].label.contains(&path.display().to_string()));
-        assert_eq!(menu.numbered("1", &entries), Some(Command::Run(Open(path))));
-    }
+    assert_eq!(
+        Menu::Recent.numbered("1", &items),
+        Some(Command::Run(Open(fixtures())))
+    );
+    assert_eq!(
+        Menu::Recent.numbered("2", &items),
+        Some(Command::Run(Open(file.clone())))
+    );
     std::fs::remove_file(file).unwrap();
     assert_eq!(groups(), items[..1]);
 }
@@ -1179,31 +1215,27 @@ fn only_opening_an_image_reactivates_an_existing_preview() {
 }
 
 #[test]
-fn gallery_more_keeps_the_selected_file_when_preview_advances() {
+fn keyboard_context_always_offers_the_window_menu() {
     let mut v = gallery();
     v.dispatch(Preview(0));
-    let menu = v.open_menu(Menu::More, false);
-    let items = v.menu(menu, false, 800.);
-    v.dispatch(Next);
-    assert!(v.current(false).unwrap().ends_with("color.gif"));
-    assert_eq!(items, v.menu(menu, false, 800.));
-    assert!(items.iter().any(
-        |item| matches!(&item.command, Command::Copy(Some(path)) if path.ends_with("color.bmp"))
-    ));
-    let Command::Run(trash) = items.last().unwrap().command.clone() else {
-        panic!()
-    };
-    v.dispatch(trash);
-    assert!(v.dialog().unwrap().body().contains("color.bmp"));
-    v.dispatch(Respond(false));
-    v.dispatch(Select(None));
-    let menu = v.open_menu(Menu::More, false);
-    assert!(
-        v.menu(menu, false, 800.)
-            .iter()
-            .rev()
-            .take(3)
-            .all(|item| !item.enabled)
+    v.dispatch(SelectContext(2));
+    for preview in [false, true] {
+        let menu = Menu::shortcut("F10", false, true, false, preview).unwrap();
+        assert!(
+            v.menu(menu, preview)
+                .iter()
+                .any(|t| t.command == Command::Show(Menu::Themes))
+        );
+    }
+    let tools = v.toolbar(false, 420.);
+    assert_eq!(tools.len(), 3);
+    assert_eq!(
+        tools[1].command,
+        Command::Copy(Some(fixtures().join("color.jpg")))
+    );
+    assert_eq!(
+        tools[2].command,
+        Command::Run(RevealPath(fixtures().join("color.jpg")))
     );
 }
 
@@ -1212,10 +1244,10 @@ fn gallery_menu_keeps_the_clicked_file_when_preview_advances() {
     let mut v = gallery();
     v.dispatch(Preview(0));
     v.dispatch(SelectContext(2));
-    let items = v.menu(Menu::Context, false, 800.);
+    let items = v.menu(Menu::Context, false);
     v.dispatch(Next);
     assert!(v.current(false).unwrap().ends_with("color.gif"));
-    let refreshed = v.menu(Menu::Context, false, 800.);
+    let refreshed = v.menu(Menu::Context, false);
     assert_eq!(items, refreshed);
     let Command::Run(trash) = items[3].command.clone() else {
         panic!()

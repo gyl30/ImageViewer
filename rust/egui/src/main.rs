@@ -34,7 +34,10 @@ enum Action {
     Preview(usize),
     Navigate(usize),
     ClosePreview,
-    Theme,
+    SetTheme(imageviewer_core::theme::Theme),
+    PreviewPath(PathBuf),
+    CustomInterval,
+    SetInterval(f64),
     Help,
     Dismiss,
     Sort(Sort),
@@ -198,10 +201,27 @@ impl App {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
-            Action::Theme => {
-                let dark = !ctx.global_style().visuals.dark_mode;
-                self.settings.dark = Some(dark);
-                ui::set_theme(ctx, dark);
+            Action::PreviewPath(path) => {
+                if let Some(index) = self.catalog.photos().iter().position(|p| p.path == path) {
+                    self.show(ctx, Source::Gallery, index);
+                }
+            }
+            Action::SetTheme(theme) => {
+                self.settings.set_theme(theme);
+                ui::set_theme(ctx, theme);
+            }
+            Action::CustomInterval => {
+                self.dialog = Some((
+                    owner,
+                    Dialog::Interval {
+                        seconds: self.settings.preview.seconds.to_string(),
+                        initial: true,
+                    },
+                ))
+            }
+            Action::SetInterval(seconds) => {
+                self.settings.preview.seconds = seconds;
+                self.dialog = None;
             }
             Action::Help => self.dialog = Some((owner, Dialog::Help { offset: 0. })),
             Action::Reveal(path) => platform::reveal(path),
@@ -263,24 +283,29 @@ impl App {
             self.gallery.selected(),
             self.notice.as_ref().map(|n| n.text.as_str()),
         );
-        let menu = |ui: &mut egui::Ui, index| ui::menu(ui, &self.catalog, &self.settings, index);
         let panel = egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
                 if self.catalog.photos().is_empty() {
-                    ui::empty(ui, &self.catalog.state)
+                    ui::empty(ui, &self.catalog.state);
+                    None
                 } else {
-                    self.gallery.ui(ui, self.catalog.photos(), blocked, menu)
+                    self.gallery.ui(ui, self.catalog.photos(), blocked)
                 }
             });
         action = action.or(panel.inner);
-        if self.catalog.photos().is_empty() && !blocked {
-            panel
-                .response
-                .interact(egui::Sense::click())
-                .context_menu(|ui| {
-                    action = menu(ui, None);
-                });
+        if !blocked {
+            if self.catalog.photos().is_empty() {
+                ui::menu::context(&panel.response.interact(egui::Sense::click()), false);
+            }
+            let controls = imageviewer_core::viewer::Controls {
+                settings: &self.settings,
+                preview: None,
+                selected: self.gallery.menu_target.as_deref(),
+            };
+            if let Some(cmd) = ui::menu::show(ui, &controls) {
+                action = ui::gallery_action(cmd, &self.settings);
+            }
         }
         match &mut self.dialog {
             Some((ViewportId::ROOT, dialog)) => dialog.show(&ctx, false),
@@ -305,7 +330,7 @@ impl App {
                     path,
                     viewer.index,
                     count,
-                    &mut self.settings.preview,
+                    &mut self.settings,
                     self.dialog.is_some(),
                 )
             });
@@ -350,6 +375,8 @@ fn main() -> eframe::Result {
     let path = imageviewer_core::startup_path();
     let settings = Settings::load();
     let options = eframe::NativeOptions {
+        // 让照片和文字的颜色不受渲染抖动影响。
+        dithering: false,
         viewport: settings
             .gallery_window
             .builder([1024., 768.])
@@ -362,7 +389,7 @@ fn main() -> eframe::Result {
         "ImageViewer",
         options,
         Box::new(move |cc| {
-            ui::init(&cc.egui_ctx, settings.dark);
+            ui::init(&cc.egui_ctx, settings.theme());
             Ok(Box::new(App {
                 startup_path: path,
                 settings,

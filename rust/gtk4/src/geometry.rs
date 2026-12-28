@@ -31,7 +31,10 @@ pub fn record(window: &ApplicationWindow, saved: &mut Geometry) {
     #[cfg(not(target_os = "linux"))]
     let position = None;
     saved.record(
-        [window.width() as f32, window.height() as f32],
+        [
+            window.allocated_width() as f32,
+            window.allocated_height() as f32,
+        ],
         position,
         window.is_maximized(),
     );

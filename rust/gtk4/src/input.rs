@@ -25,11 +25,25 @@ pub(super) fn pointer_position(
 }
 
 pub fn connect(screen: &Screen, queue: &Queue) {
+    connect_resize(screen.window.upcast_ref());
     let preview = screen.preview;
     let canvas = &screen.canvas;
     let send = queue.clone();
     let keys = gtk::EventControllerKey::new();
-    let recent = screen.toolbar.recent.clone();
+    let context = gtk::GestureClick::new();
+    context.set_button(3);
+    context.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let sender = queue.clone();
+    context.connect_pressed(move |gesture, _, x, _| {
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        let menu = if preview {
+            Menu::Context
+        } else {
+            Menu::Background
+        };
+        sender.send(Event::Context(preview, menu, x as i32, 0));
+    });
+    screen.toolbar.root.add_controller(context);
     let target = canvas.downgrade();
     keys.connect_key_pressed(move |_, key, _, mods| {
         let Some(name) = key.name() else {
@@ -38,8 +52,8 @@ pub fn connect(screen: &Screen, queue: &Queue) {
         let ctrl = mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
         let alt = mods.contains(gdk::ModifierType::ALT_MASK);
-        if Menu::shortcut(&name, ctrl, shift, alt, preview).is_some() {
-            recent.popup();
+        if let Some(menu) = Menu::shortcut(&name, ctrl, shift, alt, preview) {
+            send.send(Event::KeyboardMenu(preview, menu));
             return Propagation::Stop;
         }
         if matches!(name.as_str(), "Tab" | "ISO_Left_Tab")
@@ -232,4 +246,63 @@ fn connect_gallery(screen: &Screen, queue: &Queue) {
         }
     });
     screen.window.add_controller(drop);
+}
+
+// 去掉系统窗框后仍由窗口管理器执行缩放，窗口内缘保留与 Qt 一致的 5px 命中区。
+pub fn connect_resize(window: &gtk::Window) {
+    fn edge(window: &gtk::Window, x: f64, y: f64) -> Option<(gdk::SurfaceEdge, &'static str)> {
+        use gdk::SurfaceEdge::*;
+        if window.is_fullscreen() || window.is_maximized() || !window.is_resizable() {
+            return None;
+        }
+        let side = |pos: f64, size: i32| {
+            if pos < 5. {
+                -1
+            } else if pos >= f64::from(size) - 5. {
+                1
+            } else {
+                0
+            }
+        };
+        match (side(x, window.width()), side(y, window.height())) {
+            (-1, -1) => Some((NorthWest, "nw-resize")),
+            (0, -1) => Some((North, "n-resize")),
+            (1, -1) => Some((NorthEast, "ne-resize")),
+            (-1, 0) => Some((West, "w-resize")),
+            (1, 0) => Some((East, "e-resize")),
+            (-1, 1) => Some((SouthWest, "sw-resize")),
+            (0, 1) => Some((South, "s-resize")),
+            (1, 1) => Some((SouthEast, "se-resize")),
+            _ => None,
+        }
+    }
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    motion.connect_motion(|controller, x, y| {
+        if let Some(window) = controller.widget().and_downcast::<gtk::Window>()
+            && !window.is_fullscreen()
+        {
+            window.set_cursor_from_name(edge(&window, x, y).map(|(_, name)| name));
+        }
+    });
+    window.add_controller(motion);
+    let press = gtk::GestureClick::new();
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed(|gesture, _, x, y| {
+        if let Some(window) = gesture.widget().and_downcast::<gtk::Window>()
+            && let Some((edge, _)) = edge(&window, x, y)
+            && let Some(surface) = window.surface().and_downcast::<gdk::Toplevel>()
+        {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            surface.begin_resize(
+                edge,
+                gesture.current_event_device().as_ref(),
+                1,
+                x,
+                y,
+                gesture.current_event_time(),
+            );
+        }
+    });
+    window.add_controller(press);
 }

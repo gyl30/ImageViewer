@@ -38,9 +38,9 @@ def probe(command):
             continue
         detail = [str(name) for name, _ in tree]
         if command == "gallery":
-            required = ("打开", "最近", "快捷键", "切换到深色主题", "更多")
+            required = ("复制图片路径", "在文件管理器中显示")
             if all(any(name.startswith(label) for name in detail) for label in required) and not any(
-                name.startswith(("下一张", "返回图库")) for name in detail
+                name.startswith(("下一张", "返回图库", "更多", "切换到深色主题")) for name in detail
             ):
                 return
         else:

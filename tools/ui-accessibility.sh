@@ -40,6 +40,7 @@ wait_for wm_ready
 app=$!
 wait_for focused ImageViewer
 wait_for thumbnails_ready
+xdotool key Home
 probe gallery
 for round in 1 2; do
     xdotool key --delay 150 Home Return

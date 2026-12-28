@@ -135,3 +135,28 @@ pub fn restore_outer_position(
     }
     Some(())
 }
+
+/// 无合成器的 X11 桌面也能绘制不透明标题栏。仅请求移除系统装饰，保留移动和缩放。
+pub fn set_frameless(id: u32) -> bool {
+    use x11rb::{protocol::xproto::PropMode, wrapper::ConnectionExt as _};
+    let Ok((conn, _)) = x11rb::connect(None) else {
+        return false;
+    };
+    let Some(atom) = conn
+        .intern_atom(false, b"_MOTIF_WM_HINTS")
+        .ok()
+        .and_then(|request| request.reply().ok())
+        .map(|reply| reply.atom)
+    else {
+        return false;
+    };
+    const MWM_HINTS_DECORATIONS: u32 = 1 << 1;
+    conn.change_property32(
+        PropMode::REPLACE,
+        id,
+        atom,
+        atom,
+        &[MWM_HINTS_DECORATIONS, 0, 0, 0, 0],
+    )
+    .is_ok_and(|request| request.check().is_ok())
+}

@@ -5,7 +5,7 @@ use egui::{Key, Modifiers, RawInput, ViewportId};
 struct Window {
     ctx: Context,
     preview: Preview,
-    settings: PreviewSettings,
+    settings: crate::Settings,
     width: Option<f32>,
     index: usize,
     blocked: bool,
@@ -142,7 +142,7 @@ fn rapid_zoom_keeps_each_key_press_and_wheel_notch() {
         window.update(1. + 2. * i as f64, Some(Key::Num0));
         window.events(2. + 2. * i as f64, events);
         let scale = window.preview.view.scale(
-            window.settings.mode,
+            window.settings.preview.mode,
             egui::vec2(128., 96.),
             egui::vec2(800., 520.),
         );
@@ -183,7 +183,7 @@ fn x11_zoom_counts_notches_and_keeps_interleaved_key_presses() {
         batch.extend(events);
         window.events(1. + i as f64, batch);
         let scale = window.preview.view.scale(
-            window.settings.mode,
+            window.settings.preview.mode,
             egui::vec2(128., 96.),
             egui::vec2(800., 520.),
         );
@@ -208,28 +208,27 @@ fn horizontal_control_wheel_pans_without_switching_to_manual_zoom() {
 }
 
 #[test]
-fn folded_preview_buttons_transfer_focus_to_more() {
-    // 首图跳过禁用的“上一张”，第六、七个可聚焦按钮分别是右转和播放。
-    for tabs in [6, 7] {
-        let mut window = Window {
-            width: Some(1200.),
-            ..Default::default()
-        };
-        window.update(0., None);
-        for i in 1..=tabs {
-            window.update(i as f64, Some(Key::Tab));
-        }
-        window.width = Some(440.);
-        window.update(8., None);
-        assert!(window.update(9., Some(Key::Space)).0.is_none());
-        assert!(Popup::is_any_open(&window.ctx));
-        assert!(window.update(10., Some(Key::Escape)).0.is_none());
-        assert!(!Popup::is_any_open(&window.ctx));
-        assert!(matches!(
-            window.update(11., Some(Key::End)).0,
-            Some(Action::Navigate(2))
-        ));
-    }
+fn compact_preview_keeps_keyboard_access_to_zoom_modes() {
+    let mut window = Window {
+        width: Some(440.),
+        ..Default::default()
+    };
+    window.update(0., None);
+    window.events(1., vec![press(Key::F10, Modifiers::SHIFT)]);
+    assert!(Popup::is_any_open(&window.ctx));
+    window.update(2., Some(Key::ArrowDown));
+    window.update(3., Some(Key::ArrowDown));
+    window.update(4., Some(Key::ArrowRight));
+    window.update(5., Some(Key::ArrowDown));
+    window.update(6., Some(Key::ArrowDown));
+    window.update(7., Some(Key::ArrowDown));
+    window.update(8., Some(Key::Enter));
+    assert!(!Popup::is_any_open(&window.ctx));
+    assert!(window.settings.preview.mode == Mode::Actual);
+    assert!(matches!(
+        window.update(9., Some(Key::End)).0,
+        Some(Action::Navigate(2))
+    ));
 }
 
 #[test]
@@ -249,7 +248,7 @@ fn slideshow_waits_for_decode_and_skips_failures_until_last_image() {
     window.preview.failed("文件已移走".into());
     window.update(25., None);
     assert!(window.update(28., None).0.is_none());
-    window.settings.looping = true;
+    window.settings.preview.looping = true;
     window.update(29., Some(Key::F5));
     window.update(30., None);
     assert!(matches!(

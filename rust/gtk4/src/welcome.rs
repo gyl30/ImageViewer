@@ -11,7 +11,7 @@ pub struct Welcome {
     hint: gtk::Label,
     image: gtk::Image,
     open: gtk::Button,
-    dark: Option<bool>,
+    theme: Option<theme::Theme>,
     icons: icons::Cache<gtk::gdk::MemoryTexture>,
 }
 
@@ -41,7 +41,7 @@ impl Welcome {
             hint,
             image,
             open,
-            dark: None,
+            theme: None,
             icons: Default::default(),
         }
     }
@@ -59,10 +59,10 @@ impl Welcome {
         if let Some((title, button)) = welcome {
             self.title.set_text(title);
             self.open.set_label(button);
-            if self.dark != Some(v.dark()) {
-                let icon = toolbar::image(&self.icons, icons::IMAGE, v.dark());
+            if self.theme != Some(v.theme()) {
+                let icon = toolbar::image(&self.icons, icons::IMAGE, v.theme());
                 self.image.set_paintable(icon.paintable().as_ref());
-                self.dark = Some(v.dark());
+                self.theme = Some(v.theme());
             }
         } else {
             self.title.set_text(&if preview {

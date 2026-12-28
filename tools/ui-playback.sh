@@ -41,26 +41,12 @@ wait_for focused "$first"
 xdotool key F5
 xdotool windowactivate --sync "$gallery"
 sleep 0.3
-case "${binary##*/}" in
-    ImageViewer) copy_row=154 ;;
-    imageviewer) more=728 copy_row=176 ;;
-    imageviewer-gtk4) more=871 copy_row=196 ;;
-    *) more=871 copy_row=155 ;;
-esac
-if [ "${binary##*/}" = ImageViewer ]; then
-    xdotool mousemove --window "$gallery" 110 107 click 3
-    copy_x=180
-else
-    xdotool mousemove --window "$gallery" "$more" 23
-    sleep 0.15
-    xdotool click 1
-    copy_x=820
-fi
+xdotool mousemove --window "$gallery" 110 107 click 3
 advanced() {
     [ "$(xdotool getwindowname "$preview")" = 'Viewer - color.gif (128x96) [2/5]' ]
 }
 wait_for advanced
-xdotool mousemove --window "$gallery" "$copy_x" "$copy_row"
+xdotool mousemove --window "$gallery" 145 154
 sleep 0.2
 xdotool click 1
 copied_original() {
@@ -68,3 +54,23 @@ copied_original() {
 }
 wait_for copied_original
 echo "$binary 自动翻图后图库菜单仍复制展开时的路径"
+
+# 从预览菜单设置毫秒精度的间隔，退出后核对实际保存值。
+xdotool windowactivate --sync "$preview"
+xdotool mousemove 1380 932
+xdotool key --delay 140 shift+F10 Down Down Down Down Down Right Up Up Return
+sleep 0.4
+xdotool key --delay 120 1 period 1 2 5 Return
+sleep 0.4
+xdotool key Escape
+wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+python3 - "$XDG_CONFIG_HOME/imageviewer-rs/settings.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    seconds = json.load(stream)["preview"]["seconds"]
+assert seconds == 1.125, seconds
+PY
+echo "$binary 自定义播放间隔已保存"

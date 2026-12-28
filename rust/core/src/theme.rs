@@ -1,9 +1,49 @@
 //! 与 Qt 的 app_theme.cc 对应。所有颜色均为不含透明度的 sRGB。
-use crate::icons;
 use mundy::{ColorScheme, Interest, Preferences};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Light,
+    Dark,
+    Xp,
+    Mac,
+}
+
+impl Theme {
+    pub const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::Xp, Self::Mac];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Light => "浅色",
+            Self::Dark => "深色",
+            Self::Xp => "Windows XP",
+            Self::Mac => "Mac OS X 10.6",
+        }
+    }
+
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+
+    pub const fn is_classic(self) -> bool {
+        matches!(self, Self::Xp | Self::Mac)
+    }
+
+    pub const fn palette(self) -> Palette {
+        match self {
+            Self::Light => Palette::LIGHT,
+            Self::Dark => Palette::DARK,
+            Self::Xp => Palette::XP,
+            Self::Mac => Palette::MAC,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub surface: u32,
     pub raised: u32,
@@ -40,23 +80,34 @@ impl Palette {
         on_accent: 0x10151e,
     };
 
-    pub fn new(dark: bool) -> Self {
-        if dark { Self::DARK } else { Self::LIGHT }
-    }
+    pub const XP: Self = Self {
+        surface: 0xece9d8,
+        raised: 0xf6f5ed,
+        text: 0x000000,
+        muted: 0x4d4d4d,
+        disabled: 0x8a877b,
+        border: 0xaca899,
+        scrollbar: 0x7794cd,
+        accent: 0x316ac5,
+        on_accent: 0xffffff,
+    };
+    pub const MAC: Self = Self {
+        surface: 0xe8e8e8,
+        raised: 0xf6f6f6,
+        text: 0x000000,
+        muted: 0x505050,
+        disabled: 0x8a8a8a,
+        border: 0xb0b0b0,
+        scrollbar: 0x677f9b,
+        accent: 0x2f6fcc,
+        on_accent: 0xffffff,
+    };
 }
 
 /// 只在还没有保存偏好时读取一次，桌面服务不可用时使用浅色。
 pub fn system_dark() -> bool {
     Preferences::once_blocking(Interest::ColorScheme, Duration::from_millis(150))
         .is_some_and(|p| p.color_scheme == ColorScheme::Dark)
-}
-
-pub fn toggle(dark: bool) -> (&'static [u8], &'static str) {
-    if dark {
-        (icons::SUN, "切换到浅色主题")
-    } else {
-        (icons::THEME, "切换到深色主题")
-    }
 }
 
 pub const FORMATS_HINT: &str = "支持 JPEG、PNG、WebP、GIF、BMP";
@@ -82,7 +133,12 @@ mod tests {
     #[test]
     fn palettes_match_qt_and_meet_contrast_thresholds() {
         let qt = include_str!("../../../app_theme.cc");
-        for (id, p) in [("kLight", Palette::LIGHT), ("kDark", Palette::DARK)] {
+        for (id, p) in [
+            ("kLight", Palette::LIGHT),
+            ("kDark", Palette::DARK),
+            ("kXP", Palette::XP),
+            ("kMac", Palette::MAC),
+        ] {
             let colors = [
                 p.surface,
                 p.raised,
@@ -116,7 +172,10 @@ mod tests {
                 check(p.muted, bg, 4.5);
                 check(p.accent, bg, 3.);
             }
-            check(p.scrollbar, p.surface, 3.);
+            // XP 的原版滑块使用浅蓝色，按 Qt 的原色比对。
+            if p != Palette::XP {
+                check(p.scrollbar, p.surface, 3.);
+            }
             check(p.on_accent, p.accent, 4.5);
         }
     }

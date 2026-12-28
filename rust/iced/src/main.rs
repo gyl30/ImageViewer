@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod accessibility;
+mod frame;
 mod input;
 mod pinch;
 mod style;
@@ -11,9 +12,7 @@ mod x11;
 use std::{cell::Cell, path::PathBuf, time::Duration};
 
 use iced::{
-    Alignment, Element, Point, Size, Subscription, Task, event, keyboard, time,
-    widget::{column, container},
-    window,
+    Element, Point, Size, Subscription, Task, event, keyboard, time, widget::column, window,
 };
 use imageviewer_core::{
     icons,
@@ -32,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         App::view,
     )
     .title(|app: &App, id| app.viewer.title(id != app.gallery.id))
-    .theme(|app: &App, _| style::theme(app.viewer.dark()))
+    .theme(|app: &App, _| style::theme(app.viewer.theme()))
     .subscription(App::subscription)
     .run()?;
     Ok(())
@@ -43,7 +42,7 @@ enum Message {
     #[cfg(target_os = "linux")]
     Accessibility(window::Id, accessibility::Event),
     #[cfg(target_os = "linux")]
-    PreviewBackend(window::Id, Option<x11::Frame>),
+    WindowBackend(window::Id, Option<x11::Frame>),
     Tick,
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -53,6 +52,8 @@ enum Message {
     Bounds(window::Id, Size, Option<Point>, bool),
     Close(window::Id),
     Drag(window::Id),
+    Minimize(window::Id),
+    Resize(window::Id, window::Direction),
     DragEntered(window::Id),
     Dropped(window::Id, PathBuf),
     ToggleMaximize(window::Id),
@@ -74,6 +75,7 @@ struct Window {
     size: Size,
     surface: Surface,
     bars: BarHeights,
+    maximized: bool,
     #[cfg(target_os = "linux")]
     restore_position: Option<[f32; 2]>,
     #[cfg(target_os = "linux")]
@@ -84,7 +86,7 @@ struct Window {
 
 impl Window {
     fn open(viewer: &mut Viewer, preview: bool) -> (Self, Task<Message>) {
-        let saved = viewer.geometry(preview);
+        let saved = *viewer.geometry(preview);
         let [w, h] = saved.size.unwrap_or(if preview {
             [1200., 800.]
         } else {
@@ -99,6 +101,7 @@ impl Window {
             }),
             maximized: saved.maximized,
             exit_on_close_request: false,
+            decorations: false,
             ..Default::default()
         });
         let fullscreen = preview && saved.fullscreen;
@@ -109,16 +112,17 @@ impl Window {
                 Task::none()
             };
             #[cfg(target_os = "linux")]
-            if preview {
+            {
                 let backend = window::scale_factor(id).then(move |scale| {
                     window::run(id, move |handle| {
                         let frame = imageviewer_core::platform::x11::window_id(handle)
                             .map(|id| x11::Frame { id, scale });
-                        Message::PreviewBackend(id, frame)
+                        Message::WindowBackend(id, frame)
                     })
                 });
-                return Task::batch([mode, backend]);
+                Task::batch([mode, backend])
             }
+            #[cfg(not(target_os = "linux"))]
             mode
         });
         #[cfg(target_os = "linux")]
@@ -134,6 +138,7 @@ impl Window {
                 size,
                 surface: Surface::new(preview),
                 bars: BarHeights::for_window(preview),
+                maximized: saved.maximized,
                 #[cfg(target_os = "linux")]
                 restore_position: None,
                 #[cfg(target_os = "linux")]
@@ -210,11 +215,22 @@ impl App {
         }
         let ctrl = mods.control() || mods.command();
         if let Some(menu) = Menu::shortcut(key, ctrl, mods.shift(), mods.alt(), preview) {
+            let position = if menu == Menu::Recent {
+                Point::new(8., BarHeights::for_window(preview).menu_y())
+            } else {
+                let size = if preview {
+                    self.preview.as_ref()?.size
+                } else {
+                    self.gallery.size
+                };
+                Point::new(size.width / 2., size.height / 2.)
+            };
             self.cursor = None;
             self.context = Some(Popup {
+                parent: None,
                 preview,
                 menu,
-                position: Point::new(112., BarHeights::for_window(preview).menu_y()),
+                position,
             });
             return Some(Task::none());
         }
@@ -224,6 +240,18 @@ impl App {
             .as_ref()
             .filter(|(owner, _)| *owner == preview)
             .map(|(_, command)| command);
+        if matches!(key, "left" | "escape")
+            && let Some(popup) = popup
+            && let Some(parent) = popup.parent
+        {
+            self.context = Some(Popup {
+                menu: parent,
+                parent: None,
+                ..popup
+            });
+            self.cursor = Some((preview, Command::Show(popup.menu)));
+            return Some(Task::none());
+        }
         if popup.is_some() || focus.is_some() || key == "tab" {
             let size = if preview {
                 self.preview.as_ref().map_or(self.gallery.size, |w| w.size)
@@ -231,9 +259,16 @@ impl App {
                 self.gallery.size
             };
             let items = if let Some(p) = popup {
-                self.viewer.menu(p.menu, preview, size.width)
+                self.viewer.menu(p.menu, preview)
             } else {
-                self.viewer.toolbar(preview, size.width)
+                self.viewer.toolbar(
+                    preview,
+                    frame::available(
+                        size.width,
+                        preview && self.viewer.fullscreen(),
+                        self.viewer.theme(),
+                    ),
+                )
             };
             match navigate_focused(&items, popup.map(|p| p.menu), focus, key, mods.shift()) {
                 Navigation::Focus(index) => {
@@ -254,7 +289,16 @@ impl App {
                 }
                 Navigation::Activate(c) => {
                     if let Some(msg) = self.command_message(preview, c) {
-                        return Some(self.handle(msg));
+                        let task = self.handle(msg);
+                        if let Some(popup) = self.context {
+                            self.cursor = self
+                                .viewer
+                                .menu(popup.menu, preview)
+                                .into_iter()
+                                .find(|item| item.enabled)
+                                .map(|item| (preview, item.command));
+                        }
+                        return Some(task);
                     }
                 }
                 Navigation::Dismiss => return Some(self.handle(Message::Dismiss)),
@@ -271,9 +315,10 @@ impl App {
         self.context
             .filter(|p| p.preview == preview)
             .unwrap_or(Popup {
+                parent: None,
                 preview,
-                menu: Menu::More,
-                position: Point::new(112., BarHeights::for_window(preview).menu_y()),
+                menu: Menu::Background,
+                position: Point::new(8., BarHeights::for_window(preview).menu_y()),
             })
             .message(command)
     }
@@ -296,14 +341,24 @@ impl App {
         }
     }
 
-    fn save_preview_position(&mut self) {
+    // X11 合并连续的缩放和移动事件时，winit 可能只报告尺寸变化。
+    fn save_position(&mut self, preview: bool) {
         #[cfg(target_os = "linux")]
-        if let Some(frame) = self.preview.as_ref().and_then(|window| window.frame)
-            && !self.viewer.geometry(true).maximized
-            && let Some(pos) = frame.outer_position()
         {
-            self.viewer.geometry(true).position = Some(pos);
+            let window = if preview {
+                self.preview.as_ref()
+            } else {
+                Some(&self.gallery)
+            };
+            if let Some(frame) = window.and_then(|w| w.frame)
+                && !self.viewer.geometry(preview).maximized
+                && let Some(pos) = frame.outer_position()
+            {
+                self.viewer.geometry(preview).position = Some(pos);
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = preview;
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -337,6 +392,7 @@ impl App {
             }
         }
         let dialog_title = self.viewer.dialog().map(|d| d.title());
+        let parent_menu = self.context;
         if matches!(
             message,
             Message::Action(_)
@@ -357,8 +413,11 @@ impl App {
                     .map_or_else(Task::none, |msg| self.handle(msg));
             }
             #[cfg(target_os = "linux")]
-            Message::PreviewBackend(id, x11) => {
-                if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
+            Message::WindowBackend(id, x11) => {
+                if id == self.gallery.id {
+                    self.gallery.frame = x11;
+                } else if let Some(window) = self.preview.as_mut().filter(|window| window.id == id)
+                {
                     window.surface.wheel_buttons =
                         x11.is_some() && imageviewer_core::platform::x11::wheel_buttons_only();
                     window.frame = x11;
@@ -373,6 +432,8 @@ impl App {
                 return Task::none();
             }
             Message::Drag(id) => return window::drag(id),
+            Message::Minimize(id) => return window::minimize(id, true),
+            Message::Resize(id, edge) => return window::drag_resize(id, edge),
             Message::DragEntered(id) => {
                 if id == self.gallery.id {
                     self.drop_handled = false;
@@ -392,6 +453,13 @@ impl App {
                 if !preview
                     || (!was_fullscreen && self.preview.as_ref().is_some_and(|p| p.id == id))
                 {
+                    if preview {
+                        if let Some(window) = &mut self.preview {
+                            window.maximized = maximized;
+                        }
+                    } else {
+                        self.gallery.maximized = maximized;
+                    }
                     self.viewer.geometry(preview).record(
                         [size.width, size.height],
                         pos.map(|p| [p.x, p.y]),
@@ -415,7 +483,9 @@ impl App {
                 return Task::none();
             }
             Message::ShowMenu(mut popup) => {
-                popup.menu = self.viewer.open_menu(popup.menu, popup.preview);
+                popup.parent = parent_menu
+                    .filter(|p| p.preview == popup.preview)
+                    .map(|p| p.menu);
                 self.context = Some(popup);
             }
             Message::Dismiss => {}
@@ -434,6 +504,7 @@ impl App {
                     self.viewer.dispatch(Action::SelectContext(i));
                 }
                 self.context = Some(Popup {
+                    parent: None,
                     preview,
                     position,
                     menu: if preview || index.is_some() {
@@ -464,8 +535,9 @@ impl App {
                 refresh_preview = updates.preview;
             }
             Message::Close(id) if id == self.gallery.id => {
+                self.save_position(false);
                 if !was_fullscreen {
-                    self.save_preview_position();
+                    self.save_position(true);
                 }
                 self.viewer.save();
                 return iced::exit();
@@ -526,7 +598,7 @@ impl App {
             self.reveal = false;
         }
         if !was_fullscreen && self.preview.is_some() && (fullscreen || !self.viewer.has_preview()) {
-            self.save_preview_position();
+            self.save_position(true);
         }
         let task = match (&mut self.preview, self.viewer.has_preview()) {
             (None, true) => {
@@ -609,28 +681,33 @@ impl App {
                 id,
                 preview,
                 window.size.width,
+                window.maximized,
                 &self.icons,
                 focus.filter(|_| self.context.is_none()),
             );
-            content = content
-                .push(
-                    container(toolbar)
-                        .height(window.bars.toolbar)
-                        .padding([0, 12])
-                        .align_y(Alignment::Center),
-                )
-                .push(picture)
-                .push(status);
+            content = content.push(toolbar).push(picture).push(status);
         } else {
             content = content.push(picture);
         }
+        let content = if !fullscreen && !window.maximized {
+            frame::frame(content.into(), id, window.size, self.viewer.theme())
+        } else {
+            content.into()
+        };
         if let Some(d) = self.viewer.dialog() {
-            return toolbar::modal(content.into(), d, preview, window.size);
+            return toolbar::modal(
+                content,
+                d,
+                preview,
+                window.size,
+                self.viewer.theme(),
+                &self.icons,
+            );
         }
         if let Some(popup) = self.context
             && popup.preview == preview
         {
-            return popup.view(content.into(), &self.viewer, window.size, focus);
+            return popup.view(content, &self.viewer, window.size, focus);
         }
         if fullscreen {
             let reveal = self.reveal;
@@ -642,7 +719,7 @@ impl App {
                 })
                 .into()
         } else {
-            content.into()
+            content
         }
     }
 }

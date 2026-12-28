@@ -235,11 +235,11 @@ impl Preview {
     }
 
     pub fn scroll_key(&self, direction: f32, page: bool) -> Action {
-        let distance = if page {
-            self.viewport.height()
-        } else {
-            crate::layout::scroll_step(self.viewport.height())
-        };
+        let distance = crate::layout::preview_scroll_step(
+            self.viewport.size(),
+            self.view.size(self.original) * self.scale,
+            page,
+        );
         Action::Pan(0., direction * distance)
     }
 

@@ -57,6 +57,8 @@ fn shortcut(key: Key) -> Option<String> {
             Named::PageDown => "pagedown",
             Named::F1 => "f1",
             Named::F5 => "f5",
+            Named::F10 => "f10",
+            Named::ContextMenu => "menu",
             Named::F11 => "f11",
             _ => return None,
         },

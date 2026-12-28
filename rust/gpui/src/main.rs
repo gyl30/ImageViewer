@@ -1,4 +1,5 @@
 mod controls;
+mod frame;
 mod surface;
 
 use std::{rc::Rc, time::Duration};
@@ -41,6 +42,7 @@ struct PhotoWindow {
     #[cfg(target_os = "linux")]
     hidden_cursor: Option<Box<x11::HiddenCursor>>,
     fullscreen: bool,
+    custom_frame: bool,
     title: String,
     reveal: bool,
 }
@@ -66,15 +68,31 @@ async fn open(
         } else {
             WindowBounds::Windowed(bounds)
         }),
+        window_decorations: Some(gpui::WindowDecorations::Client),
         window_min_size: Some(size(px(420.), px(280.))),
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
             let fullscreen = preview && saved.fullscreen;
+            let custom_frame = matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            );
+            #[cfg(target_os = "linux")]
+            let (custom_frame, position) = {
+                let frameless =
+                    !custom_frame && x11::window_id(window).is_some_and(x11::set_frameless);
+                // 移除系统边框后，窗口管理器可能仍按旧边框偏移客户区。
+                let origin = [bounds.origin.x.into(), bounds.origin.y.into()];
+                (
+                    custom_frame || frameless,
+                    saved.position.or(frameless.then_some(origin)),
+                )
+            };
             window.on_next_frame(move |window, _| {
                 #[cfg(target_os = "linux")]
-                if let Some(pos) = saved.position
+                if let Some(pos) = position
                     && !saved.maximized
                     && let Some(id) = x11::window_id(window)
                 {
@@ -120,6 +138,7 @@ async fn open(
                 #[cfg(target_os = "linux")]
                 hidden_cursor: None,
                 fullscreen,
+                custom_frame,
                 title: String::new(),
                 reveal: false,
             }
@@ -250,7 +269,12 @@ impl PhotoWindow {
             return;
         }
         self.cursor = None;
-        self.menu = Some(Popup { menu, position });
+        self.menu_scroll = ScrollHandle::new();
+        self.menu = Some(Popup {
+            menu,
+            position,
+            parent: None,
+        });
         cx.notify();
     }
 
@@ -312,22 +336,38 @@ impl PhotoWindow {
         let menu_y = px(BarHeights::for_window(self.preview).menu_y());
         if let Some(menu) = Menu::shortcut(&key, ctrl, modifiers.shift, modifiers.alt, self.preview)
         {
-            self.cursor = None;
-            self.menu = Some(Popup {
-                menu,
-                position: gpui::point(px(104.), menu_y),
-            });
-            cx.notify();
+            let anchor = if menu == Menu::Recent {
+                gpui::point(px(8.), menu_y)
+            } else {
+                let size = window.viewport_size();
+                gpui::point(size.width / 2., size.height / 2.)
+            };
+            self.context_menu(menu, anchor, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if matches!(key.as_str(), "left" | "escape")
+            && let Some(popup) = self.menu
+            && let Some(parent) = popup.parent
+        {
+            self.context_menu(parent, popup.position, cx);
+            self.cursor = Some(Command::Show(popup.menu));
             cx.stop_propagation();
             return;
         }
         if self.menu.is_some() || self.cursor.is_some() || key == "tab" {
             let viewer = &self.session.read(cx).viewer;
-            let width = window.viewport_size().width.into();
             let menu = self.menu.map(|p| p.menu);
             let items = match menu {
-                Some(m) => viewer.menu(m, self.preview, width),
-                None => viewer.toolbar(self.preview, width),
+                Some(m) => viewer.menu(m, self.preview),
+                None => viewer.toolbar(
+                    self.preview,
+                    frame::available(
+                        window,
+                        self.custom_frame && !self.fullscreen,
+                        viewer.theme(),
+                    ),
+                ),
             };
             let pos = self
                 .menu
@@ -345,7 +385,19 @@ impl PhotoWindow {
                         self.menu_scroll.scroll_to_item(i);
                     }
                 }
-                Navigation::Activate(cmd) => self.activate(cmd, pos, cx),
+                Navigation::Activate(cmd) => {
+                    self.activate(cmd, pos, cx);
+                    if let Some(popup) = self.menu {
+                        self.cursor = self
+                            .session
+                            .read(cx)
+                            .viewer
+                            .menu(popup.menu, self.preview)
+                            .into_iter()
+                            .find(|item| item.enabled)
+                            .map(|item| item.command);
+                    }
+                }
                 Navigation::Dismiss => self.menu = None,
                 Navigation::Pass => {}
             }
@@ -389,7 +441,8 @@ impl Render for PhotoWindow {
         if self.preview && !viewer.has_preview() {
             return div().id("window").size_full();
         }
-        let palette = Palette::new(viewer.dark());
+        let theme = viewer.theme();
+        let palette = theme.palette();
         let title = viewer.title(self.preview);
         if title != self.title {
             window.set_window_title(&title);
@@ -415,7 +468,7 @@ impl Render for PhotoWindow {
             self.reset_cursor_timer(window, cx);
         }
         let size = window.viewport_size();
-        let width = f32::from(size.width);
+        let width = frame::available(window, self.custom_frame && !self.fullscreen, theme);
         let surface = self.surface(size, bars, palette, window, cx);
         let dialog_scroll = self
             .session
@@ -498,6 +551,10 @@ impl Render for PhotoWindow {
         })
         .child(surface)
         .when(bar, |root| root.child(self.footer(palette, cx)))
+        .when(
+            self.custom_frame && !self.fullscreen && !window.is_maximized(),
+            |root| root.child(frame::frame(size, theme)),
+        )
         .when_some(self.menu, |root, menu| {
             root.child(self.popup(menu, size, palette, cx))
         })

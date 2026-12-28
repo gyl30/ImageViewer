@@ -8,15 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::ui::{menu, window};
 use crate::{Action, catalog::name, media::Frame};
 use controls::Command;
 use eframe::egui::{
-    self, Align, Context, CursorIcon, Event, Layout, MouseWheelUnit, Panel, Popup, Sense, Ui, Vec2,
+    self, Align, Context, CursorIcon, Event, Layout, MouseWheelUnit, Popup, Sense, Ui, Vec2,
     ViewportCommand,
 };
 use imageviewer_core::layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars};
 use imageviewer_core::view::{PreviewSettings, zoom_label};
-use imageviewer_core::viewer::Notice;
+use imageviewer_core::viewer::{Controls, Notice, PreviewControls};
 use view::{Change, Mode, PreviewTexture, View};
 
 enum Content {
@@ -331,33 +332,29 @@ impl Preview {
         path: &Path,
         index: usize,
         count: usize,
-        settings: &mut PreviewSettings,
+        app_settings: &mut crate::Settings,
         blocked: bool,
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
         self.update_title(&ctx, path, index, count);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let bars = self.bars_visible(&ctx, fullscreen);
-        let mut command = None;
         let interactive = !blocked && !Popup::is_any_open(&ctx);
-        let playing = self.slideshow.playing();
-        if bars {
-            Panel::top("preview_toolbar")
-                .exact_size(BarHeights::PREVIEW.toolbar)
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(!blocked, |ui| {
-                        controls::toolbar(
-                            ui,
-                            settings,
-                            index,
-                            count,
-                            playing,
-                            fullscreen,
-                            &mut command,
-                        )
-                    });
-                });
-        }
+        let controls = Controls {
+            settings: app_settings,
+            selected: None,
+            preview: Some(PreviewControls {
+                index,
+                count,
+                playing: self.slideshow.playing(),
+                fullscreen,
+            }),
+        };
+        let mut command = if bars {
+            window::toolbar(ui, &controls, blocked)
+        } else {
+            None
+        };
         let size = match &self.content {
             Content::Image { texture, .. } => {
                 let [w, h] = texture.size();
@@ -371,15 +368,13 @@ impl Preview {
             available.y = (available.y - BarHeights::PREVIEW.status).max(1.);
         }
         let (rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
-        let scale = self.view.scale(settings.mode, size, available);
-
         if !blocked {
-            response.context_menu(|ui| {
-                controls::menu_area(ui, |ui| {
-                    controls::context_menu(ui, settings, playing, fullscreen, &mut command)
-                });
-            });
+            menu::context(&response, true);
+            command = menu::show(ui, &controls).or(command);
         }
+        let settings = &mut app_settings.preview;
+        let command = command.and_then(controls::from_control);
+        let scale = self.view.scale(settings.mode, size, available);
         let mut commands = Vec::new();
         if interactive && command.is_none() && !Popup::is_any_open(&ctx) {
             let hovered = self.pointer_over_image(&response);
@@ -414,11 +409,11 @@ impl Preview {
             match command {
                 Command::Scroll(key) => {
                     use egui::Key;
-                    let distance = if matches!(key, Key::PageUp | Key::PageDown) {
-                        available.y
-                    } else {
-                        imageviewer_core::layout::scroll_step(available.y)
-                    };
+                    let distance = imageviewer_core::layout::preview_scroll_step(
+                        available,
+                        self.view.size(size) * scale,
+                        matches!(key, Key::PageUp | Key::PageDown),
+                    );
                     self.view.offset.y += if matches!(key, Key::ArrowUp | Key::PageUp) {
                         distance
                     } else {
@@ -454,7 +449,10 @@ impl Preview {
                     self.notice = Some(Notice::feedback("已复制图片路径"));
                 }
                 Command::Help => action = Some(Action::Help),
-                Command::Theme => action = Some(Action::Theme),
+                Command::SetTheme(theme) => action = Some(Action::SetTheme(theme)),
+                Command::Loop => settings.looping = !settings.looping,
+                Command::Interval(seconds) => settings.seconds = seconds.into(),
+                Command::CustomInterval => action = Some(Action::CustomInterval),
                 Command::Reveal => action = Some(Action::Reveal(path.to_owned())),
                 Command::Trash => action = Some(Action::Trash(path.to_owned())),
             }
@@ -489,9 +487,7 @@ impl Preview {
             Content::Loading(_) => {}
         }
         if bars {
-            Panel::bottom("preview_status")
-                .exact_size(BarHeights::PREVIEW.status)
-                .show(ui, |ui| self.status(ui, scale));
+            window::status(ui, true, |ui| self.status(ui, scale));
         }
     }
 }

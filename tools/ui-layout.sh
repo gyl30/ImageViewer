@@ -26,14 +26,7 @@ check_cursor() {
 start_viewer
 gallery=$(xdotool getwindowfocus)
 resize() {
-    # Qt 去掉了四周 5 像素的窗框，按相同图库视口尺寸测试分页和换列边界。
-    width_px=$2
-    height_px=${3:-320}
-    if [ "${binary##*/}" = ImageViewer ] && [ "$1" = "$gallery" ]; then
-        width_px=$((width_px - 10))
-        height_px=$((height_px - 10))
-    fi
-    xdotool windowsize "$1" "$width_px" "$height_px" windowmove "$1" 40 60
+    xdotool windowsize "$1" "$2" "${3:-320}" windowmove "$1" 40 60
     xdotool mousemove 1310 850
     sleep 0.5
 }
@@ -64,14 +57,14 @@ sleep 0.2
 xdotool click 4
 check_preview bmp 1
 
-resize "$gallery" 440 395
+resize "$gallery" 430 385
 xdotool key --delay 150 Home Page_Down Down Return
 check_preview gif 2
-resize "$gallery" 440 396
+resize "$gallery" 430 386
 xdotool key --delay 150 Home Page_Down Down Return
 check_preview jpg 3
 
-resize "$gallery" 440 600
+resize "$gallery" 430 590
 xdotool key --delay 150 g Page_Down Right Return
 check_preview jpg 3
 xdotool key --delay 150 g Page_Down Page_Up Right Return
@@ -95,10 +88,10 @@ check_preview jpg 3
 open_at_y 500
 check_preview png 4
 
-for width in 440 459 460; do
-    resize "$gallery" "$width"
+for width in 430 449 450; do
+    resize "$gallery" "$width" 310
     xdotool key --delay 150 Home Right Return
-    if [ "$width" = 460 ]; then
+    if [ "$width" = 450 ]; then
         wait_for focused 'Viewer - color.gif (128x96) [2/5]'
     else
         wait_for focused 'Viewer - color.bmp (128x96) [1/5]'
@@ -204,7 +197,7 @@ convert "$work/photos/color.bmp" -duplicate 1 -append "$work/tiles/3.bmp"
 app=$!
 wait_for focused ImageViewer
 gallery=$(xdotool getwindowfocus)
-resize "$gallery" 440 600
+resize "$gallery" 430 590
 xdotool key --delay 150 Home Return
 wait_for focused 'Viewer - 1.bmp (128x96) [1/5]'
 xdotool key --delay 150 Right Right
