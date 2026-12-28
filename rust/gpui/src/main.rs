@@ -1,6 +1,7 @@
 mod controls;
 mod frame;
 mod surface;
+mod textures;
 
 use std::{rc::Rc, time::Duration};
 
@@ -19,7 +20,8 @@ use imageviewer_core::{
 use controls::{Palette, Popup};
 #[cfg(target_os = "linux")]
 use imageviewer_core::platform::x11;
-use surface::{Drag, Textures};
+use surface::Drag;
+use textures::Textures;
 
 struct Session {
     platform: Rc<dyn gpui::Platform>,

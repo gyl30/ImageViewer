@@ -1,11 +1,9 @@
-use std::{collections::HashMap, sync::Arc};
-
 use gpui::{
     Context, MouseButton, MouseDownEvent, NavigationDirection, ObjectFit, Pixels, Point,
-    RenderImage, ScrollEvent, Size, Window, div, img, prelude::*, px, rgb,
+    ScrollEvent, Size, Window, div, img, prelude::*, px, rgb,
 };
 use imageviewer_core::layout::{BarHeights, SCROLLBAR};
-use imageviewer_core::viewer::{Action, Card, GalleryDrag, Menu, Picture};
+use imageviewer_core::viewer::{Action, Card, GalleryDrag, Menu};
 
 use super::{Palette, PhotoWindow, controls::Tip};
 
@@ -24,33 +22,6 @@ impl Drag {
             Self::Gallery(drag) => drag.action(f32::from(position.y) - BarHeights::GALLERY.toolbar),
         }
     }
-}
-
-#[derive(Default)]
-pub(super) struct Textures(HashMap<u64, Arc<RenderImage>>);
-
-impl Textures {
-    fn visible(&mut self, cards: &[Card], window: &mut Window) {
-        let mut previous = std::mem::take(&mut self.0);
-        for picture in cards.iter().filter_map(|card| card.image.as_ref()) {
-            self.0.entry(picture.id).or_insert_with(|| {
-                previous
-                    .remove(&picture.id)
-                    .unwrap_or_else(|| texture(picture))
-            });
-        }
-        for image in previous.into_values() {
-            let _ = window.drop_image(image);
-        }
-    }
-}
-
-fn texture(picture: &Picture) -> Arc<RenderImage> {
-    let mut bgra = (*picture.pixels).clone();
-    for pixel in bgra.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([image::Frame::new(bgra)]))
 }
 
 impl PhotoWindow {
@@ -108,7 +79,7 @@ impl PhotoWindow {
                 },
             )
             .when_some(card.image, |tile, picture| {
-                let texture = self.textures.0[&picture.id].clone();
+                let texture = self.textures.get(picture.id);
                 tile.child(img(texture).size_full().object_fit(ObjectFit::Fill))
             })
             .when(!self.preview && card.selected, |tile| {
@@ -154,7 +125,12 @@ impl PhotoWindow {
         } else {
             self.session.read(cx).viewer.gallery_scroll()
         };
-        self.textures.visible(&cards, window);
+        self.textures.visible(
+            cards.iter().filter_map(|card| card.image.as_ref()),
+            |image| {
+                let _ = window.drop_image(image);
+            },
+        );
         let empty = cards.is_empty() || self.preview && cards[0].image.is_none();
         div()
             .relative()
