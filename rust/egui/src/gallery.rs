@@ -182,8 +182,8 @@ impl Gallery {
             if !input.focused {
                 return None;
             }
-            input.events.iter().find_map(|event| {
-                if crate::ui::copy_requested(event, input.modifiers) {
+            input.events.iter().enumerate().find_map(|(index, event)| {
+                if crate::ui::copy_requested(input, index) {
                     return Some(Action::Copy(photos[self.selection?].path.clone()));
                 }
                 let egui::Event::Key {

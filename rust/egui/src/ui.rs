@@ -242,8 +242,19 @@ fn sort_menu(ui: &mut Ui, settings: &Settings, result: &mut Option<Action>) {
     });
 }
 
-pub fn copy_requested(event: &egui::Event, modifiers: egui::Modifiers) -> bool {
-    matches!(event, egui::Event::Copy) && !modifiers.shift && !modifiers.alt
+pub fn copy_requested(input: &egui::InputState, index: usize) -> bool {
+    let [egui::Event::Copy, rest @ ..] = &input.events[index..] else {
+        return false;
+    };
+    // egui-winit 的 Copy 不带修饰键，后续首个 Key 记录按键变化前的状态。
+    let modifiers = rest
+        .iter()
+        .find_map(|event| match event {
+            egui::Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        })
+        .unwrap_or(input.modifiers);
+    !modifiers.shift && !modifiers.alt
 }
 
 pub fn menu(
@@ -478,6 +489,26 @@ pub fn status(ui: &mut Ui, catalog: &Catalog, selected: Option<usize>, notice: O
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn copy_uses_the_modifiers_at_the_shortcut_even_if_all_keys_are_released() {
+        use egui::{Event, Modifiers};
+        for extra in [Modifiers::NONE, Modifiers::ALT, Modifiers::SHIFT] {
+            let mut input = egui::InputState::default();
+            input.events.push(Event::Copy);
+            input.modifiers = Modifiers::CTRL | extra;
+            assert_eq!(copy_requested(&input, 0), extra.is_none());
+            input.events.push(Event::Key {
+                key: Key::ControlLeft,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: input.modifiers,
+            });
+            input.modifiers = Modifiers::NONE;
+            assert_eq!(copy_requested(&input, 0), extra.is_none());
+        }
+    }
+
     #[test]
     fn ctrl_alt_o_opens_recent_without_starting_a_folder_picker() {
         let ctx = Context::default();

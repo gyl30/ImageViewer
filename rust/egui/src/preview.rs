@@ -210,8 +210,8 @@ impl Preview {
     ) {
         let now = Instant::now();
         let mut point = input.pointer.hover_pos().unwrap_or_default();
-        for event in &input.events {
-            if crate::ui::copy_requested(event, input.modifiers) {
+        for (index, event) in input.events.iter().enumerate() {
+            if crate::ui::copy_requested(input, index) {
                 commands.push(Command::Copy);
                 continue;
             }

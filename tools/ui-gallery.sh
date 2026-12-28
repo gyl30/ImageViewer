@@ -88,6 +88,9 @@ xdotool key Right
 wait_for focused 'Viewer - 02.bmp (128x96) [2/30]'
 xdotool keydown ctrl keydown shift key c sleep 0.2 keyup shift keyup ctrl
 clipboard_is "$work/-album/01.bmp"
+xdotool key --delay 0 ctrl+alt+c ctrl+shift+c
+sleep 0.2
+clipboard_is "$work/-album/01.bmp"
 xdotool key ctrl+c
 wait_for clipboard_is "$work/-album/02.bmp"
 echo "复制路径通过 $binary"
