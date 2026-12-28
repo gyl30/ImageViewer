@@ -19,6 +19,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+find_package(ZLIB REQUIRED)
 find_package(Qt6 6.4.2 REQUIRED COMPONENTS Widgets Core Gui Concurrent Svg)
 
 option(IMAGEVIEWER_SANITIZE "使用 ASan 和 UBSan 构建，发现错误立即失败" OFF)
@@ -33,9 +34,11 @@ add_library(imageviewer_core OBJECT
     file_scanner.cc
     file_size_text.cc
     gallery_empty_state.cc
+    image_decode.cc
     image_loader.cc
     image_viewer_window.cc
     main_window.cc
+    shared_preferences.cc
     shortcut_dialog.cc
     tooltip_text.cc
     waterfall_item.cc
@@ -45,7 +48,7 @@ add_library(imageviewer_core OBJECT
     resources.qrc
 )
 target_include_directories(imageviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(imageviewer_core PUBLIC Qt6::Widgets Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Svg)
+target_link_libraries(imageviewer_core PUBLIC Qt6::Widgets Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Svg ZLIB::ZLIB)
 
 if(WIN32)
     qt_add_executable(ImageViewer WIN32 main.cc)

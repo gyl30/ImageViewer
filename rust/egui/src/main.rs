@@ -1,4 +1,4 @@
-use imageviewer_core::source::Removal;
+use imageviewer_core::{source::Removal, viewer::Notice};
 #[cfg(target_os = "linux")]
 mod accessibility;
 mod dialog;
@@ -18,7 +18,7 @@ use platform::Settings;
 use session::{Session, Source};
 use std::{
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 use worker::Worker;
 
@@ -54,7 +54,7 @@ struct App {
     gallery: Gallery,
     viewer: Option<Session>,
     dialog: Option<(ViewportId, Dialog)>,
-    notice: Option<(Instant, &'static str)>,
+    notice: Option<Notice>,
     scanner: Worker,
     decoder: Worker,
 }
@@ -90,7 +90,7 @@ impl App {
                 self.show(ctx, Source::Single(path), 0);
             }
         } else {
-            self.notice = Some((Instant::now(), "路径不存在，请检查后重试"));
+            self.notice = Some(Notice::error("路径不存在，请检查后重试"));
         }
     }
 
@@ -167,21 +167,21 @@ impl App {
                 if !self.catalog.root.as_os_str().is_empty() {
                     match self.settings.rescan_folder(&self.catalog.root) {
                         Ok(()) => self.scan(ctx, self.catalog.root.clone()),
-                        Err(message) => self.notice = Some((Instant::now(), message)),
+                        Err(message) => self.notice = Some(Notice::error(message)),
                     }
                 }
             }
             Action::ClearCache => {
                 self.gallery.clear_cache();
-                self.notice = Some((Instant::now(), "已清理缩略图缓存"));
+                self.notice = Some(Notice::cache_cleared());
             }
             Action::Copy(path) => {
                 ctx.copy_text(path.display().to_string());
-                self.notice = Some((Instant::now(), "已复制图片路径"));
+                self.notice = Some(Notice::feedback("已复制图片路径"));
             }
             Action::Notice(message) => {
                 self.dialog = None;
-                self.notice = Some((Instant::now(), message));
+                self.notice = Some(Notice::error(message));
             }
             Action::Preview(index) => self.show(ctx, Source::Gallery, index),
             Action::Navigate(index) => self.navigate(ctx, index),
@@ -241,9 +241,16 @@ impl App {
         let ctx = ui.ctx().clone();
         self.settings.gallery_window.record_window(&ctx);
         let blocked = self.dialog.is_some();
-        let mut action = ui::toolbar(ui, &mut self.settings, blocked);
-        if let Some((start, _)) = self.notice {
-            let remaining = Duration::from_secs(3).saturating_sub(start.elapsed());
+        let mut action = ui::toolbar(
+            ui,
+            &mut self.settings,
+            blocked,
+            self.gallery
+                .selected()
+                .map(|i| self.catalog.photos()[i].path.as_path()),
+        );
+        if let Some(notice) = &self.notice {
+            let remaining = notice.until.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 self.notice = None;
             } else {
@@ -254,7 +261,7 @@ impl App {
             ui,
             &self.catalog,
             self.gallery.selected(),
-            self.notice.map(|(_, text)| text),
+            self.notice.as_ref().map(|n| n.text.as_str()),
         );
         let menu = |ui: &mut egui::Ui, index| ui::menu(ui, &self.catalog, &self.settings, index);
         let panel = egui::CentralPanel::no_frame()

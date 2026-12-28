@@ -8,7 +8,7 @@ fn fixtures() -> PathBuf {
 fn wait_for(viewer: &mut Viewer, ready: impl Fn(&mut Viewer) -> bool) {
     let start = Instant::now();
     loop {
-        viewer.tick();
+        viewer.tick(false);
         if ready(viewer) {
             return;
         }
@@ -371,13 +371,13 @@ fn single_slide_keeps_the_view_until_explicit_navigation() {
     v.dispatch(Zoom(2.));
     v.dispatch(Slideshow);
     let start = Instant::now();
-    v.tick_at(start + Duration::from_secs(3));
+    v.tick_at(start + Duration::from_secs(3), false);
     let card = v.preview(500., 300.).unwrap();
     assert_eq!((card.w, card.h), (192., 256.));
     v.settings.preview.looping = false;
-    v.tick_at(start + Duration::from_secs(4));
+    v.tick_at(start + Duration::from_secs(4), false);
     assert!(v.status(true).starts_with("播放中"));
-    v.tick_at(start + Duration::from_secs(6));
+    v.tick_at(start + Duration::from_secs(6), false);
     assert!(!v.status(true).starts_with("播放中"));
 
     for action in [First, Last] {
@@ -402,14 +402,29 @@ fn dismissing_a_dialog_gives_the_current_slide_a_full_interval() {
             .as_mut()
             .unwrap()
             .restart_slide(now - Duration::from_secs(4));
-        v.tick_at(now);
+        v.tick_at(now, false);
         assert!(v.current(true).unwrap().ends_with("color.bmp"));
         v.dispatch(Respond(false));
-        v.tick_at(now + Duration::from_secs(2));
+        v.tick_at(now + Duration::from_secs(2), false);
         assert!(v.current(true).unwrap().ends_with("color.bmp"));
-        v.tick_at(now + Duration::from_secs(4));
+        v.tick_at(now + Duration::from_secs(4), false);
         assert!(v.current(true).unwrap().ends_with("color.gif"));
     }
+}
+
+#[test]
+fn preview_menu_keeps_the_target_until_a_full_interval_after_dismissal() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    v.dispatch(Slideshow);
+    let start = Instant::now();
+    for (seconds, open) in [(5, true), (12, true), (13, false), (15, false)] {
+        v.tick_at(start + Duration::from_secs(seconds), open);
+        assert!(v.current(true).unwrap().ends_with("color.bmp"));
+    }
+    v.tick_at(start + Duration::from_secs(16), false);
+    assert!(v.current(true).unwrap().ends_with("color.gif"));
 }
 
 #[test]
@@ -424,9 +439,9 @@ fn changing_the_interval_restarts_the_countdown_before_wrapping() {
         .unwrap()
         .restart_slide(Instant::now() - Duration::from_secs(2));
     v.dispatch(Interval(1));
-    v.tick();
+    v.tick(false);
     assert!(v.current(true).unwrap().ends_with("color.webp"));
-    v.tick_at(Instant::now() + Duration::from_secs(1));
+    v.tick_at(Instant::now() + Duration::from_secs(1), false);
     assert!(v.current(true).unwrap().ends_with("color.bmp"));
 }
 
@@ -453,9 +468,9 @@ fn boundary_messages_expire_in_the_preview_and_clear_on_navigation() {
     assert_eq!(v.status(false), gallery);
     assert!(v.busy());
     let start = Instant::now();
-    v.tick_at(start + Duration::from_secs(1));
+    v.tick_at(start + Duration::from_secs(1), false);
     assert_eq!(v.status(true), "已经是第一张");
-    assert!(v.tick_at(start + Duration::from_secs(2)).preview);
+    assert!(v.tick_at(start + Duration::from_secs(2), false).preview);
     assert_eq!(v.status(true), normal);
     assert!(!v.busy());
     v.dispatch(Next);
@@ -666,7 +681,7 @@ fn animation_only_invalidates_preview() {
     v.dispatch(Preview(1));
     let start = Instant::now();
     loop {
-        let updates = v.tick();
+        let updates = v.tick(false);
         assert!(!updates.gallery);
         if updates.preview {
             break;
@@ -1105,6 +1120,28 @@ fn recent_context_groups_only_list_existing_paths_and_restart_numbering() {
 }
 
 #[test]
+fn gallery_feedback_times_match_the_action() {
+    let mut v = gallery();
+    for (action, seconds) in [
+        (None, 2),
+        (Some(ClearCache), 3),
+        (Some(Open(PathBuf::new())), 4),
+    ] {
+        if let Some(action) = action {
+            v.dispatch(action);
+        } else {
+            v.copied_path(false);
+        }
+        let now = Instant::now();
+        let message = v.status(false);
+        v.tick_at(now + Duration::from_secs(seconds - 1), false);
+        assert_eq!(v.status(false), message);
+        v.tick_at(now + Duration::from_secs(seconds), false);
+        assert_ne!(v.status(false), message);
+    }
+}
+
+#[test]
 fn copy_feedback_stays_in_the_originating_window() {
     let mut viewer = gallery();
     viewer.dispatch(Preview(0));
@@ -1139,6 +1176,35 @@ fn only_opening_an_image_reactivates_an_existing_preview() {
     assert!(v.take_preview_focus());
     v.dispatch(Close);
     assert!(!v.take_preview_focus());
+}
+
+#[test]
+fn gallery_more_keeps_the_selected_file_when_preview_advances() {
+    let mut v = gallery();
+    v.dispatch(Preview(0));
+    let menu = v.open_menu(Menu::More, false);
+    let items = v.menu(menu, false, 800.);
+    v.dispatch(Next);
+    assert!(v.current(false).unwrap().ends_with("color.gif"));
+    assert_eq!(items, v.menu(menu, false, 800.));
+    assert!(items.iter().any(
+        |item| matches!(&item.command, Command::Copy(Some(path)) if path.ends_with("color.bmp"))
+    ));
+    let Command::Run(trash) = items.last().unwrap().command.clone() else {
+        panic!()
+    };
+    v.dispatch(trash);
+    assert!(v.dialog().unwrap().body().contains("color.bmp"));
+    v.dispatch(Respond(false));
+    v.dispatch(Select(None));
+    let menu = v.open_menu(Menu::More, false);
+    assert!(
+        v.menu(menu, false, 800.)
+            .iter()
+            .rev()
+            .take(3)
+            .all(|item| !item.enabled)
+    );
 }
 
 #[test]

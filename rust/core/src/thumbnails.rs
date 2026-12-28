@@ -9,6 +9,7 @@ use std::{
 
 use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 use lru::LruCache;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 use crate::{catalog::Photo, media};
@@ -27,26 +28,31 @@ struct Request {
 
 impl Request {
     fn cache_path(&self, dir: &Path, version: media::FileVersion) -> PathBuf {
-        let mut hash = blake3::Hasher::new();
-        hash.update(b"thumbnail-v2");
+        let nanos = match version.modified.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(delta) => delta.as_nanos() as i128,
+            Err(delta) => -(delta.duration().as_nanos() as i128),
+        };
+        let mut hash = Sha256::new();
+        hash.update(format!(
+            "thumb-v7|{}|{}|{}|{}|{}|",
+            self.width,
+            self.height,
+            version.bytes,
+            nanos.div_euclid(1_000_000_000),
+            nanos.rem_euclid(1_000_000_000)
+        ));
+        #[cfg(windows)]
+        hash.update(self.path.to_string_lossy().replace('\\', "/"));
+        #[cfg(not(windows))]
         hash.update(self.path.as_os_str().as_encoded_bytes());
-        hash.update(&version.bytes.to_le_bytes());
-        hash.update(&self.width.to_le_bytes());
-        hash.update(&self.height.to_le_bytes());
-        let time = version.modified.duration_since(SystemTime::UNIX_EPOCH);
-        hash.update(&[time.is_err() as u8]);
-        hash.update(
-            &time
-                .unwrap_or_else(|e| e.duration())
-                .as_nanos()
-                .to_le_bytes(),
-        );
-        dir.join(format!("{}.thumb", hash.finalize().to_hex()))
+        dir.join(format!("{}.thumb", hex::encode(hash.finalize())))
     }
 
     fn read_cached(&self, path: &Path) -> Option<RgbaImage> {
-        let mut reader = ImageReader::open(path).ok()?;
-        reader.set_format(ImageFormat::Png);
+        let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+        if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)) {
+            return None;
+        }
         let mut limits = Limits::default();
         limits.max_image_width = Some(self.width);
         limits.max_image_height = Some(self.height);
@@ -265,13 +271,15 @@ impl<T> Thumbnails<T> {
         self.try_clear();
         for &i in visible {
             let photo = &photos[i];
-            let aspect = photo.height as f32 / photo.width as f32;
+            let aspect = photo.height as f64 / photo.width as f64;
             let width = target
                 .min(photo.width)
                 .min(side)
-                .min((side as f32 / aspect) as u32)
+                .min((side as f64 / aspect) as u32)
                 .max(1);
-            let height = ((width as f32 * aspect).ceil() as u32).clamp(1, side);
+            let height = ((u64::from(width) * u64::from(photo.height))
+                .div_ceil(u64::from(photo.width.max(1))) as u32)
+                .clamp(1, side);
             if let Some(tile) = self.cache.get(&photo.path)
                 && width as f32 <= tile.requested as f32 * 1.1
             {
@@ -347,6 +355,43 @@ mod tests {
             job.path = "b.png".into();
             prop_assert_ne!(&key, &job.cache_path(root, version));
         }
+    }
+
+    #[test]
+    fn shared_thumbnail_reads_qt_jpeg_and_rejects_oversized_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("图 %1.jpg");
+        let mut source = fs::File::create(&path).unwrap();
+        io::Write::write_all(&mut source, b"test").unwrap();
+        source
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        drop(source);
+        let seed = format!(
+            "thumb-v7|128|96|4|1700000000|0|{}",
+            path.to_string_lossy().replace('\\', "/")
+        );
+        let key = hex::encode(Sha256::digest(seed));
+        let cache = dir.path().join(format!("{key}.thumb"));
+        fs::write(
+            &cache,
+            include_bytes!("../../../tools/release/fixtures/color.jpg"),
+        )
+        .unwrap();
+        let mut request = Request {
+            path,
+            width: 128,
+            height: 96,
+            generation: 0,
+        };
+        let mut disk = DiskCache {
+            dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let image = disk.load(&request).unwrap();
+        assert_eq!(image.dimensions(), (128, 96));
+        request.width = 64;
+        assert!(request.read_cached(&cache).is_none());
     }
 
     #[test]

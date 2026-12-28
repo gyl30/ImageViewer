@@ -11,26 +11,70 @@
 #include <QImageWriter>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QRegularExpression>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <io.h>
+#else
+#include <sys/stat.h>
+#endif
 #include "image_loader.h"
 #include "capture_info.h"
+#include "image_decode.h"
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
 
 namespace
 {
-constexpr int kThumbnailCacheVersion = 6;
 constexpr qint64 kMaxDiskCacheBytes = 128LL * 1024 * 1024;
 constexpr int kMaxDiskCacheFiles = 1000;
 constexpr int kCacheRetainPercent = 80;
 constexpr int kPngCompression = 15;
 constexpr int kJpegQuality = 95;
+
+QString thumbnail_directory()
+{
+#ifdef Q_OS_WIN
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/gyl30/imageviewer-rs/cache/thumbnails";
+#elif defined(Q_OS_MACOS)
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/io.github.gyl30.imageviewer-rs/thumbnails";
+#else
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/imageviewer-rs/thumbnails";
+#endif
+}
+
+QFileInfoList thumbnail_files(const QString& directory)
+{
+    static const QRegularExpression name("^[0-9a-fA-F]{64}[.]thumb$");
+    auto files = QDir(directory).entryInfoList({"*.thumb"}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
+    files.removeIf([](const QFileInfo& file) { return !name.match(file.fileName()).hasMatch(); });
+    return files;
+}
+
+QImage read_thumbnail(const QString& path, const QSize& target)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) { return {}; }
+    const QByteArray header = file.peek(8);
+    const bool png = header == QByteArrayLiteral("\x89PNG\r\n\x1a\n");
+    if (!png && !header.startsWith("\xff\xd8")) { return {}; }
+    QImageReader reader(&file, png ? "png" : "jpeg");
+    reader.setAutoDetectImageFormat(false);
+    const QSize size = reader.size();
+    if (size.isEmpty() || size.width() > target.width() || size.height() > target.height() ||
+        qint64{size.width()} * size.height() > kThumbnailCacheMiB * 1024 * 1024 / 4)
+    {
+        return {};
+    }
+    return reader.read();
+}
 }
 
 image_loader::image_loader(QObject* parent) : QObject(parent), abort_(false)
 {
     cache_.setMaxCost(kThumbnailCacheMiB * 1024 * 1024);
-    disk_cache_dir_ = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/thumbnails";
+    disk_cache_dir_ = thumbnail_directory();
     QDir().mkpath(disk_cache_dir_);
     cleanup_disk_cache();
 }
@@ -44,24 +88,45 @@ void image_loader::stop()
 
 QString image_loader::disk_cache_path(const load_task& task) const
 {
-    QFileInfo file_info(task.path);
-    const QString cache_seed =
-        QString("%1|%2|%3|%4|%5x%6")
-            .arg(kThumbnailCacheVersion)
-            .arg(file_info.absoluteFilePath())
-            .arg(file_info.lastModified().toMSecsSinceEpoch())
-            .arg(file_info.size())
-            .arg(task.target_size.width())
-            .arg(task.target_size.height());
-    const QByteArray hash = QCryptographicHash::hash(cache_seed.toUtf8(), QCryptographicHash::Sha1).toHex();
+    const QString path = QFileInfo(task.path).absoluteFilePath();
+#ifdef Q_OS_WIN
+    QFile source(path);
+    FILETIME modified{};
+    if (!source.open(QIODevice::ReadOnly) ||
+        !GetFileTime(reinterpret_cast<HANDLE>(_get_osfhandle(source.handle())), nullptr, nullptr, &modified))
+    {
+        return {};
+    }
+    const qint64 bytes = source.size();
+    const quint64 ticks = (quint64{modified.dwHighDateTime} << 32) | modified.dwLowDateTime;
+    const qint64 seconds = static_cast<qint64>(ticks / 10000000) - 11644473600LL;
+    const auto nanos = ticks % 10000000 * 100;
+#else
+    struct stat info{};
+    if (stat(QFile::encodeName(path).constData(), &info) != 0 || !S_ISREG(info.st_mode)) { return {}; }
+    const auto bytes = info.st_size;
+#ifdef Q_OS_MACOS
+    const auto modified = info.st_mtimespec;
+#else
+    const auto modified = info.st_mtim;
+#endif
+    const auto seconds = modified.tv_sec;
+    const auto nanos = modified.tv_nsec;
+#endif
+    const QString seed = QString("thumb-v7|%1|%2|%3|%4|%5|%6")
+                             .arg(task.target_size.width())
+                             .arg(task.target_size.height())
+                             .arg(bytes)
+                             .arg(seconds)
+                             .arg(nanos)
+                             .arg(path);
+    const QByteArray hash = QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex();
     return disk_cache_dir_ + "/" + QString::fromLatin1(hash) + ".thumb";
 }
 
 void image_loader::cleanup_disk_cache()
 {
-    QDir cache_dir(disk_cache_dir_);
-    QFileInfoList files =
-        cache_dir.entryInfoList(QDir::Files, QDir::Time | QDir::Reversed);
+    QFileInfoList files = thumbnail_files(disk_cache_dir_);
 
     qint64 total_size = 0;
     for (const QFileInfo& file_info : files)
@@ -134,8 +199,7 @@ void image_loader::clear_cache()
         cache_.clear();
     }
 
-    QDir cache_dir(disk_cache_dir_);
-    const QFileInfoList files = cache_dir.entryInfoList(QDir::Files);
+    const QFileInfoList files = thumbnail_files(disk_cache_dir_);
     for (const QFileInfo& file_info : files)
     {
         QFile::remove(file_info.absoluteFilePath());
@@ -168,6 +232,11 @@ void image_loader::load_next()
 void image_loader::load_image_internal(const load_task& current_task)
 {
     const QString cache_key = disk_cache_path(current_task);
+    if (cache_key.isEmpty())
+    {
+        emit thumbnail_loaded(current_task.id, current_task.path, QImage(), current_task.session_id, thumbnail_source::failed);
+        return;
+    }
 
     {
         QMutexLocker locker(&mutex_);
@@ -178,7 +247,7 @@ void image_loader::load_image_internal(const load_task& current_task)
         }
     }
 
-    QImage image(cache_key);
+    QImage image = read_thumbnail(cache_key, current_task.target_size);
     if (!image.isNull())
     {
         const auto format = image.hasAlphaChannel() ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32;
@@ -198,6 +267,11 @@ void image_loader::load_image_internal(const load_task& current_task)
     reader.setAutoTransform(true);
 
     const QSize source_size = reader.size();
+    if (!fits_decode_budget(reader, source_size))
+    {
+        emit thumbnail_loaded(current_task.id, current_task.path, QImage(), current_task.session_id, thumbnail_source::failed);
+        return;
+    }
     const auto orientation = read_orientation(reader, current_task.path);
     const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
 
@@ -233,7 +307,7 @@ void image_loader::load_image_internal(const load_task& current_task)
     // 解码完成后，自动探测到的格式可能已被清空。
     const QByteArray source_format = reader.format();
     image = reader.read().transformed(orientation.correction);
-    if (!image.isNull())
+    if (!image.isNull() && disk_cache_path(current_task) == cache_key)
     {
         if (!current_task.target_size.isEmpty() &&
             (image.width() > current_task.target_size.width() || image.height() > current_task.target_size.height()))

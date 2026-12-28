@@ -186,79 +186,76 @@ pub fn trash(path: &Path) -> io::Result<()> {
     if !path.is_file() {
         return Err(io::Error::other("图片不存在或已移动"));
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let result = Command::new("gio")
-        .args(["trash", "--"])
-        .arg(path)
-        .output()?;
     #[cfg(target_os = "macos")]
-    let result = Command::new("osascript")
-        .args([
-            "-e",
-            r#"on run argv
-        tell application "Finder" to delete POSIX file (item 1 of argv)
-    end run"#,
-        ])
-        .arg(path)
-        .output()?;
-    #[cfg(windows)]
-    let result = Command::new("powershell.exe")
-        .env("IMAGEVIEWER_ITEM", path)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            r#"$ErrorActionPreference='Stop'
-            Add-Type -AssemblyName Microsoft.VisualBasic
-            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(
-                $env:IMAGEVIEWER_ITEM, 'OnlyErrorDialogs', 'SendToRecycleBin', 'ThrowException'
-            )"#,
-        ])
-        .output()?;
-    if result.status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            String::from_utf8_lossy(&result.stderr).into_owned(),
-        ))
-    }
+    let result = {
+        use trash2::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut context = trash2::TrashContext::new();
+        context.set_delete_method(DeleteMethod::NsFileManager);
+        context.delete(path)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = trash2::delete(path);
+    result.map_err(io::Error::other)
 }
 
 pub fn reveal(path: PathBuf) {
-    if !path.exists() {
+    let Ok(path) = std::path::absolute(path) else {
         return;
-    }
+    };
+    let Ok(metadata) = path.metadata() else {
+        return;
+    };
     std::thread::spawn(move || {
         #[cfg(windows)]
-        let _ = Command::new("explorer.exe")
+        if Command::new("explorer.exe")
             .arg("/select,")
-            .arg(path)
-            .status();
-        #[cfg(target_os = "macos")]
-        let _ = Command::new("open").arg("-R").arg(path).status();
-        #[cfg(not(any(target_os = "macos", windows)))]
+            .arg(&path)
+            .status()
+            .is_ok()
         {
-            if let Ok(url) = url::Url::from_file_path(&path)
-                && Command::new("dbus-send")
-                    .args([
-                        "--session",
-                        "--print-reply",
-                        "--reply-timeout=2000",
-                        "--dest=org.freedesktop.FileManager1",
-                        "/org/freedesktop/FileManager1",
-                        "org.freedesktop.FileManager1.ShowItems",
-                    ])
-                    .arg(format!("array:string:{}", url.as_str().replace(',', "%2C")))
-                    .arg("string:")
-                    .output()
-                    .is_ok_and(|r| r.status.success())
-            {
-                return;
-            }
-            if let Some(dir) = path.parent() {
-                let _ = Command::new("xdg-open").arg(dir).status();
-            }
+            return;
         }
+        #[cfg(target_os = "macos")]
+        if metadata.is_file()
+            && Command::new("open")
+                .arg("-R")
+                .arg(&path)
+                .status()
+                .is_ok_and(|r| r.success())
+        {
+            return;
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        if metadata.is_file()
+            && let Ok(url) = url::Url::from_file_path(&path)
+            && Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply",
+                    "--reply-timeout=2000",
+                    "--dest=org.freedesktop.FileManager1",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                ])
+                .arg(format!("array:string:{}", url.as_str().replace(',', "%2C")))
+                .arg("string:")
+                .output()
+                .is_ok_and(|r| r.status.success())
+        {
+            return;
+        }
+        #[cfg(windows)]
+        let open = "explorer.exe";
+        #[cfg(target_os = "macos")]
+        let open = "open";
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let open = "xdg-open";
+        let dir = if metadata.is_dir() {
+            &path
+        } else {
+            path.parent().unwrap_or(&path)
+        };
+        let _ = Command::new(open).arg(dir).status();
     });
 }
 
@@ -266,6 +263,43 @@ pub fn reveal(path: PathBuf) {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trash_is_recoverable_and_failure_keeps_the_file() {
+        if std::env::var_os("IMAGEVIEWER_TRASH_TEST").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let result = Command::new(std::env::current_exe().unwrap())
+                .arg("trash_is_recoverable_and_failure_keeps_the_file")
+                .env("IMAGEVIEWER_TRASH_TEST", "1")
+                .env("HOME", dir.path())
+                .env("XDG_DATA_HOME", dir.path().join("data"))
+                .env("PATH", "")
+                .status()
+                .unwrap();
+            assert!(result.success());
+            let bin = dir.path().join("data/Trash");
+            assert_eq!(
+                fs::read(bin.join("files/含 空格,逗号.png")).unwrap(),
+                b"original"
+            );
+            assert!(bin.join("info/含 空格,逗号.png.trashinfo").is_file());
+            return;
+        }
+
+        let root = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
+        let dir = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
+        let path = dir.path().join("含 空格,逗号.png");
+        fs::write(&path, b"original").unwrap();
+        fs::create_dir(&root).unwrap();
+        let bin = root.join("Trash");
+        fs::write(&bin, []).unwrap();
+        assert!(trash(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        fs::remove_file(&bin).unwrap();
+        trash(&path).unwrap();
+        assert!(!path.exists());
+    }
 
     #[test]
     fn drops_accept_only_regular_files_and_directories() {

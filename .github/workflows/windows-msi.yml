@@ -35,8 +35,10 @@ jobs:
           $redistDir = $variables | Where-Object { $_.StartsWith('VCToolsRedistDir=') } | Select-Object -First 1
           if (-not $redistDir) { throw 'MSVC did not define VCToolsRedistDir' }
           Add-Content -Path $env:GITHUB_ENV -Value $redistDir
+      - name: 安装静态 zlib
+        run: vcpkg install zlib:x64-windows-static-md
       - name: 配置 Release
-        run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCPACK_GENERATOR=WIX
+        run: cmake -S . -B build -A x64 "-DZLIB_ROOT=$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows-static-md" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCPACK_GENERATOR=WIX
       - name: 编译并运行 Qt 测试
         run: |
           cmake --build build --config Release --parallel 2

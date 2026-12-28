@@ -43,7 +43,7 @@ enum Message {
     #[cfg(target_os = "linux")]
     Accessibility(window::Id, accessibility::Event),
     #[cfg(target_os = "linux")]
-    PreviewBackend(window::Id, Option<u32>),
+    PreviewBackend(window::Id, Option<x11::Frame>),
     Tick,
     Action(Action),
     Key(window::Id, String, keyboard::Modifiers),
@@ -77,6 +77,8 @@ struct Window {
     #[cfg(target_os = "linux")]
     restore_position: Option<[f32; 2]>,
     #[cfg(target_os = "linux")]
+    frame: Option<x11::Frame>,
+    #[cfg(target_os = "linux")]
     pinch: Option<x11::Pinch>,
 }
 
@@ -108,9 +110,12 @@ impl Window {
             };
             #[cfg(target_os = "linux")]
             if preview {
-                let backend = window::run(id, move |handle| {
-                    let x11 = imageviewer_core::platform::x11::window_id(handle);
-                    Message::PreviewBackend(id, x11)
+                let backend = window::scale_factor(id).then(move |scale| {
+                    window::run(id, move |handle| {
+                        let frame = imageviewer_core::platform::x11::window_id(handle)
+                            .map(|id| x11::Frame { id, scale });
+                        Message::PreviewBackend(id, frame)
+                    })
                 });
                 return Task::batch([mode, backend]);
             }
@@ -131,6 +136,8 @@ impl Window {
                 bars: BarHeights::for_window(preview),
                 #[cfg(target_os = "linux")]
                 restore_position: None,
+                #[cfg(target_os = "linux")]
+                frame: None,
                 #[cfg(target_os = "linux")]
                 pinch: None,
             },
@@ -289,6 +296,16 @@ impl App {
         }
     }
 
+    fn save_preview_position(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(frame) = self.preview.as_ref().and_then(|window| window.frame)
+            && !self.viewer.geometry(true).maximized
+            && let Some(pos) = frame.outer_position()
+        {
+            self.viewer.geometry(true).position = Some(pos);
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         if matches!(message, Message::ShowControls(show) if self.reveal == show) {
             return Task::none();
@@ -342,10 +359,10 @@ impl App {
             #[cfg(target_os = "linux")]
             Message::PreviewBackend(id, x11) => {
                 if let Some(window) = self.preview.as_mut().filter(|window| window.id == id) {
-                    window.surface.x11 = x11.is_some();
                     window.surface.wheel_buttons =
                         x11.is_some() && imageviewer_core::platform::x11::wheel_buttons_only();
-                    window.pinch = x11.and_then(x11::Pinch::listen);
+                    window.frame = x11;
+                    window.pinch = x11.and_then(|frame| x11::Pinch::listen(frame.id));
                 }
                 return Task::none();
             }
@@ -384,6 +401,9 @@ impl App {
                 return Task::none();
             }
             Message::Moved(id, pos) => {
+                if id != self.gallery.id && was_fullscreen {
+                    return Task::none();
+                }
                 if let Some(window) = std::iter::once(&self.gallery)
                     .chain(&self.preview)
                     .find(|w| w.id == id)
@@ -394,7 +414,10 @@ impl App {
                 }
                 return Task::none();
             }
-            Message::ShowMenu(popup) => self.context = Some(popup),
+            Message::ShowMenu(mut popup) => {
+                popup.menu = self.viewer.open_menu(popup.menu, popup.preview);
+                self.context = Some(popup);
+            }
             Message::Dismiss => {}
             Message::CopyPath(preview, path) => {
                 if let Some(path) = path.as_deref().or_else(|| self.viewer.current(preview)) {
@@ -431,7 +454,9 @@ impl App {
                     self.viewer.dispatch(Action::ZoomAt(factor, point));
                     self.refresh_preview();
                 }
-                let updates = self.viewer.tick();
+                let updates = self
+                    .viewer
+                    .tick(self.context.is_some_and(|popup| popup.preview));
                 if !updates.gallery && !updates.preview {
                     return Task::none();
                 }
@@ -439,6 +464,9 @@ impl App {
                 refresh_preview = updates.preview;
             }
             Message::Close(id) if id == self.gallery.id => {
+                if !was_fullscreen {
+                    self.save_preview_position();
+                }
                 self.viewer.save();
                 return iced::exit();
             }
@@ -497,6 +525,9 @@ impl App {
         if fullscreen != was_fullscreen {
             self.reveal = false;
         }
+        if !was_fullscreen && self.preview.is_some() && (fullscreen || !self.viewer.has_preview()) {
+            self.save_preview_position();
+        }
         let task = match (&mut self.preview, self.viewer.has_preview()) {
             (None, true) => {
                 let (window, open) = Window::open(&mut self.viewer, true);
@@ -505,7 +536,10 @@ impl App {
             }
             (Some(window), false) => {
                 let id = window.id;
-                self.returning_to_gallery = window.surface.x11;
+                #[cfg(target_os = "linux")]
+                {
+                    self.returning_to_gallery = window.frame.is_some();
+                }
                 self.preview = None;
                 Task::batch([window::close(id), window::gain_focus(self.gallery.id)])
             }

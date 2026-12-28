@@ -25,6 +25,8 @@
 #include <limits>
 #include "file_size_text.h"
 #include "image_viewer_window.h"
+#include "image_decode.h"
+#include <zlib.h>
 #include "shortcut_dialog.h"
 
 namespace
@@ -83,6 +85,7 @@ class viewer_test : public QObject
     void slideshow_restarts_on_manual_navigation();
     void slideshow_pause_and_resume();
     void slideshow_waits_for_modal_dialog();
+    void slideshow_waits_for_preview_menu();
     void slideshow_stops_on_close();
     void slideshow_end_of_list_data();
     void slideshow_end_of_list();
@@ -109,6 +112,8 @@ class viewer_test : public QObject
     void full_screen_restores_state();
     void full_screen_action_follows_window();
     void status_shows_png_text();
+    void preview_limits();
+    void pam_samples();
     void status_shows_jpeg_exif();
     void shortcut_table_is_complete();
 
@@ -221,6 +226,26 @@ void viewer_test::slideshow_waits_for_modal_dialog()
     QTRY_COMPARE(QApplication::activeModalWidget(), &dialog);
     QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 300));
     dialog.reject();
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+}
+
+void viewer_test::slideshow_waits_for_preview_menu()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.set_image_list(paths);
+    viewer.set_image_path(paths[0]);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    find_action(viewer, "幻灯片")->trigger();
+    auto* viewport = viewer.findChild<QGraphicsView*>()->viewport();
+    QTimer::singleShot(300, &viewer, []()
+    {
+        if (auto* menu = QApplication::activePopupWidget()) { menu->close(); }
+    });
+    QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(50, 50), viewport->mapToGlobal(QPoint(50, 50)));
+    QApplication::sendEvent(viewport, &event);
+    QCOMPARE(viewer.current_image_path(), paths[0]);
     QTRY_VERIFY(is_displaying(viewer, paths[1]));
 }
 
@@ -747,6 +772,72 @@ void viewer_test::zoom_stays_in_range()
     QVERIFY2(smallest >= 0.01 && smallest <= 0.1, qPrintable(QString::number(smallest)));
     // 到达边界后仍能往回缩放。
     QVERIFY(scale_after("放大", 1) > smallest);
+}
+
+void viewer_test::preview_limits()
+{
+    constexpr int limit = 16 * 1024 * 1024;
+    const QByteArray svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"/>)";
+    QByteArray document = svg.leftJustified(limit, ' ');
+    const auto path = write_file("boundary.unknown", document);
+    QCOMPARE(load_image_file(path).first.size(), QSize(4, 2));
+    document.append(' ');
+    const QString oversized = "图片过大，无法安全解码";
+    QCOMPARE(load_image_file(write_file("large.svg", document)).second, oversized);
+    QCOMPARE(load_image_file(write_file("large.unknown", document)).second, oversized);
+    z_stream stream{};
+    QCOMPARE(deflateInit2(&stream, 1, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY), Z_OK);
+    QByteArray gzip(deflateBound(&stream, document.size()), Qt::Uninitialized);
+    stream.next_in = reinterpret_cast<Bytef*>(document.data());
+    stream.avail_in = document.size();
+    stream.next_out = reinterpret_cast<Bytef*>(gzip.data());
+    stream.avail_out = gzip.size();
+    const int result = deflate(&stream, Z_FINISH);
+    gzip.resize(stream.total_out);
+    deflateEnd(&stream);
+    QCOMPARE(result, Z_STREAM_END);
+    QCOMPARE(load_image_file(write_file("large.svgz", gzip)).second, oversized);
+
+    const auto huge = QByteArray(R"(<svg xmlns="http://www.w3.org/2000/svg" width="8193" height="8192"/>)");
+    QCOMPARE(load_image_file(write_file("huge.svg", huge)).second, oversized);
+    auto gif = animated_gif();
+    gif.replace(6, 4, QByteArray::fromHex("ffffffff"));
+    const auto large_gif = write_file("huge.gif", gif);
+    QVERIFY(!is_animated_image(large_gif));
+    QCOMPARE(load_image_file(large_gif).second, oversized);
+
+    const auto jpg = write_image("single.jpg");
+    const auto can_decode_large = [](const QString& path)
+    {
+        QImageReader reader(path);
+        return fits_decode_budget(reader, {18432, 16384});
+    };
+    QVERIFY(can_decode_large(jpg));
+    QFile source(jpg);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    auto jpeg = source.readAll();
+    jpeg.replace("\xff\xc0", "\xff\xc2");
+    QVERIFY(!can_decode_large(write_file("progressive.jpg", jpeg)));
+    jpeg.replace("\xff\xc2", "\xff\xc0");
+    const auto scan = jpeg.indexOf("\xff\xda");
+    QVERIFY(scan > 0);
+    jpeg[scan + 4] = 1;
+    QVERIFY(!can_decode_large(write_file("split.jpg", jpeg)));
+}
+
+void viewer_test::pam_samples()
+{
+    const QByteArray header = "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+    const auto rgba = load_image_file(write_file("rgba.pam", header + QByteArray::fromHex("11223344")));
+    QCOMPARE(rgba.first.pixel(0, 0), qRgba(17, 34, 51, 68));
+    const QByteArray gray = "P7\n# 16 bits\nWIDTH 1\nHEIGHT 1\nDEPTH 2\nMAXVAL 65535\nTUPLTYPE GRAYSCALE_ALPHA\nENDHDR\n";
+    const auto alpha = load_image_file(write_file("gray.pnm", gray + QByteArray::fromHex("aaaa5555")));
+    QCOMPARE(alpha.first.pixel(0, 0), qRgba(170, 170, 170, 85));
+    QVERIFY(load_image_file(write_file("partial.pam", header + "abc")).first.isNull());
+    auto invalid = header;
+    QVERIFY(load_image_file(write_file("invalid.pam", invalid.replace("DEPTH 4", "DEPTH 9") + "abcd")).first.isNull());
+    auto large = header;
+    QCOMPARE(load_image_file(write_file("large.pam", large.replace("WIDTH 1", "WIDTH 2147483647"))).second, QString("图片过大，无法安全解码"));
 }
 
 void viewer_test::status_shows_png_text()

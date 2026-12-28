@@ -2,6 +2,7 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -29,6 +30,9 @@ class window_test : public QObject
 {
     Q_OBJECT
 
+   signals:
+    void opened_folder(const QUrl& url);
+
    private slots:
     void initTestCase();
     void init();
@@ -44,6 +48,7 @@ class window_test : public QObject
     void empty_state_keeps_context_menu_and_drop();
     void scrollbar_handle_only_when_scrollable();
     void trash_confirmation_shows_literal_name();
+    void trash_rejects_directory_replacing_image();
     void delete_key_trashes_and_selects_next();
     void trash_confirmation_belongs_to_preview();
     void trash_foreign_image_keeps_gallery();
@@ -56,6 +61,7 @@ class window_test : public QObject
     void selection_info_keeps_percent_sequences();
     void file_manager_uri_escapes_separators();
     void reveal_path_with_comma();
+    void reveal_falls_back_to_parent_on_error();
     void shortcut_table_lists_preview_shortcuts();
 
    private:
@@ -379,6 +385,31 @@ void window_test::trash_confirmation_shows_literal_name()
     QVERIFY(QFileInfo::exists(path));
 }
 
+void window_test::trash_rejects_directory_replacing_image()
+{
+    const QString path = add_image("1.png");
+    bool replaced = false;
+    QTimer answer;
+    connect(&answer, &QTimer::timeout, this, [&]()
+    {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (box == nullptr) { return; }
+        if (auto* yes = box->button(QMessageBox::Yes))
+        {
+            replaced = QFile::remove(path) && QDir().mkdir(path);
+            yes->click();
+        }
+        else
+        {
+            box->accept();
+        }
+    });
+    answer.start(10);
+    emit window_->scene_->request_move_to_trash(path);
+    QVERIFY(replaced);
+    QVERIFY(QFileInfo(path).isDir());
+}
+
 void window_test::reopened_preview_keeps_full_screen()
 {
     const QString first = add_image("1.png");
@@ -618,6 +649,36 @@ void window_test::reveal_path_with_comma()
     const QString uri = uris.first().mid(QString("array:string:").size());
     QVERIFY2(!uri.contains(','), qPrintable(uri));
     QCOMPARE(QUrl(uri).toLocalFile(), path);
+#endif
+}
+
+void window_test::reveal_falls_back_to_parent_on_error()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("dbus-send 只在 Linux 使用");
+#else
+    const QString path = add_image("相册/1.png");
+    const QByteArray previous = qgetenv("PATH");
+    const auto restore = qScopeGuard([previous]()
+    {
+        qputenv("PATH", previous);
+        QDesktopServices::unsetUrlHandler("file");
+    });
+    QSignalSpy opened(this, &window_test::opened_folder);
+    QDesktopServices::setUrlHandler("file", this, "opened_folder");
+    qputenv("PATH", QFile::encodeName(directory_->path()));
+    emit window_->scene_->request_reveal_path(path);
+    QTRY_COMPARE(opened.size(), 1);
+    QCOMPARE(opened.first().first().toUrl().toLocalFile(), QFileInfo(path).absolutePath());
+
+    QFile script(directory_->filePath("dbus-send"));
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    script.write("#!/bin/sh\nexit 1\n");
+    script.close();
+    QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    emit window_->scene_->request_reveal_path(path);
+    QTRY_COMPARE(opened.size(), 2);
+    QCOMPARE(opened.last().first().toUrl().toLocalFile(), QFileInfo(path).absolutePath());
 #endif
 }
 

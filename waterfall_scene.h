@@ -13,6 +13,7 @@
 #include <QFutureWatcher>
 #include "common_types.h"
 
+class QMenu;
 class waterfall_item;
 
 class waterfall_scene : public QGraphicsScene
@@ -39,6 +40,7 @@ class waterfall_scene : public QGraphicsScene
     void copy_path(const QString& path);
     bool remove_image(const QString& path);
     void set_recent_paths(const QStringList& recent_folder_paths, const QStringList& recent_image_paths);
+    void add_sort_menu(QMenu& menu);
     void set_sort_state(int mode, bool descending);
     [[nodiscard]] QStringList get_all_paths() const;
 

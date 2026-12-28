@@ -21,6 +21,7 @@ enum Event {
     Copy(bool, Option<std::path::PathBuf>),
     Context(bool, Menu, i32, i32),
     Resize,
+    MenuClosed,
     Quit,
 }
 
@@ -245,6 +246,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
             {
                 match event {
                     Event::Resize => continue,
+                    Event::MenuClosed => {}
                     Event::Quit => {
                         geometry::record(&gallery.window, viewer.geometry(false));
                         geometry::record(&preview.window, viewer.geometry(true));
@@ -305,7 +307,7 @@ fn run(app: &gtk::Application, mut viewer: Viewer) {
                 }
                 dirty = true;
             }
-            let updates = viewer.tick();
+            let updates = viewer.tick(preview.toolbar.menu_open(&preview.canvas));
             if dark != Some(viewer.dark()) {
                 style::apply(&style, viewer.dark());
                 dark = Some(viewer.dark());

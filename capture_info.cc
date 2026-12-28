@@ -146,26 +146,24 @@ capture_info parse_tiff(const QByteArray& data)
     return info;
 }
 
-// 返回首个 Exif 段中的 TIFF 数据。
-QByteArray jpeg_exif(QIODevice& device)
+template <typename Visitor>
+void visit_jpeg_header(QIODevice& device, Visitor visit)
 {
-    constexpr uchar kApp1 = 0xE1;
     constexpr uchar kStartOfScan = 0xDA;
     constexpr uchar kEndOfImage = 0xD9;
     // 限制段数，避免畸形文件用大量空段拖慢读取。
     constexpr int kMaxSegments = 4096;
-    const QByteArray signature("Exif\0\0", 6);
 
     if (device.read(2) != QByteArray("\xFF\xD8", 2))
     {
-        return {};
+        return;
     }
     for (int i = 0; i < kMaxSegments; ++i)
     {
         const QByteArray marker = device.read(2);
         if (marker.size() != 2 || marker.at(0) != '\xFF')
         {
-            return {};
+            return;
         }
         const auto code = static_cast<uchar>(marker.at(1));
         if (code == 0xFF)
@@ -174,31 +172,39 @@ QByteArray jpeg_exif(QIODevice& device)
             device.ungetChar('\xFF');
             continue;
         }
-        if (code == kStartOfScan || code == kEndOfImage)
+        if (code == kEndOfImage)
         {
-            return {};
+            return;
         }
         const QByteArray length_bytes = device.read(2);
         if (length_bytes.size() != 2)
         {
-            return {};
+            return;
         }
         const qint64 length = qFromBigEndian<quint16>(length_bytes.constData()) - 2;
         if (length < 0)
         {
-            return {};
+            return;
         }
         const qint64 next = device.pos() + length;
-        if (code == kApp1 && length >= signature.size() && device.read(signature.size()) == signature)
+        if (visit(code, length) || code == kStartOfScan || !device.seek(next))
         {
-            return device.read(length - signature.size());
-        }
-        if (!device.seek(next))
-        {
-            return {};
+            return;
         }
     }
-    return {};
+}
+
+QByteArray jpeg_exif(QIODevice& device)
+{
+    QByteArray data;
+    visit_jpeg_header(device, [&](uchar code, qint64 length)
+    {
+        const QByteArray signature("Exif\0\0", 6);
+        if (code != 0xE1 || length < signature.size() || device.read(signature.size()) != signature) { return false; }
+        data = device.read(length - signature.size());
+        return true;
+    });
+    return data;
 }
 
 QByteArray chunked_exif(QFile& file, bool png, qint64 end)
@@ -228,6 +234,28 @@ QByteArray chunked_exif(QFile& file, bool png, qint64 end)
     return {};
 }
 }    // namespace
+
+bool is_streaming_jpeg(QIODevice& device)
+{
+    // 顺序编码且首次扫描包含全部分量，才无需缓存整图系数。
+    int components = 0;
+    bool streaming = false;
+    visit_jpeg_header(device, [&](uchar code, qint64 length)
+    {
+        if ((code == 0xC0 || code == 0xC1) && length >= 6)
+        {
+            const auto frame = device.read(6);
+            if (frame.size() == 6) { components = static_cast<uchar>(frame.at(5)); }
+        }
+        else if (code == 0xDA && length >= 1 && components > 0)
+        {
+            const auto scan = device.read(1);
+            streaming = scan.size() == 1 && static_cast<uchar>(scan.at(0)) == components;
+        }
+        return false;
+    });
+    return streaming;
+}
 
 capture_info read_capture_info(const QString& path)
 {

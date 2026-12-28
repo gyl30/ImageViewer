@@ -138,7 +138,6 @@ pub enum Action {
     Interval(u32),
     Fullscreen,
     TrashSelection,
-    RevealSelection,
     Trash,
     Reveal,
     Wheel(f32),
@@ -148,6 +147,32 @@ pub enum Action {
 pub struct Updates {
     pub gallery: bool,
     pub preview: bool,
+}
+
+pub struct Notice {
+    pub text: String,
+    pub until: Instant,
+}
+
+impl Notice {
+    fn new(text: impl Into<String>, seconds: u64) -> Self {
+        Self {
+            text: text.into(),
+            until: Instant::now() + Duration::from_secs(seconds),
+        }
+    }
+
+    pub fn feedback(text: impl Into<String>) -> Self {
+        Self::new(text, 2)
+    }
+
+    pub fn cache_cleared() -> Self {
+        Self::new("已清理缩略图缓存", 3)
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self::new(text, 4)
+    }
 }
 
 pub struct Viewer {
@@ -160,7 +185,7 @@ pub struct Viewer {
     menu_target: Option<usize>,
     selection_scroll: Option<SelectionScroll>,
     scroll_delta: f32,
-    notice: Option<(Instant, String)>,
+    notice: Option<Notice>,
     thumbs: Thumbnails<Picture>,
     preview: Option<Preview>,
     scanner: Worker,
@@ -255,12 +280,13 @@ impl Viewer {
     }
 
     pub fn status(&self, preview: bool) -> String {
-        if preview && let Some((_, message)) = self.preview.as_ref().and_then(|p| p.notice.as_ref())
-        {
-            return message.into();
-        }
-        if !preview && let Some((_, message)) = &self.notice {
-            return message.clone();
+        let notice = if preview {
+            self.preview.as_ref().and_then(|p| p.notice.as_ref())
+        } else {
+            self.notice.as_ref()
+        };
+        if let Some(notice) = notice {
+            return notice.text.clone();
         }
         if preview && let Some(p) = &self.preview {
             let status = p.status(&self.catalog);
@@ -330,21 +356,17 @@ impl Viewer {
             || self.preview.as_ref().is_some_and(Preview::busy)
     }
 
-    pub fn tick(&mut self) -> Updates {
-        self.tick_at(Instant::now())
+    pub fn tick(&mut self, preview_menu_open: bool) -> Updates {
+        self.tick_at(Instant::now(), preview_menu_open)
     }
 
-    fn tick_at(&mut self, now: Instant) -> Updates {
+    fn tick_at(&mut self, now: Instant, preview_menu_open: bool) -> Updates {
         let catalog = self.catalog.update();
         let mut changed = Updates {
             gallery: catalog | self.thumbs.receive(Picture::thumbnail),
             preview: catalog && self.has_preview(),
         };
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|(t, _)| now.duration_since(*t) >= Duration::from_secs(3))
-        {
+        if self.notice.as_ref().is_some_and(|n| now >= n.until) {
             self.notice = None;
             changed = Updates {
                 gallery: true,
@@ -353,7 +375,7 @@ impl Viewer {
         }
         if let Some(p) = &mut self.preview {
             changed.preview |= p.tick(now);
-            if self.dialog.is_none() && p.due(now, &self.settings.preview) {
+            if self.dialog.is_none() && p.due(now, &self.settings.preview, preview_menu_open) {
                 let n = p.source.count(&self.catalog);
                 if p.index + 1 < n {
                     let next = p.index + 1;
@@ -475,7 +497,7 @@ impl Viewer {
                 self.show(Source::Single(path), 0, true);
             }
         } else {
-            self.notify(false, "路径不存在，请检查后重试");
+            self.notice = Some(Notice::error("路径不存在，请检查后重试"));
         }
     }
 
@@ -539,7 +561,7 @@ impl Viewer {
     }
 
     fn notify(&mut self, preview: bool, message: impl Into<String>) {
-        let notice = Some((Instant::now(), message.into()));
+        let notice = Some(Notice::feedback(message));
         if preview && let Some(p) = &mut self.preview {
             p.notice = notice;
         } else {
@@ -585,7 +607,7 @@ impl Viewer {
                 if let Some(p) = path {
                     self.open(p);
                 } else {
-                    self.notify(false, "没有最近打开的记录");
+                    self.notice = Some(Notice::new("没有最近打开的记录", 3));
                 }
             }
             Sort(_) | Reverse => {
@@ -601,14 +623,14 @@ impl Viewer {
                 if !self.catalog.root.as_os_str().is_empty() {
                     match self.settings.rescan_folder(&self.catalog.root) {
                         Ok(()) => self.scan(self.catalog.root.clone()),
-                        Err(message) => self.notify(false, message),
+                        Err(message) => self.notice = Some(Notice::error(message)),
                     }
                 }
             }
             Theme => self.settings.dark = Some(!self.dark()),
             ClearCache => {
                 self.thumbs.clear();
-                self.notify(false, "已清理缩略图缓存");
+                self.notice = Some(Notice::cache_cleared());
             }
             Help(preview) => self.dialog = Some(Dialog::help(preview)),
             Respond(alternate) => self.respond(alternate),
@@ -676,7 +698,7 @@ impl Viewer {
                 );
             }
             Interval(seconds) => {
-                self.settings.preview.seconds = seconds.clamp(1, 60);
+                self.settings.preview.seconds = f64::from(seconds.clamp(1, 60));
                 if let Some(p) = &mut self.preview {
                     p.restart_slide(Instant::now());
                 }
@@ -685,8 +707,8 @@ impl Viewer {
                     format!("播放间隔 {} 秒", self.settings.preview.seconds),
                 );
             }
-            Reveal | RevealSelection => {
-                if let Some(path) = self.current(matches!(action, Reveal)) {
+            Reveal => {
+                if let Some(path) = self.current(true) {
                     platform::reveal(path.into());
                 }
             }

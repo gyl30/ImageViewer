@@ -27,12 +27,12 @@
 #include <QTextDocument>
 #include <QTextOption>
 #include <QMouseEvent>
-#include <QInputDialog>
 #include <QMovie>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
 #include "capture_info.h"
+#include "image_decode.h"
 #include "common_types.h"
 #include "file_size_text.h"
 #include "image_viewer_window.h"
@@ -51,12 +51,6 @@ constexpr qreal kMaxZoom = 32.0;
 constexpr int kDefaultSlideshowIntervalMs = 3000;
 constexpr int kMinSlideshowIntervalMs = 100;
 constexpr int kMaxSlideshowIntervalMs = 60 * 1000;
-
-bool is_animated_image(const QString& path)
-{
-    QImageReader reader(path);
-    return reader.supportsAnimation() && reader.imageCount() != 1;
-}
 
 // 预览区中央的提示文字，绘制时跟随当前主题的文字颜色。
 class message_item : public QGraphicsTextItem
@@ -84,70 +78,6 @@ class message_item : public QGraphicsTextItem
     }
 };
 
-std::pair<QImage, QString> load_image_file(const QString& path)
-{
-    if (!QFileInfo::exists(path))
-    {
-        return {QImage(), "文件不存在，可能已被移动或删除"};
-    }
-
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-
-    const QSize img_size = reader.size();
-    const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
-
-    if (!img_size.isValid())
-    {
-        if (reader.error() != QImageReader::UnknownError)
-        {
-            return {QImage(), reader.errorString()};
-        }
-    }
-
-    if (img_size.isValid())
-    {
-        const double estimated_mb = (static_cast<double>(img_size.width()) * img_size.height() * 4) / (1024.0 * 1024.0);
-
-        if (estimated_mb > kMaxImageAllocMB && supports_scaled_size)
-        {
-            const double scale_factor = std::sqrt(kMaxImageAllocMB / estimated_mb);
-            QSize safe_size = (img_size * scale_factor).expandedTo(QSize(1, 1));
-            const QByteArray format = reader.format();
-            constexpr int kJpegScaleDenominator = 8;
-            if ((format == "jpeg" || format == "jpg") && scale_factor >= 1.0 / kJpegScaleDenominator)
-            {
-                // 对齐 JPEG 原生缩放，避免先分配完整图再分配缩放结果。
-                const int numerator = static_cast<int>(scale_factor * kJpegScaleDenominator);
-                safe_size = QSize(img_size.width() * numerator / kJpegScaleDenominator,
-                                  img_size.height() * numerator / kJpegScaleDenominator).expandedTo(QSize(1, 1));
-            }
-            reader.setScaledSize(safe_size);
-        }
-        else if (estimated_mb > kQtImageReaderAllocMB && !supports_scaled_size)
-        {
-            return {QImage(),
-                    QString("图片过大，无法安全解码（约 %1 MB，超过 %2 MB），且当前格式不支持缩小读取。")
-                        .arg(estimated_mb, 0, 'f', 1)
-                        .arg(kQtImageReaderAllocMB)};
-        }
-    }
-
-    const auto orientation = read_orientation(reader, path);
-    QImage image = reader.read().transformed(orientation.correction);
-
-    if (image.isNull())
-    {
-        QString err = reader.errorString();
-        if (err.isEmpty())
-        {
-            err = "文件格式不受支持或文件已损坏";
-        }
-        return {QImage(), QString("无法读取图片数据：%1").arg(err)};
-    }
-
-    return {image, QString()};
-}
 }
 
 image_viewer_window::image_viewer_window(QWidget* parent)
@@ -235,6 +165,7 @@ void image_viewer_window::setup_ui()
     mode_button->setPopupMode(QToolButton::InstantPopup);
     auto* mode_menu = new QMenu(mode_button);
     mode_button->setMenu(mode_menu);
+    track_preview_menu(mode_menu);
     toolbar->addWidget(mode_button);
 
     const auto add_mode = [this, mode_menu, mode_button](view_mode mode, const QString& label, const QString& icon, const QString& shortcut)
@@ -303,6 +234,7 @@ void image_viewer_window::setup_ui()
     more_button->setPopupMode(QToolButton::InstantPopup);
     auto* more_menu = new QMenu(more_button);
     more_button->setMenu(more_menu);
+    track_preview_menu(more_menu);
     // “更多”独立于工具栏的溢出区域，按实际排版补入被折叠的操作。
     mode_menu->setTitle("显示方式");
     const QList<QAction*> collapsible = {zoom_out_action, zoom_in_action, rotate_right_action_, slideshow_action_};
@@ -317,12 +249,26 @@ void image_viewer_window::setup_ui()
         }
     });
     more_menu->addAction(rotate_left_action_);
-    more_menu->addAction(addAction("水平翻转", QKeySequence("Ctrl+H"), this, &image_viewer_window::flip_horizontal));
+    auto* horizontal = addAction("水平翻转", QKeySequence("Ctrl+H"), this, &image_viewer_window::flip_horizontal);
+    more_menu->addAction(horizontal);
     more_menu->addAction(addAction("垂直翻转", QKeySequence("Ctrl+Shift+H"), this, &image_viewer_window::flip_vertical));
     more_menu->addSeparator();
+    auto* interval = more_menu->addMenu("播放间隔");
+    connect(interval, &QMenu::aboutToShow, this, [this, interval]()
+    {
+        interval->clear();
+        for (int seconds = 1; seconds <= 60; ++seconds)
+        {
+            auto* item = interval->addAction(QString("%1 秒").arg(seconds), this, [this, seconds]()
+            {
+                slideshow_timer_->setInterval(seconds * 1000);
+            });
+            item->setCheckable(true);
+            item->setChecked(slideshow_timer_->interval() == seconds * 1000);
+        }
+    });
     slideshow_loop_action_ = more_menu->addAction("循环播放");
     slideshow_loop_action_->setCheckable(true);
-    more_menu->addAction("播放间隔", this, &image_viewer_window::configure_slideshow_interval);
     more_menu->addSeparator();
     copy_path_action_ = more_menu->addAction("复制图片路径", QKeySequence("Ctrl+C"), this, [this]()
     {
@@ -331,11 +277,27 @@ void image_viewer_window::setup_ui()
     });
     reveal_action_ = more_menu->addAction("在文件管理器中显示", this, [this]() { emit request_reveal_path(current_path_); });
     more_menu->addSeparator();
-    more_menu->addActions({full_screen_action_, shortcuts_action});
+    more_menu->addAction(full_screen_action_);
+    auto* theme = more_menu->addAction(QString(), this, &image_viewer_window::request_theme_toggle);
+    more_menu->addAction(shortcuts_action);
     more_menu->addSeparator();
     trash_action_ = more_menu->addAction("移到回收站", QKeySequence(Qt::Key_Delete), this,
                                          [this]() { emit request_move_to_trash(current_path_); });
     addActions(view_mode_group_->actions());
+    context_menu_ = new QMenu(this);
+    track_preview_menu(context_menu_);
+    context_menu_->addMenu(mode_menu);
+    context_menu_->addActions(more_menu->actions());
+    context_menu_->insertAction(horizontal, rotate_right_action_);
+    context_menu_->insertAction(interval->menuAction(), slideshow_action_);
+    for (auto* menu : {more_menu, context_menu_})
+    {
+        connect(menu, &QMenu::aboutToShow, this, [this, theme, interval]()
+        {
+            theme->setText(QApplication::palette().base().color().lightness() < 128 ? "切换到浅色主题" : "切换到深色主题");
+            interval->setTitle(QString("播放间隔 · %1 秒").arg(slideshow_timer_->interval() / 1000.0));
+        });
+    }
     addActions({rotate_right_action_, slideshow_action_, copy_path_action_, trash_action_});
     update_view_mode_actions();
 
@@ -855,19 +817,18 @@ void image_viewer_window::track_full_screen_pointer(const QMouseEvent& event)
     }
 }
 
-void image_viewer_window::show_context_menu(const QPoint& global_pos)
+void image_viewer_window::track_preview_menu(QMenu* menu)
 {
-    QMenu menu(this);
-    menu.addActions({copy_path_action_, reveal_action_});
-    menu.addSeparator();
-    menu.addActions(view_mode_group_->actions());
-    menu.addSeparator();
-    menu.addActions({rotate_left_action_, rotate_right_action_});
-    menu.addSeparator();
-    menu.addActions({slideshow_action_, full_screen_action_});
-    menu.addSeparator();
-    menu.addAction(trash_action_);
-    menu.exec(global_pos);
+    connect(menu, &QMenu::aboutToShow, this, [this]()
+    {
+        ++open_menus_;
+        update_slideshow_timer();
+    });
+    connect(menu, &QMenu::aboutToHide, this, [this]()
+    {
+        --open_menus_;
+        update_slideshow_timer();
+    });
 }
 
 bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
@@ -899,7 +860,7 @@ bool image_viewer_window::eventFilter(QObject* watched, QEvent* event)
         }
         else if (event->type() == QEvent::ContextMenu)
         {
-            show_context_menu(static_cast<QContextMenuEvent*>(event)->globalPos());
+            context_menu_->exec(static_cast<QContextMenuEvent*>(event)->globalPos());
             return true;
         }
         else if (event->type() == QEvent::NativeGesture)
@@ -1102,7 +1063,7 @@ void image_viewer_window::change_orientation(const QTransform& screen_change)
 void image_viewer_window::update_slideshow_timer()
 {
     // 场景为空表示仍在加载，显示图片或失败提示后会再次调用。
-    if (!blocked_by_dialog_ && slideshow_action_->isChecked() && !scene_->items().isEmpty())
+    if (!blocked_by_dialog_ && open_menus_ == 0 && slideshow_action_->isChecked() && !scene_->items().isEmpty())
     {
         slideshow_timer_->start();
     }
@@ -1110,14 +1071,6 @@ void image_viewer_window::update_slideshow_timer()
     {
         slideshow_timer_->stop();
     }
-}
-
-void image_viewer_window::configure_slideshow_interval()
-{
-    bool ok = false;
-    const int seconds = QInputDialog::getInt(this, "播放间隔", "每张图片停留秒数：",
-                                             slideshow_timer_->interval() / 1000, 1, 60, 1, &ok);
-    if (ok) { slideshow_timer_->setInterval(seconds * 1000); }
 }
 
 void image_viewer_window::advance_slideshow()

@@ -75,7 +75,7 @@ red_center() {
 rgb = sys.stdin.buffer.read()
 sys.exit(0 if len(rgb) == 3 and rgb[0] > 240 and max(rgb[1:]) < 15 else 1)'
 }
-for ext in tiff oriented.tiff pdf ico multi.ico cur pbm pgm ppm tga svg svgz unknown xbm xpm wbmp icns; do
+for ext in tiff oriented.tiff pdf ico multi.ico cur pbm pgm ppm pnm pam tga svg svgz unknown xbm xpm wbmp icns; do
     size=120x80
     path="$work/direct.$ext"
     case $ext in
@@ -125,7 +125,7 @@ sys.stdout.buffer.write(struct.pack(">4sI4sI", b"icns", 16 + len(png), b"ic07", 
             wait_for corners_match BRYG
             echo "$ext 方向和四角颜色通过 $binary"
             ;;
-        svg|svgz|unknown|icns|xpm|multi.ico|cur)
+        svg|svgz|unknown|icns|xpm|pnm|pam|multi.ico|cur)
             preview=$(xdotool getwindowfocus)
             xdotool windowsize "$preview" 800 600
             wait_for red_center

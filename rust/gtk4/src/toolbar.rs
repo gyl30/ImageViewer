@@ -157,7 +157,19 @@ impl Bar {
         bar
     }
 
+    pub fn menu_open(&self, canvas: &super::Canvas) -> bool {
+        [&self.more, &self.options]
+            .iter()
+            .any(|button| button.popover().is_some_and(|p| p.is_visible()))
+            || canvas
+                .first_child()
+                .is_some_and(|w| w.is::<gtk::Popover>() && w.is_visible())
+    }
+
     pub fn update(&mut self, viewer: &Viewer, preview: bool, width: f32, queue: &Queue) {
+        if !preview && self.more.popover().is_some_and(|p| p.is_visible()) {
+            return;
+        }
         let tools = viewer.toolbar(preview, width);
         let menus: Vec<_> = tools
             .iter()
@@ -182,7 +194,12 @@ impl Bar {
                 .iter()
                 .any(|(old, entries)| old == m && entries == items)
             {
-                button.set_popover(Some(&popover(items, viewer, preview, queue, None)));
+                let menu = popover(items, viewer, preview, queue, None);
+                if !preview && *m == Menu::More {
+                    let send = queue.clone();
+                    menu.connect_closed(move |_| send.send(Event::MenuClosed));
+                }
+                button.set_popover(Some(&menu));
             }
         }
         if rebuild {

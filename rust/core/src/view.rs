@@ -121,7 +121,7 @@ pub struct PreviewSettings {
     #[serde(deserialize_with = "preview_mode")]
     pub mode: Mode,
     #[serde(deserialize_with = "slide_seconds")]
-    pub seconds: u32,
+    pub seconds: f64,
     pub looping: bool,
 }
 
@@ -130,10 +130,10 @@ fn preview_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Mode, D::E
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-fn slide_seconds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+fn slide_seconds<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
     let value = serde_json::Value::deserialize(input)?;
-    Ok(match value.as_u64() {
-        Some(seconds @ 1..=60) => seconds as u32,
+    Ok(match value.as_f64() {
+        Some(seconds) if (0.1..=60.).contains(&seconds) => (seconds * 1000.).round() / 1000.,
         _ => PreviewSettings::default().seconds,
     })
 }
@@ -142,7 +142,7 @@ impl Default for PreviewSettings {
     fn default() -> Self {
         Self {
             mode: Mode::Fit,
-            seconds: 3,
+            seconds: 3.,
             looping: false,
         }
     }
@@ -184,7 +184,7 @@ mod tests {
             let settings: crate::platform::Settings = serde_json::from_value(json).unwrap();
             assert!(matches!(settings.preview.mode, Mode::Fit));
             assert_eq!(settings.dark, Some(true));
-            assert_eq!(settings.preview.seconds, 9);
+            assert_eq!(settings.preview.seconds, 9.);
             assert!(settings.preview.looping);
         }
     }
@@ -213,16 +213,16 @@ mod tests {
 
     #[test]
     fn invalid_intervals_fall_back_without_losing_other_settings() {
-        for seconds in [-1, 0, 1, 60, 61] {
+        for seconds in [-1., 0., 0.099, 0.1, 0.5, 1., 1.5, 60., 61.] {
             let json = serde_json::json!({"seconds": seconds, "looping": true});
             let settings: PreviewSettings = serde_json::from_value(json).unwrap();
             assert!(settings.looping);
             assert_eq!(
                 settings.seconds,
-                if (1..=60).contains(&seconds) {
-                    seconds as u32
+                if (0.1..=60.).contains(&seconds) {
+                    seconds
                 } else {
-                    3
+                    3.
                 }
             );
         }

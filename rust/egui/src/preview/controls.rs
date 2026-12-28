@@ -102,30 +102,13 @@ pub(super) fn menu_area(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
 
 pub(super) fn context_menu(
     ui: &mut Ui,
-    mode: Mode,
+    settings: &mut PreviewSettings,
     playing: bool,
     fullscreen: bool,
     cmd: &mut Option<Command>,
 ) {
-    ui.set_min_width(184.);
-    paths(ui, cmd);
-    ui.separator();
-    mode_menu(ui, mode, cmd);
-    ui.separator();
-    menu_item(ui, cmd, "左转  Ctrl+L", View(Change::Left));
-    menu_item(ui, cmd, "右转  Ctrl+R", View(Change::Right));
-    ui.separator();
-    menu_item(
-        ui,
-        cmd,
-        if playing {
-            "暂停幻灯片  F5"
-        } else {
-            "播放幻灯片  F5"
-        },
-        Play,
-    );
-    window_menu(ui, fullscreen, cmd);
+    ui.menu_button("显示方式", |ui| mode_menu(ui, settings.mode, cmd));
+    more_menu(ui, settings, true, true, playing, fullscreen, cmd);
 }
 
 fn paths(ui: &mut Ui, cmd: &mut Option<Command>) {
@@ -159,6 +142,7 @@ fn more_menu(
     ui: &mut Ui,
     settings: &mut PreviewSettings,
     compact: bool,
+    context: bool,
     playing: bool,
     fullscreen: bool,
     cmd: &mut Option<Command>,
@@ -167,22 +151,41 @@ fn more_menu(
     menu_item(ui, cmd, "左转  Ctrl+L", View(Change::Left));
     if compact {
         menu_item(ui, cmd, "右转  Ctrl+R", View(Change::Right));
-        if !playing {
-            menu_item(ui, cmd, "播放幻灯片  F5", Play);
-        }
     }
     menu_item(ui, cmd, "水平翻转  Ctrl+H", View(Change::Horizontal));
     menu_item(ui, cmd, "垂直翻转  Ctrl+Shift+H", View(Change::Vertical));
-    ui.separator();
-    ui.checkbox(&mut settings.looping, "循环播放");
-    ui.horizontal(|ui| {
-        ui.label("播放间隔");
-        ui.add(
-            egui::DragValue::new(&mut settings.seconds)
-                .range(1..=60)
-                .suffix(" 秒"),
+    if context || (compact && !playing) {
+        menu_item(
+            ui,
+            cmd,
+            if playing {
+                "暂停幻灯片  F5"
+            } else {
+                "播放幻灯片  F5"
+            },
+            Play,
         );
+    }
+    ui.separator();
+    ui.menu_button(format!("播放间隔 · {} 秒", settings.seconds), |ui| {
+        egui::ScrollArea::vertical()
+            .max_height(320.)
+            .show(ui, |ui| {
+                for seconds in 1..=60 {
+                    if ui
+                        .radio_value(
+                            &mut settings.seconds,
+                            f64::from(seconds),
+                            format!("{seconds} 秒"),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+            });
     });
+    ui.checkbox(&mut settings.looping, "循环播放");
     ui.separator();
     paths(ui, cmd);
     ui.separator();
@@ -263,7 +266,7 @@ pub(super) fn toolbar(
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
                     menu_area(ui, |ui| {
-                        more_menu(ui, settings, compact, playing, fullscreen, cmd)
+                        more_menu(ui, settings, compact, false, playing, fullscreen, cmd)
                     })
                 });
             window::drag_area(ui);

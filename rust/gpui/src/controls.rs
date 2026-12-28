@@ -71,6 +71,9 @@ impl PhotoWindow {
             Command::Run(a) => self.dispatch(a, cx),
             Command::Copy(path) => self.copy_path(path.as_deref(), cx),
             Command::Show(menu) => {
+                let menu = self
+                    .session
+                    .update(cx, |app, _| app.viewer.open_menu(menu, self.preview));
                 self.menu_scroll = gpui::ScrollHandle::new();
                 self.menu = Some(Popup { menu, position });
                 cx.notify();

@@ -5,6 +5,7 @@
 #include <QTransform>
 
 class QImageReader;
+class QIODevice;
 
 struct capture_info
 {
@@ -23,6 +24,7 @@ struct image_orientation
 };
 
 image_orientation read_orientation(QImageReader& reader, const QString& path);
+bool is_streaming_jpeg(QIODevice& device);
 capture_info read_capture_info(const QString& path);
 
 #endif

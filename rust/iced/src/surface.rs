@@ -33,7 +33,6 @@ fn rect(card: &Card) -> Rectangle {
 
 pub struct Surface {
     pub auto_hide_cursor: bool,
-    pub x11: bool,
     pub wheel_buttons: bool,
     pub scroll: Option<GalleryScroll>,
     pub pointer: Cell<Option<[f32; 2]>>,
@@ -47,7 +46,6 @@ impl Surface {
         Self {
             preview,
             auto_hide_cursor: false,
-            x11: false,
             wheel_buttons: false,
             scroll: None,
             pointer: Cell::default(),

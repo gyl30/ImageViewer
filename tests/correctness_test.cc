@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
+#include <QCryptographicHash>
 #include <QDropEvent>
 #include <QMimeData>
 #include <QDir>
@@ -157,6 +158,7 @@ class correctness_test : public QObject
     void thumbnail_budget_and_bound();
     void visible_requests_first();
     void disk_cache_budget();
+    void shared_thumbnail_cache();
     void failed_cache_write_leaves_no_file();
     void thumbnail_alpha_roundtrip();
     void main_close_closes_viewer();
@@ -257,8 +259,8 @@ void correctness_test::large_visible_batch()
 
 void correctness_test::queued_cache_clear()
 {
-    const QString marker = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/thumbnails/marker.png";
     loader_worker worker;
+    const QString marker = worker.loader->disk_cache_dir_ + "/" + QString(64, 'a') + ".thumb";
     QFile file(marker);
     QVERIFY(file.open(QIODevice::WriteOnly));
     file.close();
@@ -1248,22 +1250,49 @@ void correctness_test::visible_requests_first()
     QVERIFY(tasks.size() <= 64);
 }
 
+void correctness_test::shared_thumbnail_cache()
+{
+    QTemporaryDir dir;
+    QFile source(dir.filePath("图 %1.jpg"));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write("test"), 4);
+    QVERIFY(source.flush());
+    QVERIFY(source.setFileTime(QDateTime::fromSecsSinceEpoch(1700000000), QFileDevice::FileModificationTime));
+    source.close();
+
+    loader_worker worker;
+    const QByteArray seed = "thumb-v7|64|48|4|1700000000|0|" + source.fileName().toUtf8();
+    const auto key = QCryptographicHash::hash(seed, QCryptographicHash::Sha256).toHex();
+    const auto cache = worker.loader->disk_cache_dir_ + "/" + QString::fromLatin1(key) + ".thumb";
+    QImage image(64, 48, QImage::Format_RGBA8888);
+    image.fill(QColor(255, 0, 0, 128));
+    QVERIFY(image.save(cache, "PNG"));
+    QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
+    worker.loader->request_thumbnails({{1, source.fileName(), image.size(), 1}});
+    worker.thread.start();
+    QTRY_COMPARE(loaded.size(), 1);
+    QCOMPARE(loaded.first()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::disk);
+    QCOMPARE(loaded.first()[2].value<QImage>().pixelColor(0, 0), QColor(255, 0, 0, 128));
+}
+
 void correctness_test::disk_cache_budget()
 {
     image_loader prepare;
     prepare.clear_cache();
-    const QString directory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/thumbnails";
+    const QString directory = prepare.disk_cache_dir_;
     QImage image(2, 2, QImage::Format_RGB32);
     image.fill(Qt::red);
     for (int i = 0; i < 1001; ++i)
     {
-        const QString suffix = i % 2 == 0 ? "png" : "thumb";
-        QVERIFY(image.save(directory + QString("/seed-%1.%2").arg(i).arg(suffix), "PNG"));
+        QVERIFY(image.save(directory + QString("/%1.thumb").arg(i, 64, 16, QChar('0')), "PNG"));
     }
+    const QString unrelated = directory + "/other.thumb";
+    QVERIFY(image.save(unrelated, "PNG"));
     image_loader loader;
-    QVERIFY(QDir(directory).entryList(QDir::Files).size() <= 1000);
+    QCOMPARE(QDir(directory).entryList(QDir::Files).size(), 801);
     loader.clear_cache();
-    QVERIFY(QDir(directory).entryList(QDir::Files).isEmpty());
+    QCOMPARE(QDir(directory).entryList(QDir::Files), QStringList{"other.thumb"});
+    QVERIFY(QFile::remove(unrelated));
 }
 
 void correctness_test::failed_cache_write_leaves_no_file()
@@ -2401,7 +2430,8 @@ void correctness_test::custom_header()
             QVERIFY(button->icon().isNull());
             QVERIFY(button->toolTip().isEmpty());
         }
-        else if (preview || button->objectName().startsWith("window_") || button->objectName() == "theme_toggle")
+        else if (preview || button->objectName().startsWith("window_") ||
+                 button->objectName() == "theme_toggle" || button->objectName() == "more_menu")
         {
             QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
             QVERIFY(!button->icon().isNull());
@@ -2548,7 +2578,7 @@ void correctness_test::toolbar_uses_text_buttons()
     auto* toolbar = window.findChild<QToolBar*>("browse_toolbar");
     auto* theme = window.findChild<QAction*>("dark_theme");
     QVERIFY(toolbar != nullptr && theme != nullptr);
-    QVERIFY(window.findChild<QToolButton*>("more_menu") == nullptr);
+    QVERIFY(window.findChild<QToolButton*>("more_menu") != nullptr);
     QVERIFY(window.findChild<QToolButton*>("sort_options") == nullptr);
     QCOMPARE(toolbar->toolButtonStyle(), Qt::ToolButtonTextOnly);
     auto* theme_button = window.findChild<QToolButton*>("theme_toggle");
@@ -2575,6 +2605,13 @@ void correctness_test::toolbar_uses_text_buttons()
         for (auto* button : toolbar->findChildren<QToolButton*>())
         {
             if (button->objectName() == "qt_toolbar_ext_button") { continue; }
+            if (button->objectName() == "more_menu")
+            {
+                QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
+                QVERIFY(!button->icon().isNull());
+                QVERIFY(button->menu() != nullptr);
+                continue;
+            }
             if (button == theme_button)
             {
                 QVERIFY(button->toolTip().isEmpty());
@@ -2707,7 +2744,7 @@ void correctness_test::recent_menu_is_flat()
 void correctness_test::sorting_is_in_context_menu()
 {
     main_window window;
-    QVERIFY(window.findChild<QToolButton*>("more_menu") == nullptr);
+    QVERIFY(window.findChild<QToolButton*>("more_menu") != nullptr);
     QVERIFY(window.findChild<QToolButton*>("sort_options") == nullptr);
     auto* scene = window.findChild<waterfall_scene*>();
     QSignalSpy sort_requested(scene, &waterfall_scene::request_sort);
@@ -2811,6 +2848,9 @@ void correctness_test::xcb_header_gestures()
 
 int main(int argc, char** argv)
 {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    QStandardPaths::setTestModeEnabled(true);
+#endif
     QTemporaryDir settings_dir;
     qputenv("XDG_CONFIG_HOME", settings_dir.path().toUtf8());
     qputenv("XDG_CACHE_HOME", settings_dir.path().toUtf8());

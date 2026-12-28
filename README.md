@@ -30,7 +30,7 @@ sudo dnf install ./imageviewer-0.1.0-0.1.rc1.fc43.x86_64.rpm
 ```
 
 安装后从应用菜单打开 ImageViewer，或运行 `ImageViewer`。
-工具栏只保留“打开”文件夹入口和“最近”列表；图片可通过拖放、双击图库项目，或使用 `Ctrl+Shift+O` 直接打开（不显示单独按钮）。
+图库工具栏提供“打开”“最近”、快捷键、主题和“更多”。从“更多”可以打开单图、排序、清理缩略图缓存，或对选中的图片执行复制路径、定位和移到回收站。也可拖放图片、双击图库项目或按 `Ctrl+Shift+O` 打开单图。
 图库用方向键选择图片，`Enter` 或 `Space` 打开，`Delete` 移到回收站；右键菜单中可以排序。
 按 `Ctrl+C` 复制图库选中图片或当前预览图片的路径。点击图库工具栏的问号或按 `F1` 查看快捷键。预览窗口也可以用 `F1` 或“更多”菜单打开快捷键表。
 预览支持方向键、`Space`/`Backspace` 和鼠标侧键翻图，`Esc` 返回图库；全屏时先退出全屏。
@@ -56,7 +56,7 @@ sudo dnf remove imageviewer     # Fedora
 ```sh
 # Debian / Ubuntu 基础依赖和桌面工具
 sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev \
-    libfontconfig1-dev fonts-noto-cjk zenity libglib2.0-bin xdg-utils
+    libfontconfig1-dev fonts-noto-cjk zenity xdg-utils
 
 # GPUI 还需要 XKB 的 X11 开发库和可用的图形驱动
 sudo apt install libxkbcommon-x11-dev mesa-vulkan-drivers
@@ -90,7 +90,7 @@ GTK4 仅在 Linux X11 下恢复位置，Wayland 下由合成器决定窗口位�
 按 `Ctrl+Alt+O` 展开最近列表，再按 `1…9` 打开对应项目。图库中也可以直接按 `Alt+1…9`。
 右键菜单按文件夹和图片分别列出仍可打开的路径。按 `Ctrl+C` 复制图库选中图片或当前预览图片的路径，按 `F1` 查看快捷键。
 切换目录或排序时，已打开的预览保留原列表。再次从图库选图会将原预览窗口带到前台。若排序时目录已被移走，图库保留原列表和选中项。
-图库右键菜单始终操作右击的图片，即使幻灯片在菜单展开后切到了下一张。
+图库右键菜单和“更多”菜单操作的是展开时选中的图片，即使幻灯片已切到下一张。
 
 五个 Rust 界面的图库工具栏提供打开、最近、快捷键、明暗切换和更多操作。可在“更多”或右键菜单中排序。
 拖动图库滚动条或缩略图之间的空白处可以浏览长列表。扫描时状态栏显示进度，扫描完成后显示文件夹和图片数量。重新选中图片会更新文件大小。
@@ -101,22 +101,24 @@ iced 支持双指触摸缩放。在支持 XInput 2.4 的 Linux X11 系统中，i
 欢迎页、快捷键和删除确认框使用应用主题，文件选择器沿用系统外观。预览状态栏右侧显示当前缩放百分比。
 预览窗口变窄时，右转和播放会移入更多菜单，播放期间暂停按钮保持可见。
 显示方式按钮提供适应窗口、原始大小和适应宽度，更多菜单可按秒选择 1 至 60 秒的播放间隔并设置循环播放。
-打开删除确认或快捷键对话框时，幻灯片停在当前图片，关闭后重新计时。
+打开预览窗口的右键菜单、“更多”或显示方式菜单，以及打开删除确认或快捷键对话框时，幻灯片停在当前图片，关闭后重新计时。预览菜单也可以直接切换明暗主题。
 使用 `Tab` 和 `Shift+Tab` 移动焦点，用空格或回车激活按钮。
 图库扫描 JPEG、PNG、WebP、GIF 和 BMP。预览支持 GIF 和 WebP 动画。图库和预览按 JPEG、PNG、WebP 的 EXIF 方向显示图片，预览状态栏展示拍摄时间和相机型号。
-单图选择器还支持 TIFF（含方向）、ICO、CUR、TGA、PBM、PGM、PPM、SVG、SVGZ、XBM、XPM、WBMP（类型 0）和 ICNS（不含 JPEG 2000 图层）。
+单图选择器还支持 TIFF（含方向）、ICO、CUR、TGA、PBM、PGM、PPM、PNM、PAM、SVG、SVGZ、XBM、XPM、WBMP（类型 0）和 ICNS（不含 JPEG 2000 图层）。
 Rust 版使用 Hayro 将 PDF 首页作为单图打开，保留页面旋转和透明背景。PDF 源文件上限为 16 MiB，渲染后每边最多 65535 像素，像素数据最多 256 MiB。Qt 版可选格式随已安装的图像插件而定。
 SVG、XBM 和 XPM 源文件上限为 16 MiB，SVGZ 压缩前后均受此限制。SVG 可显示内嵌的 PNG、JPEG、GIF 和 WebP 位图，不读取外部文件或网络图片。
 删除确认框默认聚焦“取消”。按回车或 Esc 可取消，按 Tab 选中“移到回收站”后再按回车执行。
-Linux 上删除前需要确认，随后调用 `gio trash`，失败时保留原图。删除选中图片后会选中下一张，删除末图则选中上一张。
+确认后，Rust 通过 `trash2` 将文件移到系统回收站，失败时保留原图。删除选中图片后会选中下一张，删除末图则选中上一张。
 
-五个 Rust 界面共用最近记录、主题和缩略图缓存，与 C++ 版分开。
+Qt 和五个 Rust 界面共用最近记录、上次打开的目录、主题、排序、预览模式、播放间隔和循环设置。Qt 保留原生窗口几何信息，Rust 的窗口信息单独保存在 JSON 中。
+首次启动新版 Qt 时会合并两边仍然有效的最近记录，每类最多保留 10 条。已有共享设置优先，缺少的项沿用原 Qt 设置。正常退出 Qt 后即可在 Rust 中使用。旧配置中 100 毫秒至 60 秒的非整秒间隔也会保留。
+六端共用缩略图目录。源文件路径、大小、修改时间和目标尺寸一致时可以复用缓存。旧版 Qt 的独立缓存目录不会自动删除。
 Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
 `~/.cache/imageviewer-rs/thumbnails/`，遵循 XDG 目录设置。同时运行多个界面时，最后退出的进程会写入设置。
 缩略图按 64 MiB 目标淘汰非可见项，磁盘缓存目标为 128 MiB 和 1000 个文件。
 正在显示的纹理和解码临时内存会增加实际用量。
 
-Rust 版支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
+六端支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
 这项限制会拦截超大渐进式 JPEG 和部分多扫描 JPEG。缩小解码的输出和其他格式的单帧像素预算均为 256 MiB。
 缩小解码时，状态栏会标注原始尺寸。对于解码后仍超过单张纹理边长限制的全景图，预览保留解码尺寸，只上传可见区域。
 
@@ -139,6 +141,7 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 构建 `build/ImageViewer` 和五个 Rust 调试程序后，在仓库根目录运行 `tools/ui-parity.sh`。
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。脚本还会在确认期间移走目标文件，检查失败提示是否阻止误翻图。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
+运行 `tools/ui-playback.sh` 可验证预览菜单暂停计时和图库菜单操作目标。运行 `tools/ui-settings.sh` 可验证 Qt 与 egui 双向迁移设置。要检查其他界面，可执行 `tools/ui-settings.sh build/ImageViewer target/debug/imageviewer-iced` 等命令。
 运行 `tools/ui-formats.sh` 可对照单图格式、扩展名错误的 SVG、多图层 ICO、CUR 及带方向标记的 TIFF。脚本还会用八张 PNG 和 WebP 样图核对 EXIF 方向及四角颜色。需要 Qt 的图像格式和 SVG 插件。安装 Qt PDF 图像插件后，可设置 `CHECK_QT_PDF=1` 同时检查 Qt 的 PDF 首页。
 运行 `tools/ui-gallery.sh` 可检查以短横线开头的路径、最近图片快捷键、预览窗口复用、图库拖动、横向滚动、窗口调整和指针缩放。脚本还会测量 18000×100 全景图旋转前后的色块尺寸。
 运行 `tools/ui-theme.sh` 可在隔离的 X11 桌面上点击日月按钮，对照 Qt 调色板采样工具栏、图库、预览及弹窗，并检查重启恢复。
@@ -200,12 +203,12 @@ SEED=371 STEPS=100 tools/ui-fuzz.sh build/ImageViewer target/debug/imageviewer-g
 
 ### C++ 版
 
-工程最低支持 Qt 6.4.2，需要 Core、Gui、Widgets、Concurrent、Svg 模块。
+工程最低支持 Qt 6.4.2，需要 Core、Gui、Widgets、Concurrent、Svg 模块和 zlib 开发文件。Fedora 使用 `zlib-devel`。Windows CI 使用 `vcpkg install zlib:x64-windows-static-md`，配置 CMake 时通过 `ZLIB_ROOT` 指定安装目录。
 Qt 6.2.4 已实测无法编译现有目录权限接口；未为旧 Qt 添加兼容分支。
 
 ```sh
 # Debian 12 / Ubuntu 24.04 构建依赖
-sudo apt install build-essential cmake ninja-build qt6-base-dev libqt6svg6-dev qt6-image-formats-plugins
+sudo apt install build-essential cmake ninja-build zlib1g-dev qt6-base-dev libqt6svg6-dev qt6-image-formats-plugins
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build --target ImageViewer --parallel 4

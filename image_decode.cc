@@ -1,0 +1,194 @@
+#include "image_decode.h"
+
+#include <QBuffer>
+#include <QFile>
+#include <QImageReader>
+#include <QtEndian>
+#include <zlib.h>
+#include "capture_info.h"
+#include "common_types.h"
+
+namespace
+{
+constexpr int kDocumentLimit = 16 * 1024 * 1024;
+constexpr qint64 kMaxPixels = kMaxImageAllocMB * 1024LL * 1024 / 4;
+constexpr auto kTooLarge = "图片过大，无法安全解码";
+constexpr auto kCorrupt = "文件格式不受支持或文件已损坏";
+
+qint64 pixels(QSize size) { return qint64{size.width()} * size.height(); }
+
+bool oversized_gif(const QByteArray& header)
+{
+    // Qt 的 size() 可能只返回首帧大小，播放时还需分配逻辑画布。
+    if (header.size() < 10 || !(header.startsWith("GIF87a") || header.startsWith("GIF89a"))) { return false; }
+    const int width = qFromLittleEndian<quint16>(header.constData() + 6);
+    const int height = qFromLittleEndian<quint16>(header.constData() + 8);
+    return pixels({width, height}) > kMaxPixels;
+}
+
+bool is_document(const QByteArray& format)
+{
+    return format == "svg" || format == "svgz" || format == "pdf" || format == "xbm" || format == "xpm";
+}
+
+QString inflate_svg(QByteArray compressed, QByteArray& svg)
+{
+    if (compressed.size() > kDocumentLimit) { return kTooLarge; }
+    z_stream stream{};
+    if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) { return kCorrupt; }
+    stream.next_in = reinterpret_cast<Bytef*>(compressed.data());
+    stream.avail_in = static_cast<uInt>(compressed.size());
+    int result = Z_OK;
+    while (result == Z_OK && svg.size() <= kDocumentLimit)
+    {
+        char chunk[16384];
+        stream.next_out = reinterpret_cast<Bytef*>(chunk);
+        stream.avail_out = sizeof(chunk);
+        result = inflate(&stream, Z_NO_FLUSH);
+        svg.append(chunk, sizeof(chunk) - stream.avail_out);
+    }
+    inflateEnd(&stream);
+    if (svg.size() > kDocumentLimit) { return kTooLarge; }
+    return result == Z_STREAM_END ? QString() : QString(kCorrupt);
+}
+
+std::pair<QImage, QString> read_pam(QFile& file)
+{
+    if (file.readLine(16).trimmed() != "P7") { return {{}, kCorrupt}; }
+    int width = 0, height = 0, depth = 0, maximum = 0;
+    QByteArray tuple;
+    for (;;)
+    {
+        const auto line = file.readLine(4096);
+        if (!line.endsWith('\n') || file.pos() > kDocumentLimit) { return {{}, kCorrupt}; }
+        const auto fields = line.simplified().split(' ');
+        const auto& key = fields.first();
+        if (key.isEmpty() || key.startsWith('#')) { continue; }
+        if (key == "ENDHDR" && fields.size() == 1) { break; }
+        if (fields.size() != 2) { return {{}, kCorrupt}; }
+        const auto& value = fields.last();
+        if (key == "WIDTH") { width = value.toInt(); }
+        else if (key == "HEIGHT") { height = value.toInt(); }
+        else if (key == "DEPTH") { depth = value.toInt(); }
+        else if (key == "MAXVAL") { maximum = value.toInt(); }
+        else if (key == "TUPLTYPE") { tuple = value; }
+        else { return {{}, kCorrupt}; }
+    }
+    if (width <= 0 || height <= 0 || depth < 1 || depth > 4 || maximum < 1 || maximum > 65535) { return {{}, kCorrupt}; }
+    const QByteArray type = depth > 2 ? "RGB" : "GRAYSCALE";
+    const QByteArray alpha = depth % 2 == 0 ? "_ALPHA" : "";
+    if (!tuple.isEmpty() && tuple != type + alpha && !(depth <= 2 && maximum == 1 && tuple == "BLACKANDWHITE" + alpha))
+    {
+        return {{}, kCorrupt};
+    }
+    const int bytes = depth * (maximum > 255 ? 2 : 1);
+    const qint64 count = qint64{width} * height;
+    if (count > kMaxPixels || count * bytes > kMaxPixels * 4) { return {{}, kTooLarge}; }
+    if (count * bytes > file.size() - file.pos()) { return {{}, kCorrupt}; }
+    QImage image(width, height, QImage::Format_ARGB32);
+    if (image.isNull()) { return {{}, kTooLarge}; }
+    for (int y = 0; y < height; ++y)
+    {
+        const auto row = file.read(width * bytes);
+        if (row.size() != width * bytes) { return {{}, kCorrupt}; }
+        auto* output = reinterpret_cast<QRgb*>(image.scanLine(y));
+        const auto* src = reinterpret_cast<const uchar*>(row.constData());
+        for (int x = 0; x < width; ++x)
+        {
+            int channel[4];
+            for (int i = 0; i < depth; ++i)
+            {
+                const int value = maximum > 255 ? qFromBigEndian<quint16>(src) : *src;
+                src += maximum > 255 ? 2 : 1;
+                if (value > maximum) { return {{}, kCorrupt}; }
+                channel[i] = (value * 255 + maximum / 2) / maximum;
+            }
+            const int a = depth % 2 == 0 ? channel[depth - 1] : 255;
+            output[x] = depth > 2 ? qRgba(channel[0], channel[1], channel[2], a) : qRgba(channel[0], channel[0], channel[0], a);
+        }
+    }
+    return {image, {}};
+}
+}
+
+bool fits_decode_budget(QImageReader& reader, QSize size)
+{
+    const auto format = reader.format();
+    const bool gif = format == "gif";
+    if (format == "pdf" && (size.width() > 65535 || size.height() > 65535)) { return false; }
+    if (pixels(size) > kMaxPixels)
+    {
+        if (format != "jpeg" && format != "jpg" && format != "jfif") { return false; }
+        if (!reader.supportsOption(QImageIOHandler::ScaledSize)) { return false; }
+        if (pixels(size) <= kQtImageReaderAllocMB * 1024LL * 1024 / 4) { return true; }
+    }
+    else if (!gif)
+    {
+        return true;
+    }
+
+    auto* device = reader.device();
+    if (!device) { return false; }
+    const auto position = device->pos();
+    if (!device->seek(0)) { return false; }
+    const bool allowed = gif ? !oversized_gif(device->peek(10)) : is_streaming_jpeg(*device);
+    return device->seek(position) && allowed;
+}
+
+bool is_animated_image(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) { return false; }
+    const auto header = file.peek(10);
+    if (header.startsWith("\x1f\x8b") || header.startsWith("%PDF-") || oversized_gif(header)) { return false; }
+    QImageReader reader(&file);
+    return reader.supportsAnimation() && pixels(reader.size()) <= kMaxPixels && reader.imageCount() != 1;
+}
+
+std::pair<QImage, QString> load_image_file(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
+    const auto header = file.peek(10);
+    if (header.startsWith("P7\n") || header.startsWith("P7\r\n")) { return read_pam(file); }
+
+    QBuffer svg;
+    QImageReader reader(&file);
+    if (header.startsWith("\x1f\x8b"))
+    {
+        if (file.size() > kDocumentLimit) { return {{}, kTooLarge}; }
+        const auto error = inflate_svg(file.read(kDocumentLimit + 1), svg.buffer());
+        if (!error.isEmpty()) { return {{}, error}; }
+        svg.open(QIODevice::ReadOnly);
+        reader.setDevice(&svg);
+        reader.setFormat("svg");
+        reader.setAutoDetectImageFormat(false);
+    }
+    const auto format = reader.format();
+    if (is_document(format) && file.size() > kDocumentLimit) { return {{}, kTooLarge}; }
+    reader.setAutoTransform(true);
+    const QSize size = reader.size();
+    if (!size.isValid() && reader.error() != QImageReader::UnknownError) { return {{}, reader.errorString()}; }
+    if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
+    if (pixels(size) > kMaxPixels)
+    {
+        for (int numerator = 7; numerator >= 1; --numerator)
+        {
+            const QSize scaled((size.width() * numerator + 7) / 8, (size.height() * numerator + 7) / 8);
+            if (pixels(scaled) <= kMaxPixels)
+            {
+                reader.setScaledSize(scaled);
+                break;
+            }
+        }
+    }
+    const auto orientation = read_orientation(reader, path);
+    QImage image = reader.read();
+    if (image.isNull())
+    {
+        const auto error = reader.errorString();
+        return {{}, QString("无法读取图片数据：%1").arg(error.isEmpty() ? kCorrupt : error)};
+    }
+    if (pixels(image.size()) > kMaxPixels || image.sizeInBytes() > kMaxPixels * 4) { return {{}, kTooLarge}; }
+    return {image.transformed(orientation.correction), {}};
+}

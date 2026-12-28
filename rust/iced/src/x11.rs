@@ -7,6 +7,32 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    pub id: u32,
+    pub scale: f32,
+}
+
+impl Frame {
+    // 切换全屏时 winit 的移动事件可能使用变化前的边框偏移。
+    pub fn outer_position(self) -> Option<[f32; 2]> {
+        use x11rb::protocol::xproto::ConnectionExt;
+
+        let (conn, _) = x11rb::connect(None).ok()?;
+        let tree = conn.query_tree(self.id).ok()?.reply().ok()?;
+        if tree.parent == tree.root {
+            return None;
+        }
+        let outer = tree.parent;
+        let pos = conn
+            .translate_coordinates(outer, tree.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some([pos.dst_x as f32 / self.scale, pos.dst_y as f32 / self.scale])
+    }
+}
+
 pub struct Pinch {
     connection: RustConnection,
     gesture: Gesture,

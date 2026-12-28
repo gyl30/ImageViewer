@@ -12,6 +12,7 @@
 #include <QTransform>
 #include <utility>
 
+class QMenu;
 class QGraphicsView;
 class QGraphicsScene;
 class QGraphicsPixmapItem;
@@ -45,6 +46,7 @@ class image_viewer_window : public QMainWindow
 
    signals:
     void current_image_changed(QString path);
+    void request_theme_toggle();
     void request_move_to_trash(QString path);
     void request_reveal_path(QString path);
 
@@ -63,7 +65,6 @@ class image_viewer_window : public QMainWindow
     void flip_horizontal();
     void flip_vertical();
     void update_slideshow_timer();
-    void configure_slideshow_interval();
     void advance_slideshow();
     void zoom_in();
     void zoom_out();
@@ -78,7 +79,7 @@ class image_viewer_window : public QMainWindow
     void zoom_by(qreal factor);
     void toggle_actual_size();
     bool handle_wheel(const QWheelEvent& event);
-    void show_context_menu(const QPoint& global_pos);
+    void track_preview_menu(QMenu* menu);
     void set_bars_visible(bool visible);
     void track_full_screen_pointer(const QMouseEvent& event);
     void load_settings();
@@ -126,10 +127,12 @@ class image_viewer_window : public QMainWindow
     QLabel* zoom_label_ = nullptr;
     QTimer* loading_timer_ = nullptr;
     QTimer* slideshow_timer_ = nullptr;
+    int open_menus_ = 0;
     bool blocked_by_dialog_ = false;
     QTimer* cursor_timer_ = nullptr;
     QAction* copy_path_action_ = nullptr;
     QAction* reveal_action_ = nullptr;
+    QMenu* context_menu_ = nullptr;
     QAction* trash_action_ = nullptr;
     int wheel_remainder_ = 0;
     QElapsedTimer wheel_navigation_;

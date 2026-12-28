@@ -165,7 +165,11 @@ fn launch(viewer: Viewer, platform: Rc<dyn gpui::Platform>, cx: &mut App) {
 
         loop {
             let (needs_preview, closing) = session.update(cx, |app, cx| {
-                let updates = app.viewer.tick();
+                let menu_open = app
+                    .preview
+                    .and_then(|w| w.read(cx).ok())
+                    .is_some_and(|w| w.menu.is_some());
+                let updates = app.viewer.tick(menu_open);
                 if updates.gallery {
                     cx.notify();
                 } else if updates.preview

@@ -7,6 +7,7 @@
 #include <QTranslator>
 #include "common_types.h"
 #include "main_window.h"
+#include "shared_preferences.h"
 
 int main(int argc, char *argv[])
 {
@@ -34,9 +35,12 @@ int main(int argc, char *argv[])
     const auto paths = parser.positionalArguments();
     if (paths.size() > 1) { parser.showHelp(2); }
 
+    import_shared_preferences();
     main_window w;
     w.show();
     if (!paths.isEmpty()) { w.open_path(QFileInfo(paths.first()).absoluteFilePath()); }
 
-    return QApplication::exec();
+    const int result = QApplication::exec();
+    export_shared_preferences();
+    return result;
 }

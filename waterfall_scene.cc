@@ -645,8 +645,12 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         --available;
         const auto& model = all_models_[index];
         const quint64 id = ++request_counter_;
-        const QSize size(needed_width(index), std::max(1, qRound(model.layout_rect.height() * dpr)));
-        item->start_request(id, size.width());
+        const int column = needed_width(index);
+        const int original_width = std::max(1, model.original_size.width());
+        const int width = std::min(column, original_width);
+        const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
+        const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
+        item->start_request(id, column);
         tasks.append({id, image_paths_.at(index), size, current_session_id_});
         priority.append(id);
     }
@@ -765,29 +769,7 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
         menu.addSeparator();
     }
 
-    QMenu* sort_menu = menu.addMenu("排序");
-    QActionGroup sort_group(&menu);
-    sort_group.setExclusive(true);
-    const QStringList sort_names{"文件名", "修改时间", "文件大小"};
-    for (int mode = 0; mode < sort_names.size(); ++mode)
-    {
-        QAction* action = sort_menu->addAction(sort_names.at(mode));
-        action->setCheckable(true);
-        action->setChecked(sort_mode_ == mode);
-        sort_group.addAction(action);
-        connect(action, &QAction::triggered, this, [this, mode]()
-        {
-            emit request_sort(mode, sort_descending_);
-        });
-    }
-    sort_menu->addSeparator();
-    QAction* descending = sort_menu->addAction("倒序");
-    descending->setCheckable(true);
-    descending->setChecked(sort_descending_);
-    connect(descending, &QAction::triggered, this, [this](bool checked)
-    {
-        emit request_sort(sort_mode_, checked);
-    });
+    add_sort_menu(menu);
     menu.addSeparator();
 
     QMenu* recent = nullptr;
@@ -817,4 +799,31 @@ void waterfall_scene::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 
     menu.exec(event->screenPos());
     event->accept();
+}
+
+void waterfall_scene::add_sort_menu(QMenu& menu)
+{
+    QMenu* sort_menu = menu.addMenu("排序");
+    auto* sort_group = new QActionGroup(sort_menu);
+    sort_group->setExclusive(true);
+    const QStringList sort_names{"文件名", "修改时间", "文件大小"};
+    for (int mode = 0; mode < sort_names.size(); ++mode)
+    {
+        QAction* action = sort_menu->addAction(sort_names.at(mode));
+        action->setCheckable(true);
+        connect(&menu, &QMenu::aboutToShow, action, [this, action, mode]() { action->setChecked(sort_mode_ == mode); });
+        sort_group->addAction(action);
+        connect(action, &QAction::triggered, this, [this, mode]()
+        {
+            emit request_sort(mode, sort_descending_);
+        });
+    }
+    sort_menu->addSeparator();
+    QAction* descending = sort_menu->addAction("倒序");
+    descending->setCheckable(true);
+    connect(&menu, &QMenu::aboutToShow, descending, [this, descending]() { descending->setChecked(sort_descending_); });
+    connect(descending, &QAction::triggered, this, [this](bool checked)
+    {
+        emit request_sort(sort_mode_, checked);
+    });
 }

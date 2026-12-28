@@ -20,10 +20,11 @@ pub(super) struct Preview {
     pub focus_requested: bool,
     pub last_page: Option<Instant>,
     status: String,
-    pub notice: Option<(Instant, String)>,
+    pub notice: Option<super::Notice>,
     frames: Option<Results<Result<Frame, String>>>,
     next_frame: Instant,
     slide_start: Option<Instant>,
+    menu_open: bool,
     wheel_remainder: f32,
     pub pointer: Option<[f32; 2]>,
     hint_at: Option<Instant>,
@@ -57,6 +58,7 @@ impl Preview {
             frames: Some(frames),
             next_frame: Instant::now(),
             slide_start: None,
+            menu_open: false,
             wheel_remainder: 0.,
             pointer: None,
             hint_at: Some(Instant::now() + Duration::from_millis(200)),
@@ -114,10 +116,7 @@ impl Preview {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        let expired = self
-            .notice
-            .take_if(|(start, _)| now.duration_since(*start) >= Duration::from_secs(2))
-            .is_some();
+        let expired = self.notice.take_if(|n| now >= n.until).is_some();
         let hint = self.image.is_none() && self.hint_at.take_if(|t| now >= *t).is_some();
         self.receive_frame(now) || expired || hint
     }
@@ -158,10 +157,14 @@ impl Preview {
         self.slide_start = self.slide_start.map(|_| now);
     }
 
-    pub fn due(&self, now: Instant, settings: &PreviewSettings) -> bool {
-        self.playing
+    pub fn due(&mut self, now: Instant, settings: &PreviewSettings, menu_open: bool) -> bool {
+        if std::mem::replace(&mut self.menu_open, menu_open) && !menu_open {
+            self.restart_slide(now);
+        }
+        !menu_open
+            && self.playing
             && self.slide_start.is_some_and(|start| {
-                now.duration_since(start) >= Duration::from_secs(settings.seconds.into())
+                now.duration_since(start) >= Duration::from_secs_f64(settings.seconds)
             })
     }
 

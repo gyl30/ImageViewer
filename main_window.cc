@@ -121,6 +121,8 @@ void main_window::setup_ui()
         {
             patterns.append("*." + QString::fromLatin1(format));
         }
+        if (formats.contains("ppm") && !formats.contains("pnm")) { patterns.append("*.pnm"); }
+        if (!formats.contains("pam")) { patterns.append("*.pam"); }
         const QString path = QFileDialog::getOpenFileName(
             this, "打开图片", last_open_dir_, QString("图片 (%1)").arg(patterns.join(' ')));
         if (!path.isEmpty())
@@ -199,6 +201,33 @@ void main_window::setup_ui()
     }
 
     scene_ = new waterfall_scene(this);
+    auto* more = new QToolButton(toolbar);
+    more->setObjectName("more_menu");
+    more->setAccessibleName("更多");
+    more->setToolTip("更多");
+    more->setIcon(toolbar_icon(":/icons/more.svg"));
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto* menu = new QMenu(more);
+    more->setMenu(menu);
+    toolbar->addWidget(more);
+    menu->addAction(act_open_file);
+    scene_->add_sort_menu(*menu);
+    menu->addAction("清理缩略图缓存", scene_, &waterfall_scene::request_clear_thumbnail_cache);
+    menu->addSeparator();
+    const auto file_action = [this, menu](const QString& label, auto invoke)
+    {
+        auto* action = menu->addAction(label);
+        connect(menu, &QMenu::aboutToShow, this, [this, action]()
+        {
+            const QString path = scene_->selected_path();
+            action->setData(path);
+            action->setEnabled(!path.isEmpty());
+        });
+        connect(action, &QAction::triggered, this, [action, invoke]() { invoke(action->data().toString()); });
+    };
+    file_action("复制图片路径", [this](const QString& path) { scene_->copy_path(path); });
+    file_action("在文件管理器中显示", [this](const QString& path) { on_reveal_path(path); });
+    file_action("移到回收站", [this](const QString& path) { on_move_path_to_trash(path); });
     view_ = new waterfall_view(this);
     view_->setFrameShape(QFrame::NoFrame);
     view_->setScene(scene_);
@@ -283,6 +312,7 @@ void main_window::setup_ui()
     {
         button->setToolButtonStyle(Qt::ToolButtonTextOnly);
     }
+    more->setToolButtonStyle(Qt::ToolButtonIconOnly);
     if (auto* theme_button = findChild<QToolButton*>("theme_toggle"))
     {
         theme_button->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -568,6 +598,7 @@ void main_window::show_image_viewer(const QString& path, const QStringList& imag
                 {
                     if (scene_ != nullptr) { scene_->focus_path(path, viewer_window_->current_image_index()); }
                 });
+        connect(viewer_window_, &image_viewer_window::request_theme_toggle, dark_theme_action_, &QAction::toggle);
         connect(viewer_window_, &image_viewer_window::request_move_to_trash, this, &main_window::on_move_path_to_trash);
         connect(viewer_window_, &image_viewer_window::request_reveal_path, this, &main_window::on_reveal_path);
     }
@@ -693,37 +724,46 @@ void main_window::on_reveal_path(const QString& path)
         return;
     }
 
-    bool handled = false;
-
+    const auto target = QUrl::fromLocalFile(file_info.isDir() ? file_info.absoluteFilePath() : file_info.absolutePath());
 #if defined(Q_OS_WIN)
-    handled = QProcess::startDetached("explorer.exe", {"/select,", QDir::toNativeSeparators(file_info.absoluteFilePath())});
-#elif defined(Q_OS_MACOS)
-    handled = QProcess::startDetached("open", {"-R", file_info.absoluteFilePath()});
+    if (QProcess::startDetached("explorer.exe", {"/select,", QDir::toNativeSeparators(file_info.absoluteFilePath())}))
+    {
+        return;
+    }
 #else
     if (file_info.isFile())
     {
-        const QString dbus_send = QStandardPaths::findExecutable("dbus-send");
-        if (!dbus_send.isEmpty())
+        auto* process = new QProcess(this);
+        auto finish = [process, target](bool success)
         {
-            const QString uri = file_manager_uri(file_info.absoluteFilePath());
-            handled = QProcess::startDetached(
-                dbus_send,
-                {"--session",
-                 "--dest=org.freedesktop.FileManager1",
-                 "--type=method_call",
-                 "/org/freedesktop/FileManager1",
-                 "org.freedesktop.FileManager1.ShowItems",
-                 QString("array:string:%1").arg(uri),
-                 "string:"});
-        }
+            process->deleteLater();
+            if (!success) { QDesktopServices::openUrl(target); }
+        };
+        connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error)
+        {
+            if (error == QProcess::FailedToStart) { finish(false); }
+        });
+        connect(process, &QProcess::finished, this, [finish](int code, QProcess::ExitStatus status)
+        {
+            finish(status == QProcess::NormalExit && code == 0);
+        });
+#ifdef Q_OS_MACOS
+        process->start("open", {"-R", file_info.absoluteFilePath()});
+#else
+        process->start("dbus-send",
+                       {"--session",
+                        "--print-reply",
+                        "--reply-timeout=2000",
+                        "--dest=org.freedesktop.FileManager1",
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        "array:string:" + file_manager_uri(file_info.absoluteFilePath()),
+                        "string:"});
+#endif
+        return;
     }
 #endif
-
-    if (!handled)
-    {
-        const QString reveal_target = file_info.isDir() ? file_info.absoluteFilePath() : file_info.absolutePath();
-        QDesktopServices::openUrl(QUrl::fromLocalFile(reveal_target));
-    }
+    QDesktopServices::openUrl(target);
 }
 
 void main_window::on_move_path_to_trash(const QString& path)
@@ -757,7 +797,7 @@ void main_window::on_move_path_to_trash(const QString& path)
     QDir().mkpath(QFileInfo(data_home).absolutePath());
     QDir().mkdir(data_home, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
 #endif
-    if (!QFile::moveToTrash(path))
+    if (!QFileInfo(path).isFile() || !QFile::moveToTrash(path))
     {
         QMessageBox failure(QMessageBox::Warning,
                             "移到回收站失败",

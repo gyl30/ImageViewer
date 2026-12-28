@@ -18,7 +18,7 @@ binary=$2
 wait_for wm_ready
 echo 'dark_theme=false' >> "$XDG_CONFIG_HOME/gyl30/ImageViewer.conf"
 case "${binary##*/}" in
-    ImageViewer) toggle=763 ;;
+    ImageViewer) toggle=725 ;;
     imageviewer) toggle=683 ;;
     *) toggle=830 ;;
 esac

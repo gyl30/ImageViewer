@@ -16,6 +16,7 @@ use eframe::egui::{
 };
 use imageviewer_core::layout::{BarHeights, CURSOR_HIDE_DELAY, reveal_bars};
 use imageviewer_core::view::{PreviewSettings, zoom_label};
+use imageviewer_core::viewer::Notice;
 use view::{Change, Mode, PreviewTexture, View};
 
 enum Content {
@@ -64,7 +65,7 @@ impl Slideshow {
         }
         let now = ctx.input(|i| i.time);
         let elapsed = now - *since.get_or_insert(now);
-        let interval = f64::from(settings.seconds);
+        let interval = settings.seconds;
         if elapsed < interval {
             ctx.request_repaint_after(Duration::from_secs_f64(interval - elapsed));
             return None;
@@ -94,7 +95,7 @@ pub struct Preview {
     title: String,
     view: View,
     slideshow: Slideshow,
-    notice: Option<(Instant, &'static str)>,
+    notice: Option<Notice>,
     wheel_remainder: f32,
     last_page: Option<Instant>,
     last_motion: Option<Instant>,
@@ -291,16 +292,16 @@ impl Preview {
     }
 
     fn status(&mut self, ui: &mut Ui, scale: f32) {
-        if let Some((time, _)) = self.notice {
-            let remaining = Duration::from_secs(2).saturating_sub(time.elapsed());
+        if let Some(notice) = &self.notice {
+            let remaining = notice.until.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 self.notice = None;
             } else {
                 ui.ctx().request_repaint_after(remaining);
             }
         }
-        let text = match (&self.content, self.notice) {
-            (_, Some((_, notice))) => notice,
+        let text = match (&self.content, &self.notice) {
+            (_, Some(notice)) => notice.text.as_str(),
             (Content::Image { status, .. }, _) => status,
             (Content::Loading(start), _) => {
                 let wait = Duration::from_millis(200).saturating_sub(start.elapsed());
@@ -375,7 +376,7 @@ impl Preview {
         if !blocked {
             response.context_menu(|ui| {
                 controls::menu_area(ui, |ui| {
-                    controls::context_menu(ui, settings.mode, playing, fullscreen, &mut command)
+                    controls::context_menu(ui, settings, playing, fullscreen, &mut command)
                 });
             });
         }
@@ -438,8 +439,8 @@ impl Preview {
                 Command::Last => action = Some(Action::Navigate(count - 1)),
                 Command::Next if index + 1 < count => action = Some(Action::Navigate(index + 1)),
                 Command::Previous if index > 0 => action = Some(Action::Navigate(index - 1)),
-                Command::Next => self.notice = Some((Instant::now(), "已经是最后一张")),
-                Command::Previous => self.notice = Some((Instant::now(), "已经是第一张")),
+                Command::Next => self.notice = Some(Notice::feedback("已经是最后一张")),
+                Command::Previous => self.notice = Some(Notice::feedback("已经是第一张")),
                 Command::Fullscreen => self.toggle_fullscreen(&ctx, fullscreen),
                 Command::Play => {
                     self.slideshow = if self.slideshow.playing() {
@@ -450,7 +451,7 @@ impl Preview {
                 }
                 Command::Copy => {
                     ctx.copy_text(path.to_string_lossy().into_owned());
-                    self.notice = Some((Instant::now(), "已复制图片路径"));
+                    self.notice = Some(Notice::feedback("已复制图片路径"));
                 }
                 Command::Help => action = Some(Action::Help),
                 Command::Theme => action = Some(Action::Theme),

@@ -743,7 +743,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         Duration::from_millis(20),
         move || {
             let mut viewer = app.viewer.borrow_mut();
-            let updates = viewer.tick();
+            let updates = viewer.tick(preview.as_ref().is_some_and(|w| w.screen.get_menu_open()));
             let dirty = app.dirty.replace(false);
             if let Err(error) = gallery
                 .refresh(&mut viewer, dirty || updates.gallery)

@@ -11,6 +11,7 @@ pub enum Menu {
     Display,
     Interval,
     More,
+    GallerySelection,
     Context,
     Background,
 }
@@ -67,6 +68,20 @@ fn show(label: impl Into<String>, menu: Menu) -> Tool {
     Tool::new(label, Command::Show(menu))
 }
 
+fn file_actions(path: Option<&std::path::PathBuf>) -> [Tool; 3] {
+    let file = |label, action: fn(_) -> Action| {
+        Tool::new(
+            label,
+            path.map_or(Command::Label, |p| Command::Run(action(p.clone()))),
+        )
+    };
+    [
+        Tool::new("复制图片路径  Ctrl+C", Command::Copy(path.cloned())).enabled(path.is_some()),
+        file("在文件管理器中显示", Action::RevealPath),
+        file("移到回收站  Delete", Action::TrashPath),
+    ]
+}
+
 const WIDE: f32 = 540.;
 
 impl Viewer {
@@ -117,6 +132,15 @@ impl Viewer {
         }
         items.push(more);
         items
+    }
+
+    pub fn open_menu(&mut self, menu: Menu, preview: bool) -> Menu {
+        if !preview && menu == Menu::More {
+            self.menu_target = self.selection;
+            Menu::GallerySelection
+        } else {
+            menu
+        }
     }
 
     pub fn menu(&self, menu: Menu, preview: bool, width: f32) -> Vec<Tool> {
@@ -178,21 +202,20 @@ impl Viewer {
             }
             Menu::Interval => {
                 return (1..=60)
-                    .map(|s| run(format!("{s} 秒"), Interval(s)).checked(s == settings.seconds))
+                    .map(|s| {
+                        run(format!("{s} 秒"), Interval(s))
+                            .checked(f64::from(s) == settings.seconds)
+                    })
                     .collect();
             }
-            Menu::More => {}
+            Menu::More | Menu::GallerySelection => {}
             Menu::Context if preview => {}
             Menu::Context | Menu::Background => {
                 let mut items = Vec::new();
                 if context && let Some(i) = self.menu_target {
                     let path = &self.catalog.photos()[i].path;
-                    items.extend([
-                        run("打开  Enter", PreviewPath(path.clone())),
-                        Tool::new("复制图片路径  Ctrl+C", Command::Copy(Some(path.clone()))),
-                        run("在文件管理器中显示", RevealPath(path.clone())),
-                        run("移到回收站  Delete", TrashPath(path.clone())),
-                    ]);
+                    items.push(run("打开  Enter", PreviewPath(path.clone())));
+                    items.extend(file_actions(Some(path)));
                 }
                 items.push(show("排序", Menu::Sort));
                 if self.settings.available_recent(None).next().is_some() {
@@ -213,7 +236,10 @@ impl Viewer {
             if context || width < WIDE {
                 items.push(run("右转  Ctrl+R", RotateRight));
             }
-            items.extend([run("水平翻转", FlipH), run("垂直翻转", FlipV)]);
+            items.extend([
+                run("水平翻转  Ctrl+H", FlipH),
+                run("垂直翻转  Ctrl+Shift+H", FlipV),
+            ]);
             if context || (width < WIDE && !playing) {
                 items.push(run(
                     if playing {
@@ -230,6 +256,10 @@ impl Viewer {
                     Menu::Interval,
                 ),
                 run("循环播放", Loop).checked(settings.looping),
+            ]);
+            items.extend([
+                Tool::new("复制图片路径  Ctrl+C", Command::Copy(None)),
+                run("在文件管理器中显示", Reveal),
                 run(
                     if self.fullscreen() {
                         "退出全屏  F11"
@@ -238,6 +268,9 @@ impl Viewer {
                     },
                     Fullscreen,
                 ),
+                run(crate::theme::toggle(self.dark()).1, Theme),
+                run("快捷键  F1", Help(true)),
+                run("移到回收站  Delete", Trash),
             ]);
         } else {
             items.extend([
@@ -245,27 +278,16 @@ impl Viewer {
                 show("排序", Menu::Sort),
                 run("清理缩略图缓存", ClearCache),
             ]);
+            let target = if menu == Menu::GallerySelection {
+                self.menu_target
+            } else {
+                self.selection
+            };
+            let path = target
+                .and_then(|i| self.catalog.photos().get(i))
+                .map(|photo| &photo.path);
+            items.extend(file_actions(path));
         }
-        let has_file = self.current(preview).is_some();
-        items.extend([
-            Tool::new("复制图片路径  Ctrl+C", Command::Copy(None)).enabled(has_file),
-            run(
-                "在文件管理器中显示",
-                if preview { Reveal } else { RevealSelection },
-            )
-            .enabled(has_file),
-        ]);
-        if preview {
-            items.push(run(crate::theme::toggle(self.dark()).1, Theme));
-            items.push(run("快捷键  F1", Help(true)));
-        }
-        items.push(
-            run(
-                "移到回收站  Delete",
-                if preview { Trash } else { TrashSelection },
-            )
-            .enabled(has_file),
-        );
         items
     }
 }

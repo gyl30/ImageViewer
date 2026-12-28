@@ -269,16 +269,7 @@ pub fn menu(
         if ui.button("打开").clicked() {
             result = Some(Action::Preview(i));
         }
-        if ui.button("复制图片路径  Ctrl+C").clicked() {
-            result = Some(Action::Copy(path.clone()));
-        }
-        if ui.button("在文件管理器中显示").clicked() {
-            result = Some(Action::Reveal(path.clone()));
-        }
-        ui.separator();
-        if ui.button("移到回收站").clicked() {
-            result = Some(Action::Trash(path.clone()));
-        }
+        file_actions(ui, Some(path), &mut result);
         ui.separator();
     }
     sort_menu(ui, settings, &mut result);
@@ -304,7 +295,28 @@ pub fn menu(
     result
 }
 
-pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Action> {
+fn file_actions(ui: &mut Ui, selected: Option<&std::path::Path>, result: &mut Option<Action>) {
+    for (label, action) in [
+        ("复制图片路径  Ctrl+C", Action::Copy as fn(_) -> _),
+        ("在文件管理器中显示", Action::Reveal),
+        ("移到回收站  Delete", Action::Trash),
+    ] {
+        if ui
+            .add_enabled(selected.is_some(), Button::new(label))
+            .clicked()
+            && let Some(path) = selected
+        {
+            *result = Some(action(path.to_owned()));
+        }
+    }
+}
+
+pub fn toolbar(
+    ui: &mut Ui,
+    settings: &mut Settings,
+    blocked: bool,
+    selected: Option<&std::path::Path>,
+) -> Option<Action> {
     let mut action = None;
     let mut show_recent = false;
     if !blocked {
@@ -379,16 +391,27 @@ pub fn toolbar(ui: &mut Ui, settings: &mut Settings, blocked: bool) -> Option<Ac
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 window::controls(ui);
                 let more = icon_button(ui, icons::MORE, "更多");
+                let target = more.id.with("selected_path");
+                if more.clicked() {
+                    ui.data_mut(|data| {
+                        data.insert_temp(target, selected.map(std::path::Path::to_owned))
+                    });
+                }
                 Popup::menu(&more).show(|ui| {
+                    let selected = ui
+                        .data(|data| data.get_temp::<Option<std::path::PathBuf>>(target))
+                        .flatten();
+                    if ui.button("打开图片  Ctrl+Shift+O").clicked() {
+                        action = Some(Action::File);
+                    }
                     sort_menu(ui, settings, &mut action);
-                    for (label, cmd) in [
-                        ("打开图片  Ctrl+Shift+O", Action::File),
-                        ("清理缩略图缓存", Action::ClearCache),
-                    ] {
-                        if ui.button(label).clicked() {
-                            action = Some(cmd);
-                            ui.close();
-                        }
+                    if ui.button("清理缩略图缓存").clicked() {
+                        action = Some(Action::ClearCache);
+                    }
+                    ui.separator();
+                    file_actions(ui, selected.as_deref(), &mut action);
+                    if action.is_some() {
+                        ui.close();
                     }
                 });
                 let (svg, tip) = theme::toggle(ui.visuals().dark_mode);
@@ -526,7 +549,7 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run_ui(input, |ui| {
-            assert!(toolbar(ui, &mut settings, false).is_none());
+            assert!(toolbar(ui, &mut settings, false, None).is_none());
         });
         assert!(Popup::is_any_open(&ctx));
     }
@@ -554,7 +577,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut opened = None;
         let _ = ctx.run_ui(input, |ui| {
-            if let Some(Action::Open(p)) = toolbar(ui, &mut settings, false) {
+            if let Some(Action::Open(p)) = toolbar(ui, &mut settings, false, None) {
                 opened = Some(p);
             }
         });
