@@ -67,6 +67,56 @@ fn rgb_previews_and_thumbnails_preserve_every_channel() {
 }
 
 #[test]
+fn png_previews_and_thumbnails_match_resizing_decoded_rgba() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gradient.png");
+    let source = DynamicImage::ImageRgba16(image::ImageBuffer::from_fn(32, 32, |x, y| {
+        let n = (32 * y + x) as u16;
+        image::Rgba([n * 61, !n, n.wrapping_mul(997), n.wrapping_mul(509)])
+    }));
+    for image in [
+        DynamicImage::ImageRgb8(source.to_rgb8()),
+        DynamicImage::ImageRgba8(source.to_rgba8()),
+        DynamicImage::ImageRgb16(source.to_rgb16()),
+        source,
+    ] {
+        image.save(&path).unwrap();
+        let color = image.color();
+        let decoded = DynamicImage::ImageRgba8(image::open(&path).unwrap().into_rgba8());
+        // image 0.25 将 32 缩到 28 时，浮点取整会重复采样第 9 行并跳过第 25 行。
+        for side in [1, 7, 28, 32] {
+            let expected = decoded.thumbnail(side, side).into_rgba8();
+            let mut actual = None;
+            preview(&path, side, |frame| {
+                actual = Some(frame.pixels);
+                false
+            })
+            .unwrap();
+            assert_eq!(actual.as_ref(), Some(&expected), "{color:?} {side}");
+            assert_eq!(
+                thumbnail(&path, side, side),
+                Some(expected),
+                "{color:?} {side}"
+            );
+        }
+    }
+}
+
+#[test]
+fn truncated_png_never_emits_a_partial_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.png");
+    let data = fs::read(fixture("color.png")).unwrap();
+    for end in [data.len() / 2, data.len() - 12] {
+        fs::write(&path, &data[..end]).unwrap();
+        assert_eq!(dimensions(&path), Some((128, 96)));
+        assert!(thumbnail(&path, 16, 16).is_none());
+        assert!(preview(&path, 16, |_| panic!()).is_err());
+        assert!(full_preview(&path, |_| panic!()).is_err());
+    }
+}
+
+#[test]
 fn truncated_rgb_pixels_are_never_displayed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("partial.bmp");
