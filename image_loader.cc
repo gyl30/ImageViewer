@@ -32,6 +32,7 @@ constexpr int kPngCompression = 15;
 constexpr int kJpegQuality = 95;
 constexpr int kMaxParallelDecodes = 4;
 constexpr qint64 kMaxPrefetchBytes = 16 * 1024 * 1024;
+constexpr qint64 kMaxQueuedThumbnailPixels = 2 * 1024 * 1024 / sizeof(QRgba64);
 
 QString thumbnail_directory()
 {
@@ -96,11 +97,16 @@ bool write_thumbnail(const QFileInfo& target, const QByteArray& encoded)
     return true;
 }
 
-bool can_prefetch(QSize size)
+bool can_prefetch(QImageReader& reader, const QByteArray& format)
 {
-    constexpr qint64 bytes_per_pixel_with_copy = 2 * sizeof(QRgba64);
-    constexpr auto max_pixels = kMaxImageAllocMB * 1024LL * 1024 / kMaxParallelDecodes / bytes_per_pixel_with_copy;
-    return !size.isEmpty() && qint64{size.width()} * size.height() <= max_pixels;
+    constexpr quint64 bytes_per_image = kMaxImageAllocMB * 1024ULL * 1024 / kMaxParallelDecodes / 2;
+    const QSize size = reader.size();
+    if (size.isEmpty()) { return false; }
+    const quint64 pixels = static_cast<quint64>(size.width()) * size.height();
+    if (pixels <= bytes_per_image / sizeof(QRgba64)) { return true; }
+    if (format != "png" || pixels > bytes_per_image / sizeof(QRgb)) { return false; }
+    const auto pixel_format = reader.imageFormat();
+    return pixel_format == QImage::Format_RGB32 || pixel_format == QImage::Format_ARGB32;
 }
 
 QImage decode_thumbnail(QImageReader& reader, const load_task& task)
@@ -143,6 +149,9 @@ QImage decode_thumbnail(QImageReader& reader, const load_task& task)
         }
     }
 
+#ifdef Q_OS_LINUX
+    const bool png = reader.format() == "png";
+#endif
     QImage image = reader.read().transformed(orientation.correction);
     if (!image.isNull() && !task.target_size.isEmpty() &&
         (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
@@ -156,7 +165,7 @@ QImage decode_thumbnail(QImageReader& reader, const load_task& task)
         }
         auto thumbnail = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 #ifdef Q_OS_LINUX
-        if (reader.format() == "png") { discard_decoded_pixels(std::move(image)); }
+        if (png) { discard_decoded_pixels(std::move(image)); }
 #endif
         return thumbnail;
     }
@@ -316,12 +325,19 @@ void image_loader::discard_prefetch()
 
 void image_loader::prefetch_thumbnails(const QString& current_key)
 {
+    const int workers = prefetch_pool_.maxThreadCount();
     QMutexLocker locker(&mutex_);
-    const auto candidates = task_queue_.mid(0, prefetch_pool_.maxThreadCount());
+    const auto candidates = task_queue_.mid(0, 2 * workers);
     locker.unlock();
     QHash<QString, QFuture<QImage>> next;
-    for (const auto& task : candidates)
+    for (qsizetype i = 0; i < candidates.size(); ++i)
     {
+        const auto& task = candidates.at(i);
+        const auto size = task.target_size;
+        if (i >= workers && (size.isEmpty() || qint64{size.width()} * size.height() > kMaxQueuedThumbnailPixels))
+        {
+            continue;
+        }
         const auto version = image_version::read(task.path);
         if (version.bytes <= 0 || version.bytes > kMaxPrefetchBytes) { continue; }
         const auto key = disk_cache_path(task, version);
@@ -343,7 +359,7 @@ void image_loader::prefetch_thumbnails(const QString& current_key)
             if (format.isEmpty()) { return QImage(); }
             QImageReader reader(&file, format);
             reader.setAutoDetectImageFormat(false);
-            if (!can_prefetch(reader.size())) { return QImage(); }
+            if (!can_prefetch(reader, format)) { return QImage(); }
             return decode_thumbnail(reader, task);
         }));
     }
@@ -388,7 +404,7 @@ void image_loader::load_image_internal(const load_task& current_task)
 
     QImageReader reader(current_task.path);
     const auto source_format = reader.format();
-    if ((source_format == "png" || source_format == "jpeg") && can_prefetch(reader.size()))
+    if ((source_format == "png" || source_format == "jpeg") && can_prefetch(reader, source_format))
     {
         auto pending = prefetched_.take(cache_key);
         prefetch_thumbnails(cache_key);
