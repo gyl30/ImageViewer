@@ -12,8 +12,10 @@ use image::{
 };
 
 pub use image::RgbaImage;
+use input::Input;
 
 mod extra;
+mod input;
 mod jpeg;
 mod pdf;
 mod png_reader;
@@ -83,7 +85,7 @@ fn read_document(input: impl Read) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn webp_exif(file: &mut BufReader<File>) -> std::io::Result<Option<exif::Exif>> {
+fn webp_exif(file: &mut Input) -> std::io::Result<Option<exif::Exif>> {
     let header = file.fill_buf()?;
     if header.get(12..16) != Some(b"VP8X") || header.get(20).is_none_or(|b| b & 8 == 0) {
         return Ok(None);
@@ -105,11 +107,14 @@ fn webp_exif(file: &mut BufReader<File>) -> std::io::Result<Option<exif::Exif>> 
 }
 
 impl Source {
-    fn open(path: &Path) -> Result<Self, String> {
-        Self::from_input(path, BufReader::new(File::open(path).map_err(read_error)?))
+    fn open(
+        path: &Path,
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        Self::from_input(path, input::open(path, cancelled).map_err(read_error)?)
     }
 
-    fn from_input(path: &Path, mut input: BufReader<File>) -> Result<Self, String> {
+    fn from_input(path: &Path, mut input: Input) -> Result<Self, String> {
         let header = input.fill_buf().map_err(read_error)?;
         let format = match image::guess_format(header) {
             Ok(format) => format,
@@ -246,19 +251,26 @@ impl Source {
         })
     }
 
-    fn frames(self, target: (u32, u32)) -> Result<Frames<'static>, String> {
+    fn frames(
+        self,
+        target: (u32, u32),
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<Frames<'static>, String> {
         if target.0 == 0 || target.1 == 0 {
             return Err("无效的显示尺寸".into());
         }
         let pixels = u64::from(self.size.0) * u64::from(self.size.1);
         let frames = match self.decoder {
-            Decoder::Jpeg(mut decoder) => single(jpeg::decode(&mut decoder, self.size, target)?),
+            Decoder::Jpeg(mut decoder) => {
+                decoder.set_cancel(cancelled);
+                single(jpeg::decode(&mut decoder, self.size, target)?)
+            }
             _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),
             Decoder::Png(decoder) => {
                 let resize = (self.orientation == Orientation::NoTransforms
                     && (self.size.0 > target.0 || self.size.1 > target.1))
                     .then_some(target);
-                single(png_reader::decode(*decoder, resize)?)
+                single(png_reader::decode(*decoder, resize, &cancelled)?)
             }
             Decoder::Pixels(image) => single(image),
             Decoder::Still(decoder) => single(decode_still(decoder)?),
@@ -331,12 +343,12 @@ fn single(image: RgbaImage) -> Frames<'static> {
 }
 
 pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
-    Source::open(path).ok().map(|source| source.size)
+    Source::open(path, || false).ok().map(|source| source.size)
 }
 
 pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<RgbaImage> {
-    let source = Source::open(path).ok()?;
-    let mut frames = source.frames((width, height)).ok()?;
+    let source = Source::open(path, || false).ok()?;
+    let mut frames = source.frames((width, height), || false).ok()?;
     Some(frames.next()?.ok()?.into_buffer())
 }
 
@@ -389,7 +401,7 @@ fn preview_versioned(
     path: &Path,
     max_side: u32,
     initial: Option<FileVersion>,
-    cancelled: impl Fn() -> bool,
+    cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
     mut emit: impl FnMut(FileVersion, Frame) -> bool,
 ) -> Result<(), String> {
     for version in [initial]
@@ -401,15 +413,25 @@ fn preview_versioned(
         }
         let version = version.ok_or("文件不存在，可能已被移动或删除")?;
         let mut displayed = false;
-        let result = Source::open(path).and_then(|source| {
+        let result = Source::open(path, cancelled.clone()).and_then(|source| {
             if cancelled() {
                 return Ok(());
             }
-            play(path, version, max_side, source, |frame| {
-                displayed = true;
-                emit(version, frame)
-            })
+            play(
+                path,
+                version,
+                max_side,
+                source,
+                cancelled.clone(),
+                |frame| {
+                    displayed = true;
+                    emit(version, frame)
+                },
+            )
         });
+        if cancelled() {
+            return Ok(());
+        }
         if displayed || result.is_ok() || version.check(path).is_ok() {
             return result;
         }
@@ -422,6 +444,7 @@ fn play(
     original: FileVersion,
     max_side: u32,
     mut source: Source,
+    cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
     mut emit: impl FnMut(Frame) -> bool,
 ) -> Result<(), String> {
     let capture = status::capture(path, &source);
@@ -430,8 +453,14 @@ fn play(
     let format = source.format;
     let size = source.size;
     loop {
-        let mut frames = source.frames((max_side, max_side))?;
+        if cancelled() {
+            return Ok(());
+        }
+        let mut frames = source.frames((max_side, max_side), cancelled.clone())?;
         let first = frames.next().ok_or(CORRUPT)?.map_err(read_error)?;
+        if cancelled() {
+            return Ok(());
+        }
         let status = status.get_or_insert_with(|| {
             status::text(
                 path,
@@ -445,6 +474,9 @@ fn play(
         let mut rest = frames.peekable();
         let animated = matches!(rest.peek(), Some(Ok(_)));
         for result in std::iter::once(Ok(first)).chain(rest) {
+            if cancelled() {
+                return Ok(());
+            }
             let Ok(frame) = result else { return Ok(()) };
             original.check(path)?;
             let delay = animated.then(|| {
@@ -459,7 +491,8 @@ fn play(
                 pixels: frame.into_buffer(),
                 delay,
                 status: status.clone(),
-            }) {
+            }) || cancelled()
+            {
                 return Ok(());
             }
         }
@@ -468,6 +501,6 @@ fn play(
         }
         remaining = remaining.map(|n| n - 1);
         original.check(path)?;
-        source = Source::open(path)?;
+        source = Source::open(path, cancelled.clone())?;
     }
 }

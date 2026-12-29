@@ -1,13 +1,10 @@
-use super::{CORRUPT, DOCUMENT_LIMIT, MAX_BYTES, TOO_LARGE, read_error};
+use super::{CORRUPT, DOCUMENT_LIMIT, Input, MAX_BYTES, TOO_LARGE, read_error};
 use image::{ImageDecoder, Limits};
 use image_extras::{icns::IcnsDecoder, wbmp::WbmpDecoder, xbm::XbmDecoder, xpm::XpmDecoder};
-use std::{
-    fs::File,
-    io::{BufRead, BufReader, Cursor, Read},
-};
+use std::io::{BufRead, Cursor, Read};
 
-pub(super) fn is_wbmp(input: &mut BufReader<File>) -> Result<bool, String> {
-    let length = input.get_ref().metadata().map_err(read_error)?.len();
+pub(super) fn is_wbmp(input: &mut Input) -> Result<bool, String> {
+    let length = input.get_ref().file.metadata().map_err(read_error)?.len();
     let mut header = Cursor::new(input.fill_buf().map_err(read_error)?);
     let Ok(decoder) = WbmpDecoder::new(&mut header) else {
         return Ok(false);
@@ -20,11 +17,11 @@ pub(super) fn is_wbmp(input: &mut BufReader<File>) -> Result<bool, String> {
 
 pub(super) fn open(
     ext: &str,
-    input: BufReader<File>,
+    input: Input,
 ) -> Result<(&'static str, Box<dyn ImageDecoder>), String> {
     let (name, mut decoder): (_, Box<dyn ImageDecoder>) = match ext {
         "xbm" | "xpm" => {
-            if input.get_ref().metadata().map_err(read_error)?.len() > DOCUMENT_LIMIT {
+            if input.get_ref().file.metadata().map_err(read_error)?.len() > DOCUMENT_LIMIT {
                 return Err(TOO_LARGE.into());
             }
             let input = input.take(DOCUMENT_LIMIT);
@@ -59,7 +56,7 @@ mod tests {
     use super::*;
     use crate::media::full_preview;
     use image::{ImageFormat, Rgba, RgbaImage};
-    use std::io::Cursor;
+    use std::{fs::File, io::Cursor};
 
     fn preview(ext: &str, bytes: &[u8]) -> RgbaImage {
         let dir = tempfile::tempdir().unwrap();

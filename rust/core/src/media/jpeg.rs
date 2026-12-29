@@ -1,16 +1,14 @@
-use std::{fs::File, io::BufReader};
-
 use image::RgbaImage;
 use zune_jpeg::{
     JpegDecoder, JpegScale,
     zune_core::{colorspace::ColorSpace, options::DecoderOptions},
 };
 
-use super::{CORRUPT, MAX_BYTES, TOO_LARGE, read_error};
+use super::{CORRUPT, Input, MAX_BYTES, TOO_LARGE, read_error};
 
-pub(super) type Decoder = JpegDecoder<BufReader<File>>;
+pub(super) type Decoder = JpegDecoder<Input>;
 
-pub(super) fn open(file: BufReader<File>) -> Result<Decoder, String> {
+pub(super) fn open(file: Input) -> Result<Decoder, String> {
     let options = DecoderOptions::default()
         .set_max_width(u16::MAX.into())
         .set_max_height(u16::MAX.into())

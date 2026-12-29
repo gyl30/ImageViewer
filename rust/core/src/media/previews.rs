@@ -2,13 +2,11 @@ use super::{Decoder, FileVersion, Frame, RgbaImage, Source, play, preview_versio
 use crate::worker::{Results, Worker};
 use lru::LruCache;
 use std::{
-    fs::File,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::Ordering,
         mpsc::{self, SyncSender, TryRecvError},
     },
     thread,
@@ -149,7 +147,10 @@ impl Prefetch {
         }
         self.active.upgrade()?;
         use image::ImageFormat::{Bmp, Jpeg, Png, WebP};
-        let mut input = BufReader::new(File::open(path).ok()?);
+        let active = self.active.clone();
+        let cache = self.cache.clone();
+        let cancelled = move || active.strong_count() == 0 || cache.strong_count() == 0;
+        let mut input = super::input::open(path, cancelled.clone()).ok()?;
         if !matches!(
             image::guess_format(input.fill_buf().ok()?),
             Ok(Jpeg | Png | Bmp | WebP)
@@ -164,7 +165,7 @@ impl Prefetch {
             return None;
         }
         self.active.upgrade()?;
-        play(path, version, u32::MAX, source, |frame| {
+        play(path, version, u32::MAX, source, cancelled, |frame| {
             if self.active.upgrade().is_some()
                 && let Some(cache) = self.cache.upgrade()
             {
@@ -222,7 +223,7 @@ impl PreviewDecoder {
         });
         let prefetch = self.prefetch.clone();
         let loading = Arc::downgrade(&active);
-        let frames = self.worker.start(wake.clone(), move |stop, send| {
+        let frames = self.worker.start(wake.clone(), move |_, send| {
             let version = FileVersion::read(&path);
             let (limit, hit) = cache.upgrade().map_or((0, None), |cache| {
                 let mut cache = cache.lock().unwrap();
@@ -249,9 +250,13 @@ impl PreviewDecoder {
                 let _ = loading.set(version);
                 wake();
             }
-            let cancelled = || stop.load(Ordering::Relaxed);
-            let result =
-                preview_versioned(&path, u32::MAX, version, cancelled, |version, frame| {
+            let cancelled = move || loading.strong_count() == 0;
+            let result = preview_versioned(
+                &path,
+                u32::MAX,
+                version,
+                cancelled.clone(),
+                |version, frame| {
                     if cancelled() {
                         return false;
                     }
@@ -265,7 +270,8 @@ impl PreviewDecoder {
                             .insert(path.clone(), version, frame.clone());
                     }
                     show(frame)
-                });
+                },
+            );
             if let Err(error) = result {
                 send(Err(error));
             }

@@ -1,5 +1,12 @@
 use super::*;
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -144,36 +151,88 @@ fn truncated_rgb_pixels_are_never_displayed() {
 }
 
 #[test]
-fn cancelling_after_open_skips_pixel_decode() {
+fn cancellation_during_open_is_silent() {
     let path = fixture("color.png");
-    let opened = std::cell::Cell::new(false);
+    let opened = Arc::new(AtomicBool::new(false));
+    let check = opened.clone();
     preview_versioned(
         &path,
         u32::MAX,
         FileVersion::read(&path),
-        || opened.replace(true),
+        move || check.swap(true, Ordering::Relaxed),
         |_, _| panic!("已取消的预览不应产生图片"),
     )
     .unwrap();
-    assert!(opened.get());
+    assert!(opened.load(Ordering::Relaxed));
+}
+
+#[test]
+fn cancelling_after_open_stops_buffered_jpeg_decode() {
+    let path = fixture("color.jpg");
+    let source = Source::open(&path, || false).unwrap();
+    assert!(source.frames((u32::MAX, u32::MAX), || true).is_err());
+}
+
+#[test]
+fn cancelling_after_open_stops_further_reads() {
+    let path = fixture("color.bmp");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let check = cancelled.clone();
+    let source = Source::open(&path, move || check.load(Ordering::Relaxed)).unwrap();
+    cancelled.store(true, Ordering::Relaxed);
+    assert!(source.frames((u32::MAX, u32::MAX), || false).is_err());
+}
+
+#[test]
+fn cancelling_during_png_decode_discards_partial_pixels() {
+    use std::sync::atomic::AtomicUsize;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rows.png");
+    for image in [
+        DynamicImage::new_rgb8(64, 512),
+        DynamicImage::new_rgba8(64, 512),
+        DynamicImage::new_rgba16(64, 512),
+    ] {
+        image.save(&path).unwrap();
+        let input = input::open(&path, || false).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() <= input.capacity() as u64);
+        for side in [16, u32::MAX] {
+            let polls = Arc::new(AtomicUsize::new(0));
+            let check = polls.clone();
+            preview_versioned(
+                &path,
+                side,
+                FileVersion::read(&path),
+                move || check.fetch_add(1, Ordering::Relaxed) >= 16,
+                |_, _| panic!("行间取消后不应发送图片"),
+            )
+            .unwrap();
+            assert!(polls.load(Ordering::Relaxed) > 16);
+        }
+    }
 }
 
 #[test]
 fn cancelling_animation_stops_after_the_displayed_frame() {
     let path = fixture("color.gif");
-    let cancelled = std::cell::Cell::new(false);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let check = cancelled.clone();
     preview_versioned(
         &path,
         u32::MAX,
         FileVersion::read(&path),
-        || cancelled.get(),
+        move || check.load(Ordering::Relaxed),
         |_, _| {
-            assert!(!cancelled.replace(true), "已取消的动画不应再发送帧");
+            assert!(
+                !cancelled.swap(true, Ordering::Relaxed),
+                "已取消的动画不应再发送帧"
+            );
             true
         },
     )
     .unwrap();
-    assert!(cancelled.get());
+    assert!(cancelled.load(Ordering::Relaxed));
 }
 
 #[test]

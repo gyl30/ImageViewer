@@ -1,13 +1,11 @@
-use std::{fs::File, io::BufReader};
-
 use image::RgbaImage;
 use png::{BitDepth, ColorType};
 
-use super::{CORRUPT, MAX_BYTES, TOO_LARGE, expand_rgb8_in_place, read_error, rows};
+use super::{CORRUPT, Input, MAX_BYTES, TOO_LARGE, expand_rgb8_in_place, read_error, rows};
 
-pub(super) type Decoder = png::Reader<BufReader<File>>;
+pub(super) type Decoder = png::Reader<Input>;
 
-pub(super) fn open(input: BufReader<File>) -> Result<Decoder, String> {
+pub(super) fn open(input: Input) -> Result<Decoder, String> {
     let mut decoder = png::Decoder::new_with_limits(
         input,
         png::Limits {
@@ -22,6 +20,7 @@ pub(super) fn open(input: BufReader<File>) -> Result<Decoder, String> {
 pub(super) fn decode(
     mut decoder: Decoder,
     target: Option<(u32, u32)>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<RgbaImage, String> {
     let info = decoder.info();
     let (w, h) = info.size();
@@ -30,6 +29,13 @@ pub(super) fn decode(
         .filter(|&n| n <= MAX_BYTES as usize)
         .ok_or(TOO_LARGE)?;
     let (color, depth) = decoder.output_color_type();
+    let check = || {
+        if cancelled() {
+            Err("预览已取消")
+        } else {
+            Ok(())
+        }
+    };
     let sequential =
         !info.interlaced && info.animation_control.is_none() && info.frame_control.is_none();
     if sequential
@@ -37,6 +43,7 @@ pub(super) fn decode(
         && let Some(bounds) = rows::bounds((w, h), target, bytes / h as usize)
     {
         let output = rows::thumbnail((w, h), bounds, |row| {
+            check()?;
             let source = decoder.next_row().map_err(read_error)?.ok_or(CORRUPT)?;
             convert(source.data(), row, color, depth);
             Ok(())
@@ -47,8 +54,22 @@ pub(super) fn decode(
 
     if depth == BitDepth::Eight && matches!(color, ColorType::Rgb | ColorType::Rgba) {
         let mut output = RgbaImage::new(w, h);
-        decoder.next_frame(&mut output).map_err(read_error)?;
+        if sequential && h > 1 {
+            let pixels: &mut [u8] = &mut output;
+            let stride = bytes / h as usize;
+            for row in pixels[..bytes].chunks_exact_mut(stride) {
+                check()?;
+                decoder.read_row(row).map_err(read_error)?.ok_or(CORRUPT)?;
+            }
+            // 校验帧尾时仍用 read_row，避免 next_row 为此单独分配一行。
+            if decoder.read_row(pixels).map_err(read_error)?.is_some() {
+                return Err(CORRUPT.into());
+            }
+        } else {
+            decoder.next_frame(&mut output).map_err(read_error)?;
+        }
         if color == ColorType::Rgb {
+            check()?;
             expand_rgb8_in_place(&mut output);
         }
         return Ok(output);
@@ -57,6 +78,7 @@ pub(super) fn decode(
     if sequential && h > 1 {
         let mut output = RgbaImage::new(w, h);
         for row in output.chunks_exact_mut(w as usize * 4) {
+            check()?;
             let source = decoder.next_row().map_err(read_error)?.ok_or(CORRUPT)?;
             convert(source.data(), row, color, depth);
         }

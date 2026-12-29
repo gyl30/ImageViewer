@@ -1,16 +1,13 @@
 use super::{
-    CORRUPT, Decoder, Format, MAX_BYTES, Orientation, Source, TOO_LARGE, pdf, read_error, svg,
-    xbitmap,
+    CORRUPT, Decoder, Format, Input, MAX_BYTES, Orientation, Source, TOO_LARGE, pdf, read_error,
+    svg, xbitmap,
 };
-use std::{
-    fs::File,
-    io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
-};
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 
-pub(super) fn has_tga_footer(input: &mut BufReader<File>) -> std::io::Result<bool> {
+pub(super) fn has_tga_footer(input: &mut Input) -> std::io::Result<bool> {
     let header = input.fill_buf()?;
     if !matches!(header, [_, 0 | 1, 1 | 2 | 3 | 9 | 10 | 11, ..])
-        || input.get_ref().metadata()?.len() < 44
+        || input.get_ref().file.metadata()?.len() < 44
     {
         return Ok(false);
     }
@@ -20,7 +17,7 @@ pub(super) fn has_tga_footer(input: &mut BufReader<File>) -> std::io::Result<boo
     Ok(signature)
 }
 
-pub(super) fn open(ext: &str, mut input: BufReader<File>) -> Result<Source, String> {
+pub(super) fn open(ext: &str, mut input: Input) -> Result<Source, String> {
     let header = input.fill_buf().map_err(read_error)?;
     let ext = if header.starts_with(b"%PDF-") {
         "pdf"
