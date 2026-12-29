@@ -81,7 +81,10 @@ cargo run --locked -p imageviewer-gtk4
 cargo build --workspace --locked
 ```
 
-如果 iced 在 Linux 下重开预览时出现 WGPU 纹理错误，可用 `ICED_BACKEND=tiny-skia cargo run --locked -p imageviewer-iced` 临时改用 CPU 渲染。
+Linux 下，Iced 使用默认后端启动时，如果 wgpu 报告图集纹理失效或内存不足，会保留启动参数并改用软件渲染重试一次。
+已指定 `ICED_BACKEND` 或首个目标窗口开始绘制后，程序不会自动重启。如果重开预览时出现 WGPU 纹理错误，可用 `ICED_BACKEND=tiny-skia cargo run --locked -p imageviewer-iced` 临时改用 CPU 渲染。
+
+在 32 位 X11 窗口中，Mesa 23.2.1 的 llvmpipe Vulkan 驱动可能令 GPUI 只显示黑色。GPUI 检测到这一组合时会切换到 OpenGL 重试一次。
 
 每个界面在 `rust/<框架名>/` 中独立声明依赖。单独构建时无需安装其他 UI 框架或 Qt。
 五个界面共用 `rust/core/` 中的扫描、排序、解码、瀑布流布局、缩略图缓存和预览变换。
@@ -130,7 +133,8 @@ Iced、GPUI、GTK4 和 Slint 翻页时会短暂保留上一帧，直到目标图
 六个界面各自最多缓存 256 MiB 的静态预览图。Rust 在打开图片时还会将缓存限制在可用内存的八分之一以内，每两秒最多检查一次。无法读取内存信息时沿用 256 MiB 上限。
 相邻翻图后，程序可沿翻图方向预取一张静态图。Rust 的单张预取预算为当前缓存上限的四分之一。关闭预览或从图库选择“清空缓存”会释放预览缓存。
 预览按路径、文件大小和修改时间判断文件是否变化。如果覆盖文件时保留了大小和修改时间，请关闭预览再打开。
-egui 另有 128 MiB 的纹理缓存。GPUI 最多保留 8 张近期静态预览的闲置纹理，合计不超过 64 MiB。Iced 最多保留两张静态图的渲染资源，每张的原始像素不超过 64 MiB。
+egui 另有 128 MiB 的纹理缓存。GPUI 最多保留 8 张近期静态预览的闲置纹理，合计不超过 64 MiB。Iced 最多保留两份静图纹理，同一张图的不同分辨率分别计数。原始像素超过 64 MiB 的图片不进入这项缓存。
+Iced 预览大幅静图时，如果显示长边不超过 2048 个物理像素，会先将纹理长边缩至 2048 像素。放大或切换显示器后，显示长边超过这个值会恢复原始纹理。
 当前画面、渲染资源和解码临时内存会增加实际用量。
 
 六端支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
@@ -156,7 +160,6 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 构建 `build/ImageViewer` 和五个 Rust 调试程序后，在仓库根目录运行 `tools/ui-parity.sh`。
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。脚本还会在确认期间移走目标文件，检查失败提示是否阻止误翻图。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
-在 Xvfb 中，GPUI 测试关闭 Composite 扩展，使用 24 位窗口。Mesa 23.2.1 的 llvmpipe Vulkan 驱动在该环境的 32 位透明窗口中可能只显示黑色。此设置仅影响测试。
 安装 `python3-xlib` 后，可运行 `tools/ui-switch.sh` 检查 Iced 和 GPUI 在两张已缓存的图片间翻页时是否闪现背景色。脚本也接受可执行文件路径。
 运行 `tools/ui-playback.sh` 可验证预览菜单暂停计时和图库菜单操作目标。运行 `tools/ui-settings.sh` 可验证 Qt 与 egui 双向迁移设置。要检查其他界面，可执行 `tools/ui-settings.sh build/ImageViewer target/debug/imageviewer-iced` 等命令。
 运行 `tools/ui-formats.sh` 可对照单图格式、扩展名错误的 SVG、多图层 ICO、CUR 及带方向标记的 TIFF。脚本还会用八张 PNG 和 WebP 样图核对 EXIF 方向及四角颜色。需要 Qt 的图像格式和 SVG 插件。安装 Qt PDF 图像插件后，可设置 `CHECK_QT_PDF=1` 同时检查 Qt 的 PDF 首页。
