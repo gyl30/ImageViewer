@@ -10,6 +10,9 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QLocale>
+#include <QThread>
+#include <QThreadPool>
+#include <QtConcurrentMap>
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
 #endif
@@ -26,6 +29,34 @@ struct scanned_image
     qsizetype name_offset;
     qint64 sort_value;
 };
+
+QSize read_image_size(const QString& path)
+{
+    QFile file(path);
+    QIODevice::OpenMode flags = QIODevice::ReadOnly;
+#ifndef Q_OS_WIN
+    flags |= QIODevice::Unbuffered;
+#endif
+    if (!file.open(flags))
+    {
+        return {};
+    }
+#ifdef Q_OS_LINUX
+    // 这里只读元数据，避免为每个文件预读后续像素数据。
+    posix_fadvise(file.handle(), 0, 0, POSIX_FADV_RANDOM);
+#endif
+    QImageReader reader(&file);
+    QSize size = reader.size();
+    if (!size.isValid())
+    {
+        return {};
+    }
+    if (read_orientation(reader, path).swaps_axes)
+    {
+        size.transpose();
+    }
+    return size;
+}
 }
 
 file_scanner::file_scanner(QObject* parent) : QObject(parent) {}
@@ -99,6 +130,14 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
     }
     emit scan_prepared(scanned_images.size(), session_id);
 
+    QThreadPool pool;
+    pool.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, 4));
+    const auto read_size = [this, session_id](image_meta& image)
+    {
+        if (session_id != scan_generation_) { return; }
+        image.original_size = read_image_size(image.path);
+    };
+
     int total_count = 0;
     QList<image_meta> batch;
     batch.reserve(static_cast<int>(kEmitBatchSize));
@@ -113,41 +152,21 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         qsizetype end = std::min(i + kEmitBatchSize, scanned_images.size());
         for (qsizetype j = i; j < end; ++j)
         {
-            if (session_id != scan_generation_)
-            {
-                return;
-            }
-
-            QFile file(scanned_images[j].path);
-            QIODevice::OpenMode flags = QIODevice::ReadOnly;
-#ifndef Q_OS_WIN
-            flags |= QIODevice::Unbuffered;
-#endif
-            if (!file.open(flags))
-            {
-                continue;
-            }
-#ifdef Q_OS_LINUX
-            // 这里只读元数据，避免为每个文件预读后续像素数据。
-            posix_fadvise(file.handle(), 0, 0, POSIX_FADV_RANDOM);
-#endif
-            QImageReader reader(&file);
-            QSize size = reader.size();
-            if (!size.isValid())
-            {
-                continue;
-            }
-            if (read_orientation(reader, scanned_images[j].path).swaps_axes)
-            {
-                size.transpose();
-            }
-
-            batch.append({scanned_images[j].path, size});
-            total_count++;
+            batch.append({scanned_images[j].path, {}});
         }
+        if (batch.size() == kEmitBatchSize && pool.maxThreadCount() > 1)
+        {
+            QtConcurrent::blockingMap(&pool, batch, read_size);
+        }
+        else
+        {
+            for (auto& image : batch) { read_size(image); }
+        }
+        batch.removeIf([](const image_meta& image) { return !image.original_size.isValid(); });
 
         if (!batch.isEmpty() && session_id == scan_generation_)
         {
+            total_count += static_cast<int>(batch.size());
             emit images_scanned_batch(batch, session_id);
             batch.clear();
         }

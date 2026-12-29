@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include "file_scanner.h"
 #include "test_main.h"
 #include "waterfall_item.h"
 #include "waterfall_scene.h"
@@ -102,6 +103,7 @@ class gallery_test : public QObject
     Q_OBJECT
 
    private slots:
+    void scan_keeps_sizes_in_sorted_order();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
     void content_near_viewport_height_is_stable();
@@ -137,6 +139,40 @@ class gallery_test : public QObject
     void placement_is_independent_of_batches_data();
     void placement_is_independent_of_batches();
 };
+
+void gallery_test::scan_keeps_sizes_in_sorted_order()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QList<image_meta> expected;
+    for (int i = 0; i < 513; ++i)
+    {
+        const auto path = directory.filePath(QString("photo%1.png").arg(i));
+        if (i % 97 == 0)
+        {
+            QFile invalid(path);
+            QVERIFY(invalid.open(QIODevice::WriteOnly));
+            continue;
+        }
+        QImage image(1 + i % 19, 1 + i / 19, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(path));
+        expected.append({path, image.size()});
+    }
+
+    file_scanner scanner;
+    QList<image_meta> actual;
+    connect(&scanner, &file_scanner::images_scanned_batch, this,
+            [&](const QList<image_meta>& batch) { actual.append(batch); });
+    scanner.start_scan(directory.path(), scanner.stop_scan(), 0, true);
+    std::reverse(expected.begin(), expected.end());
+    QCOMPARE(actual.size(), expected.size());
+    for (qsizetype i = 0; i < expected.size(); ++i)
+    {
+        QCOMPARE(actual.at(i).path, expected.at(i).path);
+        QCOMPARE(actual.at(i).original_size, expected.at(i).original_size);
+    }
+}
 
 void gallery_test::context_menu_keeps_path_data()
 {
