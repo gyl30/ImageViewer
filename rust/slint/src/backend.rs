@@ -929,6 +929,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         dirty: Cell::new(true),
         clipboard: RefCell::default(),
     });
+    app.viewer.borrow_mut().enable_selection_prefetch();
     let mut gallery = Window::new(&app, false)?;
     let wake = gallery.screen.as_weak();
     app.viewer.borrow_mut().watch_updates(move || {

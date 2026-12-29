@@ -58,7 +58,7 @@ impl Viewer {
                     _ => return false,
                 };
                 if let Some(i) = self.layout.neighbor(self.selection, key, self.viewport) {
-                    self.select(i, SelectionScroll::Reveal);
+                    self.user_select(Some(i), Some(SelectionScroll::Reveal));
                 }
                 return true;
             }

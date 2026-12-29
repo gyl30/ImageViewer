@@ -194,6 +194,8 @@ pub struct Viewer {
     layout: Layout,
     viewport: Rect,
     selection: Option<usize>,
+    prefetch_selection: bool,
+    selection_due: Option<Instant>,
     menu_target: Option<usize>,
     selection_scroll: Option<SelectionScroll>,
     scroll_delta: f32,
@@ -225,6 +227,8 @@ impl Viewer {
             layout: Layout::default(),
             viewport: Rect::ZERO,
             selection: None,
+            prefetch_selection: false,
+            selection_due: None,
             menu_target: None,
             selection_scroll: None,
             scroll_delta: 0.,
@@ -385,8 +389,13 @@ impl Viewer {
         self.catalog.selection_detail(self.selection)
     }
 
+    pub fn enable_selection_prefetch(&mut self) {
+        self.prefetch_selection = true;
+    }
+
     pub fn busy(&self) -> bool {
         matches!(self.catalog.state, State::Scanning { .. })
+            || self.selection_due.is_some()
             || self.thumbs.busy()
             || self
                 .dialog()
@@ -408,6 +417,16 @@ impl Viewer {
     fn tick_at(&mut self, now: Instant, preview_menu_open: bool) -> Updates {
         *self.gallery_wake.lock().unwrap() = Some(self.wake.clone());
         let catalog = self.catalog.update();
+        if self
+            .selection_due
+            .take_if(|deadline| now >= *deadline)
+            .is_some()
+            && self.dialog.is_none()
+            && let Some(i) = self.selection
+            && let Some(photo) = self.catalog.photos().get(i)
+        {
+            self.decoder.prefetch_selection(&photo.path);
+        }
         let mut changed = Updates {
             gallery: catalog | self.thumbs.receive(Picture::thumbnail),
             preview: catalog && self.has_preview(),
@@ -445,11 +464,10 @@ impl Viewer {
     }
 
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
-        let photos = self.catalog.photos();
         let size = vec2((width - crate::layout::SCROLLBAR).max(1.), height.max(1.));
-        let viewport = self
-            .layout
-            .reflow(photos, self.viewport, size, self.selection);
+        let viewport =
+            self.layout
+                .reflow(self.catalog.photos(), self.viewport, size, self.selection);
         let mut scroll = viewport.top();
         if let (Some(mode), Some(i)) = (self.selection_scroll.take(), self.selection) {
             scroll = mode.offset(&self.layout, i, viewport);
@@ -461,8 +479,9 @@ impl Viewer {
             .selection
             .is_some_and(|i| !self.layout.cards[i].intersect(self.viewport).is_positive())
         {
-            self.selection = None;
+            self.set_selection(None, None);
         }
+        let photos = self.catalog.photos();
         let visible: Vec<_> = self.layout.visible(self.viewport).collect();
         self.thumbs.request(
             photos,
@@ -526,10 +545,9 @@ impl Viewer {
             p.last_frame = None;
             p.source.detach(std::mem::take(&mut self.catalog));
         }
-        self.selection = None;
+        self.set_selection(None, None);
         self.menu_target = None;
         self.viewport = Rect::ZERO;
-        self.selection_scroll = None;
         self.scroll_delta = 0.;
         self.layout = Layout::default();
         self.thumbs.reset();
@@ -559,13 +577,24 @@ impl Viewer {
         }
     }
 
-    fn select(&mut self, i: usize, scroll: SelectionScroll) {
-        if i >= self.catalog.photos().len() {
-            return;
+    fn set_selection(&mut self, target: Option<usize>, scroll: Option<SelectionScroll>) {
+        if target != self.selection {
+            self.selection = target;
+            self.selection_due = None;
+            self.decoder.cancel_selection();
         }
-        self.selection = Some(i);
-        self.selection_scroll = Some(scroll);
-        self.scroll_delta = 0.;
+        self.selection_scroll = scroll;
+        if self.selection_scroll.is_some() {
+            self.scroll_delta = 0.;
+        }
+    }
+
+    fn user_select(&mut self, target: Option<usize>, scroll: Option<SelectionScroll>) {
+        let changed = target != self.selection;
+        self.set_selection(target, scroll);
+        if changed && self.prefetch_selection && !self.has_preview() && target.is_some() {
+            self.selection_due = Some(Instant::now() + Duration::from_millis(40));
+        }
     }
 
     fn show(&mut self, source: Source, i: usize, activate: bool) {
@@ -573,7 +602,9 @@ impl Viewer {
             return;
         }
         if let Some(index) = source.gallery_index(&self.catalog, i) {
-            self.select(index, SelectionScroll::Center);
+            self.set_selection(Some(index), Some(SelectionScroll::Center));
+        } else {
+            self.decoder.cancel_selection();
         }
         let adjacent = self
             .preview
@@ -584,6 +615,8 @@ impl Viewer {
         let frames = self
             .decoder
             .start(source.path(&self.catalog, i), adjacent, move || wake());
+        self.selection_due = None;
+        self.decoder.release_selection();
         let mut next = Preview::new(source, i, frames);
         if let Some(p) = &mut self.preview {
             next.continue_from(p, activate);
@@ -607,9 +640,9 @@ impl Viewer {
             self.menu_target = None;
             self.layout.removed(i, self.viewport, self.selection);
             if self.selection == Some(i) {
-                self.selection = None;
+                self.set_selection(None, None);
                 if let Some(last) = self.catalog.photos().len().checked_sub(1) {
-                    self.select(i.min(last), SelectionScroll::Reveal);
+                    self.set_selection(Some(i.min(last)), Some(SelectionScroll::Reveal));
                 }
             } else if let Some(s) = &mut self.selection
                 && *s > i
@@ -690,6 +723,7 @@ impl Viewer {
                     p.last_frame = None;
                 }
                 self.thumbs.clear();
+                self.selection_due = None;
                 self.decoder.clear();
                 self.notice = Some(Notice::cache_cleared());
             }
@@ -697,8 +731,7 @@ impl Viewer {
             Respond(alternate) => self.respond(alternate),
             Select(target) => {
                 if target.is_none_or(|i| i < self.catalog.photos().len()) {
-                    self.selection = target;
-                    self.selection_scroll = None;
+                    self.user_select(target, None);
                 }
             }
             Preview(i) => self.show(Source::Gallery, i, true),
@@ -714,7 +747,7 @@ impl Viewer {
             RevealPath(path) => platform::reveal(path),
             TrashPath(path) => {
                 if let Some(i) = self.catalog.index(&path) {
-                    self.select(i, SelectionScroll::Reveal);
+                    self.set_selection(Some(i), Some(SelectionScroll::Reveal));
                     self.dialog = Some(Dialog::trash(false, path));
                 }
             }
@@ -728,6 +761,7 @@ impl Viewer {
                 window.fullscreen = !window.fullscreen;
             }
             Close => {
+                self.selection_due = None;
                 if self.dialog.as_ref().is_some_and(|d| d.preview) {
                     self.dialog = None;
                 }

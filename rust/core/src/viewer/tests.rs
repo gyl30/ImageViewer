@@ -31,6 +31,34 @@ fn gallery() -> Viewer {
 }
 
 #[test]
+fn only_a_stable_gallery_selection_requests_an_early_preview() {
+    let mut v = gallery();
+    wait_for(&mut v, |v| !v.busy());
+    v.dispatch(Select(Some(0)));
+    assert!(!v.busy());
+    v.dispatch(Select(None));
+    v.enable_selection_prefetch();
+    assert!(!v.busy());
+    let start = Instant::now();
+    assert!(v.key("home", false, false, false, false));
+    v.tick_at(start + Duration::from_millis(20), false);
+    assert!(v.busy());
+    v.dispatch(Select(None));
+    assert!(!v.busy());
+    v.dispatch(Select(Some(3)));
+    assert!(v.busy());
+    v.tick_at(Instant::now() + Duration::from_millis(50), false);
+    assert!(!v.busy());
+    assert!(!v.has_preview());
+    assert!(v.key("enter", false, false, false, false));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    assert_eq!(
+        v.current(true),
+        Some(fixtures().join("color.png").as_path())
+    );
+}
+
+#[test]
 fn gallery_scan_and_thumbnails_finish_without_polling() {
     let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
     viewer.dispatch(Open(fixtures()));

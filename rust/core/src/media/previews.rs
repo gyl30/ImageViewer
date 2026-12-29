@@ -194,6 +194,7 @@ impl InFlight {
 
 struct Prefetch {
     path: PathBuf,
+    selected: bool,
     active: Weak<OnceLock<FileVersion>>,
     cache: Weak<Mutex<Cache>>,
     slot: PrefetchSlot,
@@ -207,6 +208,9 @@ impl Prefetch {
         let budget = {
             let cache = self.cache.upgrade()?;
             let mut cache = cache.lock().unwrap();
+            if self.selected {
+                cache.refresh_budget(Instant::now(), available_memory);
+            }
             if cache.get(path, version).is_some() {
                 return None;
             }
@@ -256,6 +260,7 @@ pub struct PreviewDecoder {
     prefetch: SyncSender<Prefetch>,
     cache: Arc<Mutex<Cache>>,
     slot: PrefetchSlot,
+    selection: Option<Arc<OnceLock<FileVersion>>>,
 }
 
 impl PreviewDecoder {
@@ -273,10 +278,36 @@ impl PreviewDecoder {
             prefetch,
             cache: Arc::new(Mutex::new(Cache::new(CACHE_BYTES))),
             slot: PrefetchSlot::default(),
+            selection: None,
         })
     }
 
+    pub(crate) fn prefetch_selection(&mut self, path: &Path) {
+        let active = Arc::new(OnceLock::new());
+        let request = Prefetch {
+            path: path.to_owned(),
+            selected: true,
+            active: Arc::downgrade(&active),
+            cache: Arc::downgrade(&self.cache),
+            slot: self.slot.clone(),
+        };
+        if self.prefetch.try_send(request).is_ok() {
+            self.selection = Some(active);
+        }
+    }
+
+    pub(crate) fn cancel_selection(&mut self) {
+        if self.selection.is_some() {
+            self.clear();
+        }
+    }
+
+    pub(crate) fn release_selection(&mut self) {
+        self.selection = None;
+    }
+
     pub fn clear(&mut self) {
+        self.selection = None;
         self.cache = Arc::new(Mutex::new(Cache::new(CACHE_BYTES)));
         InFlight::finish(&self.slot, false);
         self.slot = PrefetchSlot::default();
@@ -299,6 +330,7 @@ impl PreviewDecoder {
         let cache = Arc::downgrade(&self.cache);
         let active = Arc::new(OnceLock::new());
         let next = adjacent.map(|path| Prefetch {
+            selected: false,
             path: path.to_owned(),
             active: Arc::downgrade(&active),
             cache: cache.clone(),
@@ -313,6 +345,7 @@ impl PreviewDecoder {
                 cache.refresh_budget(Instant::now(), available_memory);
                 (cache.limit, version.and_then(|v| cache.get(&path, v)))
             });
+            let readable = |_: &SharedFrame| std::fs::File::open(&path).is_ok();
             let mut next = next;
             let mut show = |frame: SharedFrame| {
                 let prefetch_allowed = frame.delay.is_none() && frame.pixels.len() <= limit / 2;
@@ -325,7 +358,7 @@ impl PreviewDecoder {
                 }
                 sent
             };
-            if let Some(frame) = hit {
+            if let Some(frame) = hit.filter(readable) {
                 show(frame);
                 return;
             }
@@ -346,7 +379,9 @@ impl PreviewDecoder {
                 version = FileVersion::read(&path);
                 if cache_valid
                     && let Some(cache) = cache.upgrade()
-                    && let Some(frame) = version.and_then(|v| cache.lock().unwrap().get(&path, v))
+                    && let Some(frame) = version
+                        .and_then(|v| cache.lock().unwrap().get(&path, v))
+                        .filter(readable)
                 {
                     show(frame);
                     return;
@@ -468,6 +503,7 @@ mod tests {
         let load = |name: &str, token: Weak<OnceLock<FileVersion>>| {
             let path = fixture(name);
             Prefetch {
+                selected: false,
                 path: path.clone(),
                 active: token,
                 cache: Arc::downgrade(&cache),
@@ -514,6 +550,49 @@ mod tests {
             .recv_timeout(TIMEOUT)
             .unwrap()
             .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_selection_stays_hidden_when_returning_from_another_preview() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        fs::copy(fixture("color.png"), &path).unwrap();
+        let version = FileVersion::read(&path).unwrap();
+        let mut decoder = PreviewDecoder::new().unwrap();
+        decoder.prefetch_selection(&path);
+        let deadline = Instant::now() + TIMEOUT;
+        while decoder.cache.lock().unwrap().get(&path, version).is_none() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&path).is_ok() {
+            return;
+        }
+        for _ in 0..2 {
+            let stream = decoder.start(&path, None, || {});
+            decoder.release_selection();
+            let result = stream
+                .frames
+                .as_ref()
+                .unwrap()
+                .messages
+                .recv_timeout(TIMEOUT)
+                .unwrap();
+            assert!(result.is_err());
+            let other = decoder.start(&fixture("color.bmp"), None, || {});
+            assert_eq!(receive(&other).pixels.dimensions(), (128, 96));
+        }
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            receive(&decoder.start(&path, None, || {}))
+                .pixels
+                .dimensions(),
+            (128, 96)
+        );
     }
 
     #[test]
