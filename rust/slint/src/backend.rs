@@ -717,6 +717,12 @@ impl Window {
                 };
                 if let Some(picture) = c.image {
                     tile.pixels = self.images.remove(&picture.id).unwrap_or_else(|| {
+                        if self.preview && picture.still {
+                            // Slint 在 X11 上默认等一个刷新周期，翻图首帧直接排入本轮重绘。
+                            self.screen
+                                .window()
+                                .with_winit_window(|w| w.request_redraw());
+                        }
                         let rgba = &picture.pixels;
                         Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
                             rgba.as_raw(),
