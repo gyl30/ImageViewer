@@ -36,7 +36,7 @@ proptest! {
             frames.len() < 2
         }).map_err(TestCaseError::fail)?;
         prop_assert_eq!(frames.len(), 1);
-        let frame = &frames[0];
+        let frame = frames.pop().unwrap();
         prop_assert!(frame.status.starts_with(&filename));
         prop_assert!(frame.delay.is_none());
         prop_assert_eq!(frame.pixels.dimensions(), (width, height));
@@ -46,6 +46,9 @@ proptest! {
         }
         if width <= max_width && height <= max_height {
             prop_assert_eq!(&thumb, &frame.pixels);
+        } else if format == ImageFormat::Png {
+            let reference = image::DynamicImage::ImageRgba8(frame.pixels);
+            prop_assert_eq!(thumb, reference.thumbnail(max_width, max_height).into_rgba8());
         }
 
         // 限制预览长边后检查真实输出，不能只验证原尺寸解码。

@@ -103,6 +103,20 @@ fn png_previews_and_thumbnails_match_resizing_decoded_rgba() {
 }
 
 #[test]
+fn tiny_png_thumbnail_matches_two_stage_reduction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wide.png");
+    let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(1040, 16, |x, _| {
+        let red = u8::from(x < 640 && x % 16 < 8);
+        image::Rgba([red, 0, 0, 255])
+    }));
+    image.save(&path).unwrap();
+    let expected = image.thumbnail(65, 1).thumbnail(1, 1).into_rgba8();
+    assert_ne!(expected, image.thumbnail(1, 1).into_rgba8());
+    assert_eq!(thumbnail(&path, 1, 1), Some(expected));
+}
+
+#[test]
 fn truncated_png_never_emits_a_partial_frame() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("partial.png");

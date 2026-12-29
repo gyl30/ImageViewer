@@ -13,11 +13,18 @@ fn spans(source: u32, output: u32) -> impl Iterator<Item = Range<usize>> + Clone
     })
 }
 
-pub(super) fn fits((width, height): (u32, u32), target: (u32, u32), source_bytes: usize) -> bool {
+pub(super) fn bounds(
+    (width, height): (u32, u32),
+    target: (u32, u32),
+    source_bytes: usize,
+) -> Option<(u32, u32)> {
+    let target = super::intermediate_size((width, height), target).unwrap_or(target);
     let input = u64::from(width) * 4;
     let sums = u64::from(width.min(target.0)) * size_of::<[u64; 4]>() as u64;
     // f32 只能逐个表示不超过 2²⁴ 的整像素坐标。
-    width.max(height) <= (1 << 24) && source_bytes as u64 + input + sums < input * u64::from(height)
+    (width.max(height) <= (1 << 24)
+        && source_bytes as u64 + input + sums < input * u64::from(height))
+    .then_some(target)
 }
 
 pub(super) fn thumbnail(

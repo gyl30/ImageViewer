@@ -256,9 +256,8 @@ impl Source {
             _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),
             Decoder::Png(decoder) => {
                 let resize = (self.orientation == Orientation::NoTransforms
-                    && (self.size.0 > target.0 || self.size.1 > target.1)
-                    && !extreme_reduction(self.size, target))
-                .then_some(target);
+                    && (self.size.0 > target.0 || self.size.1 > target.1))
+                    .then_some(target);
                 single(png_reader::decode(*decoder, resize)?)
             }
             Decoder::Pixels(image) => single(image),
@@ -270,20 +269,26 @@ impl Source {
             let delay = frame.delay();
             let mut image = DynamicImage::ImageRgba8(frame.into_buffer());
             image.apply_orientation(self.orientation);
-            // thumbnail 用 u32 累加像素，极端缩小时先降低采样范围。
-            if extreme_reduction((image.width(), image.height()), target) {
-                image = image.thumbnail(image.width().div_ceil(16), image.height().div_ceil(16));
+            if let Some((w, h)) = intermediate_size((image.width(), image.height()), target) {
+                image = image.thumbnail(w, h);
             }
-            if image.width() > target.0 || image.height() > target.1 {
-                image = image.thumbnail(target.0, target.1);
-            }
+            let image = fit(image, target);
             Ok(image::Frame::from_parts(image.into_rgba8(), 0, 0, delay))
         }))))
     }
 }
 
-fn extreme_reduction(size: (u32, u32), target: (u32, u32)) -> bool {
-    size.0 / target.0 > 1024 || size.1 / target.1 > 1024
+// image::thumbnail 用 u32 累加像素，极端缩小时先降低采样范围。
+fn intermediate_size((w, h): (u32, u32), target: (u32, u32)) -> Option<(u32, u32)> {
+    (w / target.0 > 1024 || h / target.1 > 1024).then(|| (w.div_ceil(16), h.div_ceil(16)))
+}
+
+fn fit(image: DynamicImage, (w, h): (u32, u32)) -> DynamicImage {
+    if image.width() > w || image.height() > h {
+        image.thumbnail(w, h)
+    } else {
+        image
+    }
 }
 
 fn decode_still(decoder: Box<dyn ImageDecoder>) -> Result<RgbaImage, String> {

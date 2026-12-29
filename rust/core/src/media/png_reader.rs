@@ -34,15 +34,15 @@ pub(super) fn decode(
         !info.interlaced && info.animation_control.is_none() && info.frame_control.is_none();
     if sequential
         && let Some(target) = target
-        && rows::fits((w, h), target, bytes / h as usize)
+        && let Some(bounds) = rows::bounds((w, h), target, bytes / h as usize)
     {
-        let output = rows::thumbnail((w, h), target, |row| {
+        let output = rows::thumbnail((w, h), bounds, |row| {
             let source = decoder.next_row().map_err(read_error)?.ok_or(CORRUPT)?;
             convert(source.data(), row, color, depth);
             Ok(())
         })?;
         finish(&mut decoder)?;
-        return Ok(output);
+        return Ok(super::fit(image::DynamicImage::ImageRgba8(output), target).into_rgba8());
     }
 
     if depth == BitDepth::Eight && matches!(color, ColorType::Rgb | ColorType::Rgba) {
