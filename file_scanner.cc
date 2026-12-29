@@ -111,7 +111,7 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
 
-    std::sort(scanned_images.begin(), scanned_images.end(), [&](const scanned_image& a, const scanned_image& b)
+    const auto less = [&](const scanned_image& a, const scanned_image& b)
     {
         if (a.sort_value != b.sort_value)
         {
@@ -122,7 +122,13 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         // 在区分大小写的文件系统上，两个不同目录可能仅大小写不同。
         if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseSensitive); }
         return descending ? cmp > 0 : cmp < 0;
-    });
+    };
+    const auto first_end = scanned_images.begin() + std::min(kEmitBatchSize, scanned_images.size());
+    if (first_end != scanned_images.end())
+    {
+        std::nth_element(scanned_images.begin(), first_end, scanned_images.end(), less);
+    }
+    std::sort(scanned_images.begin(), first_end, less);
 
     if (session_id != scan_generation_)
     {
@@ -149,6 +155,10 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
             return;
         }
 
+        if (i == kEmitBatchSize)
+        {
+            std::sort(first_end, scanned_images.end(), less);
+        }
         qsizetype end = std::min(i + kEmitBatchSize, scanned_images.size());
         for (qsizetype j = i; j < end; ++j)
         {

@@ -1,5 +1,7 @@
 #include <QScrollBar>
+#include <QScreen>
 #include <QResizeEvent>
+#include <algorithm>
 #include "waterfall_view.h"
 #include "waterfall_scene.h"
 
@@ -80,7 +82,10 @@ void waterfall_view::check_visible_area()
     {
         return;
     }
-    next_viewport_update_.setRemainingTime(16);
+    const auto* display = screen();
+    const qreal rate = display ? display->refreshRate() : 0;
+    const int interval = rate > 60 ? std::clamp(qRound(1000 / rate), 4, 16) : 16;
+    next_viewport_update_.setRemainingTime(interval);
     const QRect view_rect = viewport()->rect();
     QRectF scene_rect = mapToScene(view_rect).boundingRect();
     wf_scene->update_viewport(scene_rect);

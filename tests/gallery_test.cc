@@ -104,6 +104,7 @@ class gallery_test : public QObject
 
    private slots:
     void scan_keeps_sizes_in_sorted_order();
+    void scroll_burst_loads_only_final_viewport();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
     void content_near_viewport_height_is_stable();
@@ -145,7 +146,7 @@ void gallery_test::scan_keeps_sizes_in_sorted_order()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     QList<image_meta> expected;
-    for (int i = 0; i < 513; ++i)
+    for (int i = 0; i < 1013; ++i)
     {
         const auto path = directory.filePath(QString("photo%1.png").arg(i));
         if (i % 97 == 0)
@@ -162,9 +163,29 @@ void gallery_test::scan_keeps_sizes_in_sorted_order()
 
     file_scanner scanner;
     QList<image_meta> actual;
+    QSignalSpy finished(&scanner, &file_scanner::scan_finished);
+    const int cancelled = scanner.stop_scan();
     connect(&scanner, &file_scanner::images_scanned_batch, this,
-            [&](const QList<image_meta>& batch) { actual.append(batch); });
+            [&](const QList<image_meta>& batch, int session)
+    {
+        if (session == cancelled)
+        {
+            QVERIFY(actual.isEmpty());
+            scanner.stop_scan();
+        }
+        actual.append(batch);
+    });
+    scanner.start_scan(directory.path(), cancelled, 0, false);
+    QVERIFY(finished.isEmpty());
+    QVERIFY(!actual.isEmpty() && actual.size() < expected.size());
+    for (qsizetype i = 0; i < actual.size(); ++i)
+    {
+        QCOMPARE(actual.at(i).path, expected.at(i).path);
+    }
+    actual.clear();
     scanner.start_scan(directory.path(), scanner.stop_scan(), 0, true);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished.first().first().toInt(), expected.size());
     std::reverse(expected.begin(), expected.end());
     QCOMPARE(actual.size(), expected.size());
     for (qsizetype i = 0; i < expected.size(); ++i)
@@ -172,6 +193,35 @@ void gallery_test::scan_keeps_sizes_in_sorted_order()
         QCOMPARE(actual.at(i).path, expected.at(i).path);
         QCOMPARE(actual.at(i).original_size, expected.at(i).original_size);
     }
+}
+
+void gallery_test::scroll_burst_loads_only_final_viewport()
+{
+    waterfall_scene scene;
+    waterfall_view view;
+    view.setScene(&scene);
+    view.resize(500, 600);
+    view.show();
+    scene.add_images(make_images(0, 1000));
+    scene.layout_models(view.viewport()->width());
+    auto* bar = view.verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > view.height());
+
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    for (int step = 1; step <= 32; ++step)
+    {
+        bar->setValue(bar->maximum() * step / 32);
+    }
+    QTRY_COMPARE(requests.size(), 1);
+    auto cards = visible_cards(scene);
+    QVERIFY(!cards.isEmpty());
+    for (const auto& task : all_tasks(requests))
+    {
+        auto* card = cards.take(task.path);
+        QVERIFY(card != nullptr);
+        QVERIFY(card->sceneBoundingRect().intersects(visible_rect(view)));
+    }
+    QVERIFY(cards.isEmpty());
 }
 
 void gallery_test::context_menu_keeps_path_data()
