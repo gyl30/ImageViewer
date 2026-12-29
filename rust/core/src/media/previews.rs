@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        mpsc::{self, SyncSender, TryRecvError},
+        mpsc::{self, Receiver, Sender, SyncSender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -99,6 +99,7 @@ impl Cache {
 pub struct PreviewStream {
     frames: Option<Results<Result<SharedFrame, String>>>,
     loading: Arc<OnceLock<FileVersion>>,
+    _prefetch_wait_sender: Option<Arc<Sender<bool>>>,
 }
 
 impl PreviewStream {
@@ -123,10 +124,79 @@ impl PreviewStream {
     }
 }
 
+type PrefetchSlot = Arc<Mutex<Option<InFlight>>>;
+
+struct InFlight {
+    path: PathBuf,
+    version: FileVersion,
+    active: Weak<OnceLock<FileVersion>>,
+    waiters: Vec<Weak<Sender<bool>>>,
+}
+
+struct PrefetchRegistration(PrefetchSlot);
+
+impl Drop for PrefetchRegistration {
+    fn drop(&mut self) {
+        InFlight::finish(&self.0, true);
+    }
+}
+
+struct PrefetchClaim {
+    version: FileVersion,
+    done: Receiver<bool>,
+    _prefetch_keepalive: Arc<OnceLock<FileVersion>>,
+}
+
+impl InFlight {
+    fn register(
+        slot: &PrefetchSlot,
+        path: &Path,
+        version: FileVersion,
+        active: &Weak<OnceLock<FileVersion>>,
+    ) -> PrefetchRegistration {
+        *slot.lock().unwrap() = Some(Self {
+            path: path.to_owned(),
+            version,
+            active: active.clone(),
+            waiters: Vec::new(),
+        });
+        PrefetchRegistration(slot.clone())
+    }
+
+    fn claim(&mut self, path: &Path) -> Option<(PrefetchClaim, Arc<Sender<bool>>)> {
+        if self.path != path {
+            return None;
+        }
+        let active = self.active.upgrade()?;
+        let (tx, done) = mpsc::channel();
+        let tx = Arc::new(tx);
+        self.waiters.retain(|tx| tx.strong_count() > 0);
+        self.waiters.push(Arc::downgrade(&tx));
+        Some((
+            PrefetchClaim {
+                version: self.version,
+                done,
+                _prefetch_keepalive: active,
+            },
+            tx,
+        ))
+    }
+
+    fn finish(slot: &PrefetchSlot, cache_valid: bool) {
+        let job = slot.lock().unwrap().take();
+        if let Some(job) = job {
+            for tx in job.waiters.iter().filter_map(Weak::upgrade) {
+                let _ = tx.send(cache_valid);
+            }
+        }
+    }
+}
+
 struct Prefetch {
     path: PathBuf,
     active: Weak<OnceLock<FileVersion>>,
     cache: Weak<Mutex<Cache>>,
+    slot: PrefetchSlot,
 }
 
 impl Prefetch {
@@ -157,6 +227,7 @@ impl Prefetch {
         ) {
             return None;
         }
+        let _registration = InFlight::register(&self.slot, path, version, &self.active);
         let source = Source::from_input(path, input).ok()?;
         let (w, h) = source.size;
         if matches!(source.decoder, Decoder::Animation(..))
@@ -184,11 +255,12 @@ pub struct PreviewDecoder {
     worker: Worker,
     prefetch: SyncSender<Prefetch>,
     cache: Arc<Mutex<Cache>>,
+    slot: PrefetchSlot,
 }
 
 impl PreviewDecoder {
     pub fn new() -> io::Result<Self> {
-        let (prefetch, rx) = mpsc::sync_channel::<Prefetch>(0);
+        let (prefetch, rx) = mpsc::sync_channel::<Prefetch>(1);
         thread::Builder::new()
             .name("prefetch".into())
             .spawn(move || {
@@ -200,11 +272,14 @@ impl PreviewDecoder {
             worker: Worker::new("preview")?,
             prefetch,
             cache: Arc::new(Mutex::new(Cache::new(CACHE_BYTES))),
+            slot: PrefetchSlot::default(),
         })
     }
 
     pub fn clear(&mut self) {
         self.cache = Arc::new(Mutex::new(Cache::new(CACHE_BYTES)));
+        InFlight::finish(&self.slot, false);
+        self.slot = PrefetchSlot::default();
     }
 
     pub fn start(
@@ -214,17 +289,25 @@ impl PreviewDecoder {
         wake: impl Fn() + Clone + Send + 'static,
     ) -> PreviewStream {
         let path = path.to_owned();
+        let (claim, wait_sender) = self
+            .slot
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|job| job.claim(&path))
+            .unzip();
         let cache = Arc::downgrade(&self.cache);
         let active = Arc::new(OnceLock::new());
         let next = adjacent.map(|path| Prefetch {
             path: path.to_owned(),
             active: Arc::downgrade(&active),
             cache: cache.clone(),
+            slot: self.slot.clone(),
         });
         let prefetch = self.prefetch.clone();
         let loading = Arc::downgrade(&active);
         let frames = self.worker.start(wake.clone(), move |_, send| {
-            let version = FileVersion::read(&path);
+            let mut version = FileVersion::read(&path);
             let (limit, hit) = cache.upgrade().map_or((0, None), |cache| {
                 let mut cache = cache.lock().unwrap();
                 cache.refresh_budget(Instant::now(), available_memory);
@@ -251,6 +334,24 @@ impl PreviewDecoder {
                 wake();
             }
             let cancelled = move || loading.strong_count() == 0;
+            if let Some(claim) = claim
+                && version == Some(claim.version)
+            {
+                let Ok(cache_valid) = claim.done.recv() else {
+                    return;
+                };
+                if cancelled() {
+                    return;
+                }
+                version = FileVersion::read(&path);
+                if cache_valid
+                    && let Some(cache) = cache.upgrade()
+                    && let Some(frame) = version.and_then(|v| cache.lock().unwrap().get(&path, v))
+                {
+                    show(frame);
+                    return;
+                }
+            }
             let result = preview_versioned(
                 &path,
                 u32::MAX,
@@ -279,6 +380,7 @@ impl PreviewDecoder {
         PreviewStream {
             frames: Some(frames),
             loading: active,
+            _prefetch_wait_sender: wait_sender,
         }
     }
 }
@@ -353,18 +455,23 @@ mod tests {
         assert!(cache.get(a, version).is_some());
     }
 
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/release/fixtures")
+            .join(name)
+    }
+
     #[test]
     fn only_active_static_prefetch_is_reusable() {
         let cache = Arc::new(Mutex::new(Cache::new(CACHE_BYTES)));
         let active = Arc::new(OnceLock::new());
         let load = |name: &str, token: Weak<OnceLock<FileVersion>>| {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tools/release/fixtures")
-                .join(name);
+            let path = fixture(name);
             Prefetch {
                 path: path.clone(),
                 active: token,
                 cache: Arc::downgrade(&cache),
+                slot: PrefetchSlot::default(),
             }
             .run();
             let version = FileVersion::read(&path).unwrap();
@@ -378,5 +485,123 @@ mod tests {
         cache.lock().unwrap().limit = CACHE_BYTES;
         let frame = load("color.png", Arc::downgrade(&active)).unwrap();
         assert_eq!(frame.pixels.dimensions(), (128, 96));
+    }
+
+    const TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn open_during_prefetch(
+        decoder: &PreviewDecoder,
+        path: &Path,
+        version: FileVersion,
+    ) -> (PrefetchRegistration, PreviewStream) {
+        let active = Arc::new(OnceLock::new());
+        let job = InFlight::register(&decoder.slot, path, version, &Arc::downgrade(&active));
+        let (tx, rx) = mpsc::channel();
+        let stream = decoder.start(path, None, move || {
+            let _ = tx.send(());
+        });
+        drop(active);
+        rx.recv_timeout(TIMEOUT).unwrap();
+        (job, stream)
+    }
+
+    fn receive(stream: &PreviewStream) -> SharedFrame {
+        stream
+            .frames
+            .as_ref()
+            .unwrap()
+            .messages
+            .recv_timeout(TIMEOUT)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn opening_the_prefetched_version_reuses_the_same_pixels() {
+        let decoder = PreviewDecoder::new().unwrap();
+        let path = fixture("color.png");
+        let version = FileVersion::read(&path).unwrap();
+        let (job, stream) = open_during_prefetch(&decoder, &path, version);
+        assert!(
+            decoder
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .active
+                .upgrade()
+                .is_some()
+        );
+        let prefetched = frame(2);
+        decoder
+            .cache
+            .lock()
+            .unwrap()
+            .insert(path, version, prefetched.clone());
+        drop(job);
+        assert!(Arc::ptr_eq(&receive(&stream).pixels, &prefetched.pixels));
+    }
+
+    #[test]
+    fn unsuccessful_prefetch_falls_back_to_loading_the_file() {
+        let decoder = PreviewDecoder::new().unwrap();
+        let path = fixture("color.png");
+        let (job, stream) =
+            open_during_prefetch(&decoder, &path, FileVersion::read(&path).unwrap());
+        drop(job);
+        assert_eq!(receive(&stream).pixels.dimensions(), (128, 96));
+    }
+
+    #[test]
+    fn changed_file_bypasses_an_older_prefetch() {
+        let decoder = PreviewDecoder::new().unwrap();
+        let path = fixture("color.png");
+        let mut old = FileVersion::read(&path).unwrap();
+        old.bytes += 1;
+        let (_job, stream) = open_during_prefetch(&decoder, &path, old);
+        assert_eq!(receive(&stream).pixels.dimensions(), (128, 96));
+    }
+
+    #[test]
+    fn replacing_a_file_while_waiting_discards_the_old_pixels() {
+        let decoder = PreviewDecoder::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.png");
+        std::fs::copy(fixture("color.png"), &path).unwrap();
+        let version = FileVersion::read(&path).unwrap();
+        let (job, stream) = open_during_prefetch(&decoder, &path, version);
+        decoder
+            .cache
+            .lock()
+            .unwrap()
+            .insert(path.clone(), version, frame(2));
+        RgbaImage::new(5, 3).save(&path).unwrap();
+        drop(job);
+        assert_eq!(receive(&stream).pixels.dimensions(), (5, 3));
+    }
+
+    #[test]
+    fn dropping_a_waiting_stream_unblocks_the_next_path() {
+        let decoder = PreviewDecoder::new().unwrap();
+        let path = fixture("color.png");
+        let (_job, stream) =
+            open_during_prefetch(&decoder, &path, FileVersion::read(&path).unwrap());
+        let next = decoder.start(&fixture("color.bmp"), None, || {});
+        drop(stream);
+        assert_eq!(receive(&next).pixels.dimensions(), (128, 96));
+    }
+
+    #[test]
+    fn clearing_during_prefetch_releases_the_waiter_without_reusing_the_cache() {
+        let mut decoder = PreviewDecoder::new().unwrap();
+        let path = fixture("color.png");
+        let version = FileVersion::read(&path).unwrap();
+        let (_job, stream) = open_during_prefetch(&decoder, &path, version);
+        let old_cache = decoder.cache.clone();
+        old_cache.lock().unwrap().insert(path, version, frame(2));
+        decoder.clear();
+        assert_eq!(receive(&stream).pixels.dimensions(), (128, 96));
+        assert!(decoder.cache.lock().unwrap().entries.is_empty());
     }
 }
