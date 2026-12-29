@@ -24,7 +24,6 @@
 #include <QTextOption>
 #include <QMouseEvent>
 #include <QMovie>
-#include <QSettings>
 #include <QStatusBar>
 #include <QTimer>
 #include "capture_info.h"
@@ -374,30 +373,32 @@ void image_viewer_window::remove_image_path(const QString& path)
 
 void image_viewer_window::load_settings()
 {
-    QSettings settings("gyl30", "ImageViewer");
-    if (!restoreGeometry(settings.value("viewer_window/geometry").toByteArray()))
+    if (!restoreGeometry(settings_.value("viewer_window/geometry").toByteArray()))
     {
         resize(1200, 800);
     }
-    const int saved_view_mode = settings.value("viewer_window/view_mode", static_cast<int>(view_mode::fit_window)).toInt();
+    const int saved_view_mode = settings_.value("viewer_window/view_mode", static_cast<int>(view_mode::fit_window)).toInt();
     current_view_mode_ = saved_view_mode == static_cast<int>(view_mode::actual_size) ||
                          saved_view_mode == static_cast<int>(view_mode::fit_width)
                              ? static_cast<view_mode>(saved_view_mode)
                              : view_mode::fit_window;
-    const int interval = settings.value("viewer_window/slideshow_interval_ms", kDefaultSlideshowIntervalMs).toInt();
+    const int interval = settings_.value("viewer_window/slideshow_interval_ms", kDefaultSlideshowIntervalMs).toInt();
     const bool valid = interval >= kMinSlideshowIntervalMs && interval <= kMaxSlideshowIntervalMs;
     set_slideshow_interval(valid ? interval : kDefaultSlideshowIntervalMs);
-    slideshow_loop_action_->setChecked(settings.value("viewer_window/slideshow_loop_enabled", false).toBool());
+    slideshow_loop_action_->setChecked(settings_.value("viewer_window/slideshow_loop_enabled", false).toBool());
     update_view_mode_actions();
 }
 
-void image_viewer_window::save_settings() const
+void image_viewer_window::save_settings()
 {
-    QSettings settings("gyl30", "ImageViewer");
-    settings.setValue("viewer_window/geometry", saveGeometry());
-    settings.setValue("viewer_window/view_mode", static_cast<int>(current_view_mode_));
-    settings.setValue("viewer_window/slideshow_interval_ms", slideshow_timer_->interval());
-    settings.setValue("viewer_window/slideshow_loop_enabled", slideshow_loop_action_->isChecked());
+    const auto save_if_changed = [this](const QString& key, const QVariant& value)
+    {
+        if (settings_.value(key) != value) { settings_.setValue(key, value); }
+    };
+    save_if_changed("viewer_window/geometry", saveGeometry());
+    save_if_changed("viewer_window/view_mode", static_cast<int>(current_view_mode_));
+    save_if_changed("viewer_window/slideshow_interval_ms", slideshow_timer_->interval());
+    save_if_changed("viewer_window/slideshow_loop_enabled", slideshow_loop_action_->isChecked());
 }
 
 void image_viewer_window::clear_scene()

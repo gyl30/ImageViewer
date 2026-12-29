@@ -86,6 +86,7 @@ class viewer_test : public QObject
     void slideshow_waits_for_modal_dialog();
     void slideshow_waits_for_preview_menu();
     void slideshow_stops_on_close();
+    void slideshow_loop_setting_survives_repeated_closes();
     void slideshow_end_of_list_data();
     void slideshow_end_of_list();
     void slideshow_single_image_loop();
@@ -277,6 +278,24 @@ void viewer_test::slideshow_stops_on_close()
     viewer.set_image_list(paths);
     viewer.set_image_path(paths[0]);
     QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 300));
+}
+
+void viewer_test::slideshow_loop_setting_survives_repeated_closes()
+{
+    image_viewer_window viewer;
+    auto* loop = find_action(viewer, "循环播放");
+    QVERIFY(loop);
+    for (const bool enabled : {true, false})
+    {
+        viewer.show();
+        loop->trigger();
+        QVERIFY(viewer.close());
+
+        image_viewer_window restored;
+        const auto* restored_loop = find_action(restored, "循环播放");
+        QVERIFY(restored_loop);
+        QCOMPARE(restored_loop->isChecked(), enabled);
+    }
 }
 
 void viewer_test::slideshow_end_of_list_data()

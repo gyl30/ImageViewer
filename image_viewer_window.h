@@ -8,6 +8,7 @@
 #include <QCloseEvent>
 #include <QPoint>
 #include <QRect>
+#include <QSettings>
 #include <QString>
 #include <QStringList>
 #include <QTransform>
@@ -98,7 +99,7 @@ class image_viewer_window : public QMainWindow
     void set_bars_visible(bool visible);
     void track_full_screen_pointer(const QMouseEvent& event);
     void load_settings();
-    void save_settings() const;
+    void save_settings();
     void clear_scene();
     void show_loading_thumbnail(image_version version);
     void display_image(const QPixmap& pixmap, const QString& status);
@@ -117,6 +118,7 @@ class image_viewer_window : public QMainWindow
     void update_position();
 
    private:
+    QSettings settings_{"gyl30", "ImageViewer"};
     QString current_path_;
     QString loading_path_;
     QStringList image_list_;
