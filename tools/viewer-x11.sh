@@ -50,7 +50,7 @@ focused() {
     [ "$(xdotool getwindowfocus getwindowname 2>/dev/null || true)" = "$1" ]
 }
 thumbnails_ready() {
-    [ "$(find "$XDG_CACHE_HOME" -name '*.thumb' 2>/dev/null | wc -l)" -eq 5 ]
+    [ "$(find "$XDG_CACHE_HOME" -name '*.thumb' 2>/dev/null | wc -l)" -eq "${1:-5}" ]
 }
 fullscreen() {
     xprop -id "$(xdotool getwindowfocus)" _NET_WM_STATE | grep -q _NET_WM_STATE_FULLSCREEN

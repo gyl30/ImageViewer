@@ -20,10 +20,7 @@ cp tests/fixtures/orientation/* "$work/orientation/"
 "$binary" "$work/orientation" &
 app=$!
 wait_for focused ImageViewer
-gallery_ready() {
-    [ "$(find "$XDG_CACHE_HOME" -name '*.thumb' | wc -l)" -eq 8 ]
-}
-wait_for gallery_ready
+wait_for thumbnails_ready 8
 xdotool key --delay 140 Home Return
 corners_match() {
     import -window "$preview" -crop 120x120+340+248 -depth 8 rgb:- | python3 -c '

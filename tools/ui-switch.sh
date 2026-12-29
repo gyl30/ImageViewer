@@ -22,7 +22,7 @@ wait_for wm_ready
 "$binary" "$work/album" &
 app=$!
 wait_for focused ImageViewer
-sleep 1
+wait_for thumbnails_ready 2
 xdotool key --delay 180 Home Return
 wait_for focused 'Viewer - a.bmp (600x1200) [1/2]'
 python3 - "${binary##*/}" <<'PY'
