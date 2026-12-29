@@ -19,18 +19,47 @@ use imageviewer_core::{
 
 use crate::Message;
 
-fn texture(picture: &Picture) -> Handle {
+fn texture_size(picture: &Picture, card: &Card, preview: bool, scale: f32) -> (u32, u32) {
+    // iced_wgpu 用 2048² 的图集分层上传。
+    const EDGE: u32 = 2048;
     let (w, h) = picture.pixels.dimensions();
+    let longest = w.max(h);
+    if preview
+        && picture.still
+        && longest > EDGE
+        && card.w.max(card.h) * scale.max(1.) <= EDGE as f32
+    {
+        let fit = |n: u32| (n * EDGE).div_ceil(longest);
+        return (fit(w), fit(h));
+    }
+    (w, h)
+}
+
+fn matches_size(handle: &Handle, size: (u32, u32)) -> bool {
+    matches!(handle, Handle::Rgba { width, height, .. } if (*width, *height) == size)
+}
+
+fn texture(picture: &Picture, (w, h): (u32, u32)) -> Handle {
+    if (w, h) != picture.pixels.dimensions() {
+        let scaled = image::imageops::thumbnail(&*picture.pixels, w, h);
+        return Handle::from_rgba(w, h, scaled.into_raw());
+    }
     Handle::from_rgba(w, h, Bytes::from_owner(picture.clone()))
 }
 
-fn preview_texture(recent: &mut Vec<(Picture, Handle)>, picture: &Picture) -> Handle {
+fn preview_texture(
+    recent: &mut Vec<(Picture, Handle)>,
+    picture: &Picture,
+    size: (u32, u32),
+) -> Handle {
     // 重新打开静图会得到新的 Picture.id，只有相同版本才共享像素。
     let handle = recent
         .iter()
-        .position(|(previous, _)| Arc::ptr_eq(&previous.pixels, &picture.pixels))
+        .position(|(previous, handle)| {
+            Arc::ptr_eq(&previous.pixels, &picture.pixels) && matches_size(handle, size)
+        })
         .map(|index| recent.remove(index).1)
-        .unwrap_or_else(|| texture(picture));
+        .unwrap_or_else(|| texture(picture, size));
     if recent.len() == 2 {
         recent.remove(0);
     }
@@ -48,6 +77,7 @@ fn rect(card: &Card) -> Rectangle {
 }
 
 pub struct Surface {
+    pub scale: f32,
     pub auto_hide_cursor: bool,
     pub wheel_buttons: bool,
     pub scroll: Option<GalleryScroll>,
@@ -62,6 +92,7 @@ impl Surface {
     pub fn new(preview: bool) -> Self {
         Self {
             preview,
+            scale: 1.,
             auto_hide_cursor: false,
             wheel_buttons: false,
             scroll: None,
@@ -78,16 +109,21 @@ impl Surface {
         self.textures = self
             .cards
             .iter()
-            .filter_map(|card| card.image.as_ref())
-            .map(|image| {
-                let handle = self.textures.remove(&image.id).unwrap_or_else(|| {
-                    if self.preview && image.still && image.pixels.len() <= (64 << 20) {
-                        preview_texture(&mut self.recent, image)
-                    } else {
-                        texture(image)
-                    }
-                });
-                (image.id, handle)
+            .filter_map(|card| {
+                let image = card.image.as_ref()?;
+                let size = texture_size(image, card, self.preview, self.scale);
+                let handle = self
+                    .textures
+                    .remove(&image.id)
+                    .filter(|handle| matches_size(handle, size))
+                    .unwrap_or_else(|| {
+                        if self.preview && image.still && image.pixels.len() <= (64 << 20) {
+                            preview_texture(&mut self.recent, image, size)
+                        } else {
+                            texture(image, size)
+                        }
+                    });
+                Some((image.id, handle))
             })
             .collect();
     }
@@ -403,6 +439,43 @@ mod tests {
             }),
         }]);
         surface.textures[&id].id()
+    }
+
+    #[test]
+    fn zoom_and_dpi_choose_and_reuse_the_matching_texture() {
+        let mut surface = Surface::new(true);
+        let pixels = Arc::new(RgbaImage::new(4096, 8));
+        let reduced = show(&mut surface, 1, &pixels, true);
+        assert!(matches_size(&surface.textures[&1], (2048, 4)));
+        let mut card = surface.cards[0].clone();
+        card.w = 1024.;
+        surface.scale = 2.;
+        surface.replace([card.clone()]);
+        assert_eq!(surface.textures[&1].id(), reduced);
+        card.w += 1.;
+        surface.replace([card.clone()]);
+        let original = surface.textures[&1].id();
+        assert_ne!(original, reduced);
+        assert!(matches_size(&surface.textures[&1], pixels.dimensions()));
+        surface.scale = 1.;
+        surface.replace([card.clone()]);
+        assert_eq!(surface.textures[&1].id(), reduced);
+        card.w = 4096.;
+        surface.replace([card]);
+        assert_eq!(surface.textures[&1].id(), original);
+        assert_eq!(show(&mut surface, 2, &pixels, true), reduced);
+    }
+
+    #[test]
+    fn thin_stills_keep_one_pixel_and_only_preview_stills_are_reduced() {
+        let pixels = Arc::new(RgbaImage::new(1, 8192));
+        for (preview, still, height) in
+            [(true, true, 2048), (false, true, 8192), (true, false, 8192)]
+        {
+            let mut surface = Surface::new(preview);
+            show(&mut surface, 1, &pixels, still);
+            assert!(matches_size(&surface.textures[&1], (1, height)));
+        }
     }
 
     #[test]

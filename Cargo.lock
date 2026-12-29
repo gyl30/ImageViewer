@@ -4743,6 +4743,7 @@ dependencies = [
  "bytes",
  "iced",
  "iced_runtime",
+ "image",
  "imageviewer-core",
  "x11rb",
 ]

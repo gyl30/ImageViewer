@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 imageviewer-core = { workspace = true, features = ["x11"] }
+image.workspace = true
 iced = { version = "0.14", features = ["image-without-codecs", "canvas", "tokio"] }
 iced_runtime = "0.14"
 bytes = "1.10"

@@ -15,6 +15,7 @@ pub fn translate(event: Event, status: event::Status, id: window::Id) -> Option<
             crate::accessibility::Event::Focus(matches!(e, Window::Focused)),
         )),
         Event::Window(Window::Moved(p)) => Some(Message::Moved(id, p)),
+        Event::Window(Window::Rescaled(scale)) => Some(Message::Rescaled(id, scale)),
         Event::Window(Window::CloseRequested) => Some(Message::Close(id)),
         Event::Window(Window::Opened { size, .. } | Window::Resized(size)) => {
             Some(Message::Resized(id, size))

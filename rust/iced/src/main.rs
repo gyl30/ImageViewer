@@ -50,6 +50,7 @@ enum Message {
     Key(window::Id, String, keyboard::Modifiers),
     BoundaryReleased(window::Id, String),
     Resized(window::Id, Size),
+    Rescaled(window::Id, f32),
     Moved(window::Id, Point),
     Bounds(window::Id, Size, Option<Point>, bool),
     Close(window::Id),
@@ -113,19 +114,17 @@ impl Window {
             } else {
                 Task::none()
             };
-            #[cfg(target_os = "linux")]
-            {
-                let backend = window::scale_factor(id).then(move |scale| {
-                    window::run(id, move |handle| {
-                        let frame = imageviewer_core::platform::x11::window_id(handle)
-                            .map(|id| x11::Frame { id, scale });
-                        Message::WindowBackend(id, frame)
-                    })
-                });
-                Task::batch([mode, backend])
-            }
-            #[cfg(not(target_os = "linux"))]
-            mode
+            let scale = window::scale_factor(id).then(move |scale| {
+                let update = Task::done(Message::Rescaled(id, scale));
+                #[cfg(target_os = "linux")]
+                let update = update.chain(window::run(id, move |handle| {
+                    let frame = imageviewer_core::platform::x11::window_id(handle)
+                        .map(|id| x11::Frame { id, scale });
+                    Message::WindowBackend(id, frame)
+                }));
+                update
+            });
+            Task::batch([mode, scale])
         });
         #[cfg(target_os = "linux")]
         let (accessibility, task) = {
@@ -588,6 +587,15 @@ impl App {
                     window.surface.clear_previews();
                 }
                 self.viewer.dispatch(action);
+            }
+            Message::Rescaled(id, scale) => {
+                if let Some(window) = self.preview.as_mut().filter(|window| window.id == id)
+                    && window.surface.scale != scale
+                {
+                    window.surface.scale = scale;
+                    self.refresh_preview();
+                }
+                return Task::none();
             }
             Message::Resized(id, size) => {
                 if id == self.gallery.id {
