@@ -162,7 +162,8 @@ class correctness_test : public QObject
     void visible_requests_first();
     void disk_cache_budget();
     void shared_thumbnail_cache();
-    void failed_cache_write_leaves_no_file();
+    void failed_cache_write_preserves_files_data();
+    void failed_cache_write_preserves_files();
     void thumbnail_alpha_roundtrip();
     void thumbnail_alpha_downscale_data();
     void thumbnail_alpha_downscale();
@@ -1350,11 +1351,19 @@ void correctness_test::disk_cache_budget()
     QVERIFY(QFile::remove(unrelated));
 }
 
-void correctness_test::failed_cache_write_leaves_no_file()
+void correctness_test::failed_cache_write_preserves_files_data()
+{
+    QTest::addColumn<QByteArray>("previous");
+    QTest::newRow("new") << QByteArray();
+    QTest::newRow("repair") << QByteArray("broken");
+}
+
+void correctness_test::failed_cache_write_preserves_files()
 {
 #ifndef Q_OS_UNIX
     QSKIP("用 RLIMIT_FSIZE 模拟写入失败，仅限 Unix");
 #else
+    QFETCH(QByteArray, previous);
     QTemporaryDir dir;
     const QString path = dir.filePath("noise.png");
     QImage source(200, 200, QImage::Format_RGB32);
@@ -1371,6 +1380,15 @@ void correctness_test::failed_cache_write_leaves_no_file()
     const load_task task{1, path, source.size(), 1};
     loader_worker worker;
     worker.loader->clear_cache();
+    QFile cached(worker.loader->disk_cache_path(task, image_version::read(task.path)));
+    if (!previous.isEmpty())
+    {
+        QVERIFY(cached.open(QIODevice::WriteOnly));
+        QCOMPARE(cached.write(previous), previous.size());
+        cached.close();
+    }
+    const auto files = [&cached]() { return QFileInfo(cached).dir().entryList(QDir::Files | QDir::Hidden); };
+    const auto before = files();
     QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
 
     // 文件写到 4 KiB 后失败，与磁盘写满的表现一致。
@@ -1388,12 +1406,15 @@ void correctness_test::failed_cache_write_leaves_no_file()
     worker.loader->request_thumbnails({task});
     worker.thread.start();
     QTRY_COMPARE(loaded.size(), 1);
-    QMetaObject::invokeMethod(worker.loader, []() {}, Qt::BlockingQueuedConnection);
+    QVERIFY(QMetaObject::invokeMethod(worker.loader, []() {}, Qt::BlockingQueuedConnection));
 
     QVERIFY(!qvariant_cast<QImage>(loaded.first()[2]).isNull());
-    const QFileInfo cached(worker.loader->disk_cache_path(task, image_version::read(task.path)));
-    QVERIFY(!cached.exists());
-    QVERIFY(cached.dir().entryList(QDir::Files).isEmpty());
+    QCOMPARE(files(), before);
+    if (!previous.isEmpty())
+    {
+        QVERIFY(cached.open(QIODevice::ReadOnly));
+        QCOMPARE(cached.readAll(), previous);
+    }
 #endif
 }
 
@@ -1404,15 +1425,28 @@ void correctness_test::thumbnail_alpha_roundtrip()
     QImage source(100, 50, QImage::Format_ARGB32_Premultiplied);
     source.fill(QColor(255, 0, 0, 128));
     QVERIFY(source.save(path));
-    for (int pass = 0; pass < 2; ++pass)
+    const load_task task{1, path, source.size(), 1};
+    using origin = image_loader::thumbnail_source;
+    const auto load = [&](origin expected)
     {
         loader_worker worker;
         QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
-        worker.loader->request_thumbnails({{1, path, source.size(), 1}});
+        worker.loader->request_thumbnails({task});
         worker.thread.start();
         QTRY_COMPARE(loaded.size(), 1);
-        QCOMPARE(qvariant_cast<QImage>(loaded.first()[2]).pixelColor(0, 0), QColor(255, 0, 0, 128));
-    }
+        QVERIFY(QMetaObject::invokeMethod(worker.loader, []() {}, Qt::BlockingQueuedConnection));
+        QCOMPARE(loaded.first()[4].value<origin>(), expected);
+        QCOMPARE(loaded.first()[2].value<QImage>(), source);
+    };
+    load(origin::decoded);
+    load(origin::disk);
+
+    QFile cached(image_loader().disk_cache_path(task, image_version::read(path)));
+    QVERIFY(cached.open(QIODevice::WriteOnly | QIODevice::ExistingOnly));
+    QCOMPARE(cached.write("broken"), 6);
+    cached.close();
+    load(origin::decoded);
+    load(origin::disk);
 }
 
 void correctness_test::thumbnail_alpha_downscale_data()

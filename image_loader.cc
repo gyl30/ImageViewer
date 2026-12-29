@@ -11,6 +11,7 @@
 #include <QImageWriter>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QRegularExpression>
 #include <QtConcurrentRun>
 #include <QThread>
@@ -73,6 +74,25 @@ QImage read_thumbnail(const QString& path, const QSize& target)
         return {};
     }
     return reader.read();
+}
+
+bool write_thumbnail(const QFileInfo& target, const QByteArray& encoded)
+{
+    if (target.isSymLink()) { return false; }
+    if (target.exists())
+    {
+        if (!target.isFile()) { return false; }
+        QSaveFile file(target.filePath());
+        return file.open(QIODevice::WriteOnly) && file.write(encoded) == encoded.size() && file.commit();
+    }
+
+    QTemporaryFile file(target.filePath() + ".XXXXXX");
+    if (!file.open() || file.write(encoded) != encoded.size() || !file.flush() || !file.rename(target.filePath()))
+    {
+        return false;
+    }
+    file.setAutoRemove(false);
+    return true;
 }
 
 bool can_prefetch(QSize size)
@@ -390,9 +410,6 @@ void image_loader::load_image_internal(const load_task& current_task)
         }
 
         emit thumbnail_loaded(current_task.id, current_task.path, image, current_task.session_id, thumbnail_source::decoded, version);
-        const QFileInfo previous(cache_key);
-        const bool existed = previous.exists();
-        const qint64 previous_size = previous.size();
         const bool jpeg = (source_format == "jpeg" || source_format == "jpg") && !image.hasAlphaChannel();
         // 先在内存中编码：Qt 的 PNG 编码器在写入中途失败时会泄漏内存。
         QByteArray encoded;
@@ -410,11 +427,12 @@ void image_loader::load_image_internal(const load_task& current_task)
         {
             return;
         }
-        // 写完整后才替换正式文件，磁盘写满或进程中断不会留下残缺的缩略图。
-        QSaveFile cache_file(cache_key);
-        if (cache_file.open(QIODevice::WriteOnly) && cache_file.write(encoded) == encoded.size() && cache_file.commit())
+        const QFileInfo previous(cache_key);
+        const bool existed = previous.exists();
+        const qint64 previous_size = existed ? previous.size() : 0;
+        if (write_thumbnail(previous, encoded))
         {
-            disk_cache_bytes_ += QFileInfo(cache_key).size() - previous_size;
+            disk_cache_bytes_ += encoded.size() - previous_size;
             disk_cache_files_ += existed ? 0 : 1;
             if (disk_cache_bytes_ > kMaxDiskCacheBytes || disk_cache_files_ > kMaxDiskCacheFiles)
             {
