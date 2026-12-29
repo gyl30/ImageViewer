@@ -131,6 +131,7 @@ void image_viewer_window::setup_ui()
     loading_timer_->setInterval(200);
     connect(loading_timer_, &QTimer::timeout, this, [this]()
     {
+        if (holding_frame_) { clear_scene(); }
         image_info_label_->setText(windowTitle());
         if (thumbnails_ && !movie_) { show_loading_thumbnail(image_version::read(current_path_)); }
     });
@@ -169,6 +170,15 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
 {
     slideshow_timer_->stop();
     statusBar()->clearMessage();
+    if (step && image_item_ && !movie_ && path != current_path_)
+    {
+        image_item_ = nullptr;
+        holding_frame_ = true;
+    }
+    else if (!step || !holding_frame_)
+    {
+        clear_scene();
+    }
     current_path_ = path;
     wheel_remainder_ = 0;
     has_manual_zoom_ = false;
@@ -188,9 +198,8 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
         image_watcher_ = new QFutureWatcher<preview_result>(this);
     }
 
-    clear_scene();
     setWindowTitle(QString("正在打开 %1…").arg(QFileInfo(path).fileName()));
-    loading_timer_->start();
+    if (!holding_frame_ || !loading_timer_->isActive()) { loading_timer_->start(); }
 
     load_image(path);
 }
@@ -264,6 +273,7 @@ void image_viewer_window::display_preview(const preview_result& result)
 void image_viewer_window::clear_preview_cache()
 {
     if (prefetch_watcher_) { prefetch_watcher_->cancel(); }
+    if (holding_frame_) { clear_scene(); }
     preview_cache_.clear();
     prefetch_target_.clear();
 }
@@ -324,6 +334,7 @@ void image_viewer_window::display_error(const QString& error)
 
 void image_viewer_window::set_image_list(const QStringList& paths)
 {
+    if (holding_frame_) { clear_scene(); }
     prefetch_target_.clear();
     image_list_ = paths;
     current_index_ = image_list_.indexOf(current_path_);
@@ -343,6 +354,7 @@ void image_viewer_window::remove_image_path(const QString& path)
     if (prefetch_target_ == path) { prefetch_target_.clear(); }
     const auto index = image_list_.indexOf(path);
     if (index < 0) { return; }
+    if (holding_frame_) { clear_scene(); }
     image_list_.removeAt(index);
     if (image_list_.empty())
     {
@@ -392,6 +404,11 @@ void image_viewer_window::clear_scene()
     scene_->clear();
     image_item_ = nullptr;
     thumbnail_item_ = nullptr;
+    if (holding_frame_)
+    {
+        holding_frame_ = false;
+        update_navigation_buttons();
+    }
 }
 
 void image_viewer_window::show_loading_thumbnail(image_version version)
@@ -399,7 +416,7 @@ void image_viewer_window::show_loading_thumbnail(image_version version)
     if (!thumbnails_) { return; }
     const auto thumbnail = thumbnails_(current_path_, current_index_, version);
     if (thumbnail_item_ && thumbnail_item_->pixmap().cacheKey() == thumbnail.pixmap.cacheKey()) { return; }
-    if (thumbnail_item_) { clear_scene(); }
+    if (thumbnail_item_ || (holding_frame_ && !thumbnail.pixmap.isNull())) { clear_scene(); }
     if (thumbnail.pixmap.isNull()) { return; }
 
     thumbnail_item_ = scene_->addPixmap(thumbnail.pixmap);
@@ -415,7 +432,7 @@ void image_viewer_window::show_loading_thumbnail(image_version version)
 void image_viewer_window::display_image(const QPixmap& pixmap, const QString& status)
 {
     loading_timer_->stop();
-    if (thumbnail_item_) { clear_scene(); }
+    if (thumbnail_item_ || holding_frame_) { clear_scene(); }
     image_item_ = scene_->addPixmap(pixmap);
     orientation_.reset();
     has_manual_zoom_ = false;
@@ -989,7 +1006,8 @@ void image_viewer_window::change_orientation(const QTransform& screen_change)
 void image_viewer_window::update_slideshow_timer()
 {
     // 等原图或失败提示就绪后再开始计时。
-    if (!blocked_by_dialog_ && open_menus_ == 0 && slideshow_action_->isChecked() && !thumbnail_item_ && !scene_->items().isEmpty())
+    if (!blocked_by_dialog_ && open_menus_ == 0 && slideshow_action_->isChecked() &&
+        !thumbnail_item_ && !holding_frame_ && !scene_->items().isEmpty())
     {
         slideshow_timer_->start();
     }
@@ -1041,7 +1059,7 @@ void image_viewer_window::update_navigation_buttons()
     next_action_->setEnabled(has_next);
     for (auto* action : {copy_path_action_, reveal_action_, trash_action_})
     {
-        action->setEnabled(!current_path_.isEmpty());
+        action->setEnabled(!current_path_.isEmpty() && !holding_frame_);
     }
     position_label_->setText(current_index_ < 0 ? QString() : QString("%1 / %2").arg(current_index_ + 1).arg(image_list_.size()));
 }
@@ -1060,7 +1078,11 @@ void image_viewer_window::keyPressEvent(QKeyEvent* event)
             break;
         case Qt::Key_Home:
         case Qt::Key_End:
-            if (!image_list_.empty()) { open_at(event->key() == Qt::Key_Home ? 0 : image_list_.size() - 1); }
+            if (!image_list_.empty())
+            {
+                const bool home = event->key() == Qt::Key_Home;
+                open_at(home ? 0 : image_list_.size() - 1, home ? -1 : 1);
+            }
             break;
         case Qt::Key_Escape:
             if (isFullScreen()) { toggle_full_screen(); }

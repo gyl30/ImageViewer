@@ -107,6 +107,8 @@ class viewer_test : public QObject
     void generated_list_changes();
     void slow_decode_shows_loading_hint();
     void loading_thumbnail_lifetime();
+    void navigation_holds_only_the_last_displayed_frame();
+    void navigation_replaces_the_previous_frame_with_a_thumbnail();
     void preview_cache_evicts_by_bytes();
     void cancelled_decode_does_not_return_partial_pixels();
     void rapid_navigation_reopens_cancelled_images();
@@ -532,6 +534,65 @@ void viewer_test::loading_thumbnail_lifetime()
     QCOMPARE(scene->items().size(), 1);
     pending.unblock();
     QTRY_VERIFY(is_showing_failure(viewer));
+}
+
+void viewer_test::navigation_holds_only_the_last_displayed_frame()
+{
+    const QStringList paths = {write_image("first.png", {80, 40}), write_image("next.png"), write_image("last.png")};
+    image_viewer_window viewer;
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    const auto* view = viewer.findChild<QGraphicsView*>();
+    const auto* scene = view->scene();
+    const auto before = view->transform();
+    const auto* trash = find_action(viewer, "移到回收站");
+    pool_blocker pending;
+    QTest::keyClick(&viewer, Qt::Key_End);
+    QCOMPARE(viewer.current_image_path(), paths[2]);
+    QCOMPARE(scene->items().size(), 1);
+    QVERIFY(!trash->isEnabled());
+    find_action(viewer, "右转")->trigger();
+    find_action(viewer, "放大")->trigger();
+    QCOMPARE(scene->items().first()->sceneBoundingRect().size(), QSizeF(80, 40));
+    QCOMPARE(view->transform(), before);
+
+    QTest::keyClick(&viewer, Qt::Key_Left);
+    QCOMPARE(scene->items().size(), 1);
+    auto* play = find_action(viewer, "幻灯片");
+    play->trigger();
+    QTRY_VERIFY(scene->items().isEmpty());
+    QCOMPARE(viewer.current_image_path(), paths[1]);
+    play->trigger();
+    pending.unblock();
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    QCOMPARE(scene->items().first()->sceneBoundingRect().size(), QSizeF(40, 20));
+    QVERIFY(trash->isEnabled());
+}
+
+void viewer_test::navigation_replaces_the_previous_frame_with_a_thumbnail()
+{
+    const QStringList paths = {write_image("first.png"), write_image("second.png", {80, 40}), write_image("last.png")};
+    QPixmap thumbnail(20, 10);
+    thumbnail.fill(Qt::red);
+    image_viewer_window viewer(nullptr, [&](const QString&, qsizetype index, image_version)
+    {
+        return index == 1 ? gallery_thumbnail{thumbnail, {80, 40}} : gallery_thumbnail{};
+    });
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    const auto* scene = viewer.findChild<QGraphicsView*>()->scene();
+    const pool_blocker pending;
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QCOMPARE(scene->items().size(), 1);
+    const auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(scene->items().first());
+    QVERIFY(item);
+    QCOMPARE(item->pixmap().toImage().pixelColor(0, 0), QColor(Qt::red));
+    QTest::keyClick(&viewer, Qt::Key_Home);
+    QVERIFY(is_displaying(viewer, paths[0]));
+    QTest::keyClick(&viewer, Qt::Key_End);
+    QCOMPARE(scene->items().size(), 1);
+    viewer.remove_image_path(paths[0]);
+    QVERIFY(scene->items().isEmpty());
 }
 
 void viewer_test::preview_cache_evicts_by_bytes()

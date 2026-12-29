@@ -131,6 +131,7 @@ class image_viewer_window : public QMainWindow
     QGraphicsScene* scene_;
     QGraphicsPixmapItem* image_item_;
     QGraphicsPixmapItem* thumbnail_item_ = nullptr;
+    bool holding_frame_ = false;
     thumbnail_provider thumbnails_;
 
     QAction* prev_action_;
