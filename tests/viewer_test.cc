@@ -13,12 +13,15 @@
 #include <QMenu>
 #include <QPainter>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QScrollBar>
+#include <QSemaphore>
 #include "pool_blocker.h"
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTableWidget>
+#include <QThread>
 #include <QTimer>
 #include <QToolBar>
 #include <algorithm>
@@ -86,6 +89,7 @@ class viewer_test : public QObject
     void slideshow_waits_for_modal_dialog();
     void slideshow_waits_for_preview_menu();
     void slideshow_stops_on_close();
+    void slideshow_loop_setting_survives_repeated_closes_data();
     void slideshow_loop_setting_survives_repeated_closes();
     void slideshow_end_of_list_data();
     void slideshow_end_of_list();
@@ -280,22 +284,46 @@ void viewer_test::slideshow_stops_on_close()
     QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 300));
 }
 
+void viewer_test::slideshow_loop_setting_survives_repeated_closes_data()
+{
+    QTest::addColumn<bool>("background");
+    QTest::newRow("local") << false;
+    QTest::newRow("worker") << true;
+}
+
 void viewer_test::slideshow_loop_setting_survives_repeated_closes()
 {
-    image_viewer_window viewer;
-    auto* loop = find_action(viewer, "循环播放");
-    QVERIFY(loop);
-    for (const bool enabled : {true, false})
+    QFETCH(bool, background);
+    QSemaphore resume;
+    QThread worker;
+    if (background)
     {
-        viewer.show();
-        loop->trigger();
-        QVERIFY(viewer.close());
-
-        image_viewer_window restored;
-        const auto* restored_loop = find_action(restored, "循环播放");
-        QVERIFY(restored_loop);
-        QCOMPARE(restored_loop->isChecked(), enabled);
+        connect(&worker, &QThread::started, &worker, [&resume]() { resume.acquire(); }, Qt::DirectConnection);
+        worker.start();
     }
+    {
+        const auto stop = qScopeGuard([&]()
+        {
+            resume.release();
+            worker.quit();
+            worker.wait();
+        });
+        image_viewer_window viewer(nullptr, {}, background ? &worker : nullptr);
+        auto* loop = find_action(viewer, "循环播放");
+        QVERIFY(loop);
+        for (const bool enabled : {true, false, true})
+        {
+            viewer.show();
+            loop->trigger();
+            QVERIFY(viewer.close());
+
+            image_viewer_window restored;
+            const auto* restored_loop = find_action(restored, "循环播放");
+            QVERIFY(restored_loop);
+            QCOMPARE(restored_loop->isChecked(), enabled);
+        }
+    }
+    QVERIFY(QSettings("gyl30", "ImageViewer").value(kLoopKey).toBool());
 }
 
 void viewer_test::slideshow_end_of_list_data()

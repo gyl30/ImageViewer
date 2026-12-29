@@ -7,6 +7,7 @@
 #include <QFutureWatcher>
 #include <QCloseEvent>
 #include <QPoint>
+#include <QPointer>
 #include <QRect>
 #include <QSettings>
 #include <QString>
@@ -23,6 +24,7 @@ class QLabel;
 class QAction;
 class QActionGroup;
 class QTimer;
+class QThread;
 class QMovie;
 
 class image_viewer_window : public QMainWindow
@@ -38,7 +40,7 @@ class image_viewer_window : public QMainWindow
     };
 
     using thumbnail_provider = std::function<gallery_thumbnail(const QString&, qsizetype, image_version)>;
-    explicit image_viewer_window(QWidget* parent = nullptr, thumbnail_provider thumbnails = {});
+    explicit image_viewer_window(QWidget* parent = nullptr, thumbnail_provider thumbnails = {}, QThread* settings_thread = nullptr);
     ~image_viewer_window() override;
 
     void open_from_list(const QStringList& paths, qsizetype index);
@@ -119,6 +121,7 @@ class image_viewer_window : public QMainWindow
 
    private:
     QSettings settings_{"gyl30", "ImageViewer"};
+    QPointer<QThread> settings_thread_;
     QString current_path_;
     QString loading_path_;
     QStringList image_list_;

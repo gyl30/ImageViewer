@@ -487,7 +487,7 @@ void main_window::show_image_viewer(const QStringList& image_list, qsizetype ind
         viewer_window_ = new image_viewer_window(this, [this](const QString& path, qsizetype index, image_version version)
         {
             return scene_->thumbnail_for(path, index, version);
-        });
+        }, worker_thread_);
         connect(scene_, &waterfall_scene::request_clear_thumbnail_cache, viewer_window_, &image_viewer_window::clear_preview_cache);
         connect(viewer_window_,
                 &image_viewer_window::current_image_changed,

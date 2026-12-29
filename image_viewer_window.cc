@@ -1,5 +1,6 @@
 #include <cmath>
 #include <algorithm>
+#include <memory>
 #include <QDir>
 #include <QScrollBar>
 #include <QtConcurrent>
@@ -25,6 +26,7 @@
 #include <QMouseEvent>
 #include <QMovie>
 #include <QStatusBar>
+#include <QThread>
 #include <QTimer>
 #include "capture_info.h"
 #include "image_decode.h"
@@ -74,8 +76,8 @@ class message_item : public QGraphicsTextItem
 
 }
 
-image_viewer_window::image_viewer_window(QWidget* parent, thumbnail_provider thumbnails)
-    : QMainWindow(parent), current_index_(-1), view_(nullptr), scene_(nullptr), image_item_(nullptr),
+image_viewer_window::image_viewer_window(QWidget* parent, thumbnail_provider thumbnails, QThread* settings_thread)
+    : QMainWindow(parent), settings_thread_(settings_thread), current_index_(-1), view_(nullptr), scene_(nullptr), image_item_(nullptr),
       thumbnails_(std::move(thumbnails)), prev_action_(nullptr), next_action_(nullptr)
 {
     setup_ui();
@@ -391,14 +393,25 @@ void image_viewer_window::load_settings()
 
 void image_viewer_window::save_settings()
 {
-    const auto save_if_changed = [this](const QString& key, const QVariant& value)
+    std::unique_ptr<QSettings> pending;
+    const auto save_if_changed = [this, &pending](const QString& key, const QVariant& value)
     {
-        if (settings_.value(key) != value) { settings_.setValue(key, value); }
+        if (settings_.value(key) == value) { return; }
+        if (!pending && settings_thread_ && settings_thread_->isRunning())
+        {
+            pending = std::make_unique<QSettings>(settings_.organizationName(), settings_.applicationName());
+        }
+        (pending ? *pending : settings_).setValue(key, value);
     };
     save_if_changed("viewer_window/geometry", saveGeometry());
     save_if_changed("viewer_window/view_mode", static_cast<int>(current_view_mode_));
     save_if_changed("viewer_window/slideshow_interval_ms", slideshow_timer_->interval());
     save_if_changed("viewer_window/slideshow_loop_enabled", slideshow_loop_action_->isChecked());
+    if (pending)
+    {
+        pending->moveToThread(settings_thread_);
+        pending.release()->deleteLater();
+    }
 }
 
 void image_viewer_window::clear_scene()
