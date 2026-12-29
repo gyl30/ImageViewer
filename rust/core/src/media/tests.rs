@@ -159,6 +159,24 @@ fn cancelling_after_open_skips_pixel_decode() {
 }
 
 #[test]
+fn cancelling_animation_stops_after_the_displayed_frame() {
+    let path = fixture("color.gif");
+    let cancelled = std::cell::Cell::new(false);
+    preview_versioned(
+        &path,
+        u32::MAX,
+        FileVersion::read(&path),
+        || cancelled.get(),
+        |_, _| {
+            assert!(!cancelled.replace(true), "已取消的动画不应再发送帧");
+            true
+        },
+    )
+    .unwrap();
+    assert!(cancelled.get());
+}
+
+#[test]
 fn broken_file_is_not_displayed() {
     let path = fixture("corrupt.png");
     assert_eq!(dimensions(&path), None);
