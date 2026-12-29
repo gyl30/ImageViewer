@@ -461,6 +461,9 @@ impl PhotoWindow {
 
 impl Render for PhotoWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.preview {
+            self.session.update(cx, |app, _| app.viewer.poll_preview());
+        }
         let viewer = &self.session.read(cx).viewer;
         if self.preview && !viewer.has_preview() {
             return div().id("window").size_full();

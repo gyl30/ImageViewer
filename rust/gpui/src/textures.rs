@@ -72,10 +72,14 @@ impl Texture {
         } else {
             Weak::new()
         };
-        let mut bgra = (*picture.pixels).clone();
-        for pixel in bgra.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
+        let (width, height) = picture.pixels.dimensions();
+        let (pixels, _) = picture.pixels.as_raw().as_chunks::<4>();
+        let bgra = pixels
+            .iter()
+            .map(|&[r, g, b, a]| [b, g, r, a])
+            .collect::<Vec<_>>()
+            .into_flattened();
+        let bgra = RgbaImage::from_raw(width, height, bgra).unwrap();
         Self {
             source,
             image: Arc::new(RenderImage::new([image::Frame::new(bgra)])),
@@ -116,6 +120,23 @@ mod tests {
         drop(second);
         textures.visible([&revisit], &mut release);
         assert_eq!(released, [other.id]);
+    }
+
+    #[test]
+    fn conversion_preserves_alpha_and_the_shared_rgba_source() {
+        let mut textures = Textures::default();
+        let rgba = [5, 10, 15, 0, 20, 25, 30, 128, 35, 40, 45, 255];
+        let picture = Picture {
+            id: 1,
+            pixels: Arc::new(RgbaImage::from_raw(3, 1, rgba.to_vec()).unwrap()),
+            still: true,
+        };
+        textures.visible([&picture], |_| {});
+        assert_eq!(
+            textures.get(1).as_bytes(0).unwrap(),
+            [15, 10, 5, 0, 30, 25, 20, 128, 45, 40, 35, 255]
+        );
+        assert_eq!(picture.pixels.as_raw().as_slice(), rgba);
     }
 
     #[test]
