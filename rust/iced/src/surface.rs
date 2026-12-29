@@ -1,7 +1,7 @@
 use std::{
     cell::Cell,
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -12,6 +12,7 @@ use iced::{
     window,
 };
 use iced_runtime::core::image::Renderer as _;
+use image::RgbaImage;
 use imageviewer_core::{
     layout::{CURSOR_HIDE_DELAY, SCROLLBAR},
     viewer::{Action, Card, GalleryDrag, GalleryScroll, Picture},
@@ -48,22 +49,20 @@ fn texture(picture: &Picture, (w, h): (u32, u32)) -> Handle {
 }
 
 fn preview_texture(
-    recent: &mut Vec<(Picture, Handle)>,
+    recent: &mut Vec<(Weak<RgbaImage>, Handle)>,
     picture: &Picture,
     size: (u32, u32),
 ) -> Handle {
-    // 重新打开静图会得到新的 Picture.id，只有相同版本才共享像素。
+    let source = Arc::downgrade(&picture.pixels);
     let handle = recent
         .iter()
-        .position(|(previous, handle)| {
-            Arc::ptr_eq(&previous.pixels, &picture.pixels) && matches_size(handle, size)
-        })
+        .position(|(previous, handle)| previous.ptr_eq(&source) && matches_size(handle, size))
         .map(|index| recent.remove(index).1)
         .unwrap_or_else(|| texture(picture, size));
     if recent.len() == 2 {
         recent.remove(0);
     }
-    recent.push((picture.clone(), handle.clone()));
+    recent.push((source, handle.clone()));
     handle
 }
 
@@ -95,7 +94,7 @@ pub struct Surface {
     preview: bool,
     cards: Vec<Card>,
     textures: HashMap<u64, Handle>,
-    recent: Vec<(Picture, Handle)>,
+    recent: Vec<(Weak<RgbaImage>, Handle)>,
 }
 
 impl Surface {
@@ -117,6 +116,7 @@ impl Surface {
         self.cards.clear();
         self.cards.extend(cards);
         if self.preview {
+            self.recent.retain(|(source, _)| source.strong_count() > 0);
             for card in &mut self.cards {
                 align_thin_edges(card, self.scale);
             }
@@ -434,7 +434,6 @@ impl canvas::Program<Message> for Surface {
 mod tests {
     use super::*;
     use iced_runtime::core::image::Id;
-    use imageviewer_core::media::RgbaImage;
 
     fn show(surface: &mut Surface, id: u64, pixels: &Arc<RgbaImage>, still: bool) -> Id {
         surface.replace([Card {
@@ -535,6 +534,19 @@ mod tests {
         assert!(retained.upgrade().is_some());
         surface.clear_previews();
         assert!(retained.upgrade().is_none());
+    }
+
+    #[test]
+    fn reduced_previews_do_not_keep_evicted_originals_alive() {
+        let mut surface = Surface::new(true);
+        let pixels = Arc::new(RgbaImage::new(4096, 8));
+        let original = Arc::downgrade(&pixels);
+        let reduced = show(&mut surface, 1, &pixels, true);
+        surface.replace(None);
+        assert_eq!(show(&mut surface, 2, &pixels, true), reduced);
+        drop(pixels);
+        surface.replace(None);
+        assert!(original.upgrade().is_none());
     }
 
     #[test]
