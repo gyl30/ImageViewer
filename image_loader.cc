@@ -19,6 +19,9 @@
 #include "image_loader.h"
 #include "capture_info.h"
 #include "image_decode.h"
+#ifdef IMAGEVIEWER_USE_LIBDEFLATE
+#include "png_thumbnail.h"
+#endif
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -31,6 +34,7 @@ constexpr int kCacheRetainPercent = 80;
 constexpr int kPngCompression = 15;
 constexpr int kJpegQuality = 95;
 constexpr int kMaxParallelDecodes = 4;
+constexpr quint64 kPrefetchImageBytes = kMaxImageAllocMB * 1024ULL * 1024 / kMaxParallelDecodes / 2;
 constexpr qint64 kMaxPrefetchBytes = 16 * 1024 * 1024;
 constexpr qint64 kMaxQueuedThumbnailPixels = 2 * 1024 * 1024 / sizeof(QRgba64);
 
@@ -99,12 +103,11 @@ bool write_thumbnail(const QFileInfo& target, const QByteArray& encoded)
 
 bool can_prefetch(QImageReader& reader, const QByteArray& format)
 {
-    constexpr quint64 bytes_per_image = kMaxImageAllocMB * 1024ULL * 1024 / kMaxParallelDecodes / 2;
     const QSize size = reader.size();
     if (size.isEmpty()) { return false; }
     const quint64 pixels = static_cast<quint64>(size.width()) * size.height();
-    if (pixels <= bytes_per_image / sizeof(QRgba64)) { return true; }
-    if (format != "png" || pixels > bytes_per_image / sizeof(QRgb)) { return false; }
+    if (pixels <= kPrefetchImageBytes / sizeof(QRgba64)) { return true; }
+    if (format != "png" || pixels > kPrefetchImageBytes / sizeof(QRgb)) { return false; }
     const auto pixel_format = reader.imageFormat();
     return pixel_format == QImage::Format_RGB32 || pixel_format == QImage::Format_ARGB32;
 }
@@ -152,7 +155,12 @@ QImage decode_thumbnail(QImageReader& reader, const load_task& task)
 #ifdef Q_OS_LINUX
     const bool png = reader.format() == "png";
 #endif
-    QImage image = reader.read().transformed(orientation.correction);
+    QImage image;
+#ifdef IMAGEVIEWER_USE_LIBDEFLATE
+    if (png) { image = read_png_thumbnail(reader, kPrefetchImageBytes); }
+#endif
+    if (image.isNull()) { image = reader.read(); }
+    image = image.transformed(orientation.correction);
     if (!image.isNull() && !task.target_size.isEmpty() &&
         (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
     {

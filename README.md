@@ -232,6 +232,8 @@ SEED=371 STEPS=100 tools/ui-fuzz.sh build/ImageViewer target/debug/imageviewer-g
 工程最低支持 Qt 6.4.2，需要 Core、Gui、Widgets、Concurrent、Svg 模块和 zlib 开发文件。Fedora 使用 `zlib-devel`。Windows CI 使用 `vcpkg install zlib:x64-windows-static-md`，配置 CMake 时通过 `ZLIB_ROOT` 指定安装目录。
 Qt 6.2.4 已实测无法编译现有目录权限接口；未为旧 Qt 添加兼容分支。
 
+Linux 构建时，若 `pkg-config` 检测到 libdeflate 1.10 或更高版本，程序会加速部分 16 位 PNG 缩略图的解码。Debian 和 Ubuntu 可安装 `pkg-config` 和 `libdeflate-dev`。未安装依赖或配置时指定 `-DIMAGEVIEWER_USE_LIBDEFLATE=OFF`，程序会沿用 Qt 解码。
+
 ```sh
 # Debian 12 / Ubuntu 24.04 构建依赖
 sudo apt install build-essential cmake ninja-build zlib1g-dev qt6-base-dev libqt6svg6-dev qt6-image-formats-plugins
