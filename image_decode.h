@@ -15,11 +15,13 @@ class QImageReader;
 struct preview_result
 {
     explicit preview_result(const QString& path) : source(path), version(image_version::read(path)) {}
+    void decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled);
     [[nodiscard]] bool is_current() const;
 
     QFileInfo source;
     image_version version;
     QImage image;
+    QSize original_size;
     QString status;
     QString error;
 };
@@ -31,6 +33,7 @@ struct preview_frame
     QString path;
     image_version version;
     QString status;
+    QSize original_size;
     qsizetype decoded_bytes;
     QPixmap pixmap;
 };

@@ -2,6 +2,7 @@
 #define IMAGE_VIEWER_WINDOW_H
 
 #include <functional>
+#include <optional>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QFutureWatcher>
@@ -88,7 +89,10 @@ class image_viewer_window : public QMainWindow
     void setup_toolbar();
     void set_slideshow_interval(int milliseconds);
     void load_image(const QString& path, bool movie_fallback = false);
-    static void decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget);
+    static void decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget, QSize viewport);
+    QSize preview_viewport() const;
+    void ensure_resolution();
+    void cancel_detail();
     void prefetch(const QString& path);
     void display_preview(preview_frame frame);
     void display_error(const QString& error);
@@ -104,7 +108,7 @@ class image_viewer_window : public QMainWindow
     void save_settings();
     void clear_scene();
     void show_loading_thumbnail(image_version version);
-    void display_image(const QPixmap& pixmap, const QString& status);
+    void display_image(const QPixmap& pixmap, const QString& status, QSize original_size);
     void change_orientation(const QTransform& screen_change);
     void apply_image_transform();
     void clear_movie();
@@ -131,6 +135,10 @@ class image_viewer_window : public QMainWindow
     bool maximized_before_full_screen_ = false;
     QRect geometry_before_full_screen_;
     QTransform orientation_;
+    QSize original_size_;
+    image_version displayed_version_;
+    QFutureWatcher<preview_result>* detail_watcher_ = nullptr;
+    std::optional<preview_frame> prefetched_preview_;
 
     QGraphicsView* view_;
     QGraphicsScene* scene_;

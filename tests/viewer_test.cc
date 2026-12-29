@@ -99,6 +99,9 @@ class viewer_test : public QObject
     void slideshow_ignores_invalid_interval();
     void zoom_stays_in_range();
     void double_click_toggles_actual_size();
+    void jpeg_preview_preserves_size_and_detail();
+    void jpeg_prefetch_tracks_navigation_and_zoom();
+    void jpeg_resize_rechecks_file_version();
     void wheel_turns_page_when_image_fits();
     void wheel_motion_is_local_to_the_image();
     void generated_file_sizes();
@@ -989,6 +992,90 @@ void viewer_test::slideshow_ignores_invalid_interval()
     // 退回默认的 3 秒：一秒内不翻页，之后正常翻页。
     QVERIFY(!QTest::qWaitFor([&]() { return viewer.current_image_path() != paths[0]; }, 1000));
     QTRY_COMPARE_WITH_TIMEOUT(viewer.current_image_path(), paths[1], 4000);
+}
+
+void viewer_test::jpeg_preview_preserves_size_and_detail()
+{
+    QFile file(write_image("landscape.jpg", {4097, 2049}));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto orientation = QByteArray::fromHex("ffe1002245786966000049492a0008000000010012010300010000000600000000000000");
+    const auto path = write_file("portrait.jpg", file.readAll().insert(2, orientation));
+    image_viewer_window viewer;
+    viewer.resize(720, 680);
+    viewer.set_image_path(path);
+    viewer.show();
+    QTRY_VERIFY(is_displaying(viewer, path));
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    auto* view = viewer.findChild<QGraphicsView*>();
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
+    const QSize size(2049, 4097);
+    QCOMPARE(view->sceneRect().size().toSize(), size);
+    QVERIFY(viewer.windowTitle().contains("2049x4097"));
+    QVERIFY(viewer.findChild<QLabel*>("status_image_info")->text().contains("2049x4097"));
+    QVERIFY(item->pixmap().width() < size.width());
+    QVERIFY(item->pixmap().height() >= size.height() * view->transform().m11() * view->devicePixelRatioF());
+    QMetaObject::invokeMethod(&viewer, "rotate_right");
+    QCOMPARE(view->sceneRect().size().toSize(), size.transposed());
+    pool_blocker pending;
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    QCOMPARE(view->transform().m11(), 1.0);
+    const auto center = view->mapToScene(view->viewport()->rect().center());
+    pending.unblock();
+    QTRY_COMPARE(item->pixmap().size(), size);
+    QCOMPARE(view->mapToScene(view->viewport()->rect().center()), center);
+    QCOMPARE(view->sceneRect().size().toSize(), size.transposed());
+    QCOMPARE(item->pixmap().toImage(), load_image_file(path).first);
+}
+
+void viewer_test::jpeg_prefetch_tracks_navigation_and_zoom()
+{
+    const QStringList paths = {write_image("start.png"), write_image("middle.png"), write_image("tall.jpg", {768, 8192})};
+    image_viewer_window viewer;
+    viewer.resize(960, 560);
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    auto* view = viewer.findChild<QGraphicsView*>();
+    {
+        const pool_blocker pending;
+        QTest::keyClick(&viewer, Qt::Key_Right);
+        QVERIFY(is_displaying(viewer, paths[2]));
+        QCOMPARE(view->sceneRect().size().toSize(), QSize(768, 8192));
+        QMetaObject::invokeMethod(&viewer, "set_fit_width_mode");
+        QTest::keyClick(&viewer, Qt::Key_Left);
+        QVERIFY(is_displaying(viewer, paths[1]));
+    }
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(view->sceneRect().size().toSize(), QSize(40, 20));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[2]));
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
+    QTRY_COMPARE(item->pixmap().size(), QSize(768, 8192));
+}
+
+void viewer_test::jpeg_resize_rechecks_file_version()
+{
+    const auto path = write_image("resize.jpg", {4096, 2048});
+    image_viewer_window viewer;
+    viewer.resize(700, 500);
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    {
+        const pool_blocker pending;
+        viewer.resize(1700, 1000);
+        QCOMPARE(write_image("resize.jpg", {160, 90}), path);
+    }
+    QTRY_VERIFY(viewer.windowTitle().contains("160x90"));
+    QCOMPARE(view->sceneRect().size().toSize(), QSize(160, 90));
+    QCOMPARE(view->transform().m11(), 1.0);
 }
 
 void viewer_test::double_click_toggles_actual_size()

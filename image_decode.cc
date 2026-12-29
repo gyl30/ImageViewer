@@ -1,6 +1,7 @@
 #include "image_decode.h"
 
 #include <QBuffer>
+#include <tuple>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <io.h>
@@ -23,6 +24,7 @@ namespace
 constexpr qsizetype kMinDiscardBytes = 4 * 1024 * 1024;
 #endif
 constexpr int kDocumentLimit = 16 * 1024 * 1024;
+constexpr qint64 kMinPreviewPixels = 4 * 1024 * 1024;
 constexpr qint64 kMaxPixels = kMaxImageAllocMB * 1024LL * 1024 / 4;
 constexpr auto kTooLarge = "图片过大，无法安全解码";
 constexpr auto kCorrupt = "文件格式不受支持或文件已损坏";
@@ -193,6 +195,7 @@ preview_frame::preview_frame(preview_result&& result)
     : path(result.source.filePath()),
       version(result.version),
       status(std::move(result.status)),
+      original_size(result.original_size.isEmpty() ? result.image.size() : result.original_size),
       decoded_bytes(result.image.sizeInBytes()),
       pixmap(QPixmap::fromImage(std::move(result.image)))
 {
@@ -228,7 +231,7 @@ const preview_frame* preview_cache::find(const QString& path)
 void preview_cache::insert_decoded(const preview_frame& frame)
 {
     const auto& pixmap = frame.pixmap;
-    if (pixmap.isNull()) { return; }
+    if (pixmap.isNull() || pixmap.size() != frame.original_size) { return; }
     const qint64 stride = (qint64{pixmap.width()} * pixmap.depth() + 31) / 32 * 4;
     const qint64 bytes = stride * pixmap.height() + sizeof(cached_frame) +
                          (qint64{frame.path.size()} + frame.status.size()) * sizeof(QChar);
@@ -271,7 +274,7 @@ bool is_animated_image(const QString& path)
 
 namespace
 {
-std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_budget)
+std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_budget, QSize viewport, QSize& original_size)
 {
     if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
     if (prefetch_budget && file.size() > prefetch_budget) { return {}; }
@@ -298,8 +301,30 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
     const QSize size = reader.size();
     if (!size.isValid() && reader.error() != QImageReader::UnknownError) { return {{}, reader.errorString()}; }
     if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
-    if (prefetch_budget && (size.isEmpty() || pixels(size) > prefetch_budget / 4 ||
-                            (pixels(size) > prefetch_budget / 8 && QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() >= 64) ||
+    const auto orientation = read_orientation(reader, file.fileName());
+    QSize decoded_size = size;
+    if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels && pixels(size) <= kMaxPixels)
+    {
+        // 渐进 JPEG 即使缩小输出也会缓存全图系数。
+        if (prefetch_budget && pixels(size) > prefetch_budget / 4)
+        {
+            const auto position = file.pos();
+            if (!file.seek(0) || !is_streaming_jpeg(file) || !file.seek(position)) { return {}; }
+        }
+        if (orientation.swaps_axes) { viewport.transpose(); }
+        const auto fitted = QSizeF(size).scaled(viewport, Qt::KeepAspectRatio);
+        for (int divisor : {8, 4, 2})
+        {
+            const QSize scaled(size.width() / divisor, size.height() / divisor);
+            if (scaled.isEmpty() || scaled.width() < fitted.width() || scaled.height() < fitted.height()) { continue; }
+            original_size = orientation.swaps_axes ? size.transposed() : size;
+            decoded_size = scaled;
+            reader.setScaledSize(scaled);
+            break;
+        }
+    }
+    if (prefetch_budget && (size.isEmpty() || pixels(decoded_size) > prefetch_budget / 4 ||
+                            (pixels(decoded_size) > prefetch_budget / 8 && QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() >= 64) ||
                             (reader.supportsAnimation() && reader.imageCount() != 1)))
     {
         return {};
@@ -317,7 +342,6 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
         }
     }
     if (file.cancelled()) { return {}; }
-    const auto orientation = read_orientation(reader, file.fileName());
     QImage image = reader.read();
     if (file.cancelled()) { return {}; }
     if (image.isNull())
@@ -331,11 +355,22 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
 }
 }
 
+void preview_result::decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled)
+{
+    preview_file file(source.filePath(), cancelled);
+    if (file.cancelled()) { return; }
+    std::tie(image, error) = decode_image(file, budget, viewport, original_size);
+    if (file.cancelled())
+    {
+        image = {};
+        error.clear();
+    }
+    if (original_size.isEmpty()) { original_size = image.size(); }
+}
+
 std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget, const std::function<bool()>& cancelled)
 {
-    preview_file file(path, cancelled);
-    if (file.cancelled()) { return {}; }
-    auto result = decode_image(file, prefetch_budget);
-    if (file.cancelled()) { return {}; }
-    return result;
+    preview_result result(path);
+    result.decode({}, prefetch_budget, cancelled);
+    return {std::move(result.image), std::move(result.error)};
 }
