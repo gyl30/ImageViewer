@@ -122,7 +122,7 @@ pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Bat
     let mut options = CollatorOptions::default();
     options.strength = Some(Strength::Secondary);
     let collator = Collator::try_new(prefs, options).expect("内置 ICU 排序数据");
-    files.sort_unstable_by(|a, b| {
+    let compare = |a: &Entry, b: &Entry| {
         let order = a
             .sort_value
             .cmp(&b.sort_value)
@@ -133,31 +133,43 @@ pub fn scan(root: &Path, sort: Sort, stop: &AtomicBool, send: &mut dyn FnMut(Bat
         } else {
             order
         }
-    });
-    if !send(Batch::Prepared(files.len())) {
+    };
+    let count = files.len();
+    if !send(Batch::Prepared(count)) || stop.load(Ordering::Relaxed) {
         return;
     }
-    // 每检查一批候选文件就交付可读图片，避免损坏文件拖延首屏。
+    const FIRST_BATCH: usize = 32;
     const BATCH_SIZE: usize = 500;
+    if count > FIRST_BATCH {
+        files.select_nth_unstable_by(FIRST_BATCH, compare);
+    }
+    let (first, rest) = files.split_at_mut(count.min(FIRST_BATCH));
+    let mut checked = 0;
     let mut batch = Vec::new();
-    let count = files.len();
-    for (i, file) in files.into_iter().enumerate() {
+    for group in [first, rest] {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if let Some((width, height)) = media::dimensions(&file.path) {
-            batch.push(Photo {
-                path: file.path,
-                width,
-                height,
-                bytes: file.bytes,
-            });
-        }
-        if ((i + 1).is_multiple_of(BATCH_SIZE) || i + 1 == count)
-            && !batch.is_empty()
-            && !send(Batch::Images(std::mem::take(&mut batch)))
-        {
-            return;
+        group.sort_unstable_by(compare);
+        for file in group {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some((width, height)) = media::dimensions(&file.path) {
+                batch.push(Photo {
+                    path: std::mem::take(&mut file.path),
+                    width,
+                    height,
+                    bytes: file.bytes,
+                });
+            }
+            checked += 1;
+            if (checked == FIRST_BATCH || checked.is_multiple_of(BATCH_SIZE) || checked == count)
+                && !batch.is_empty()
+                && !send(Batch::Images(std::mem::take(&mut batch)))
+            {
+                return;
+            }
         }
     }
     send(Batch::Finished(start.elapsed()));
@@ -423,6 +435,41 @@ mod tests {
         assert_order(root, SortKey::Name, ["nested/a2.BMP", "A10.png"]);
         for key in [SortKey::Modified, SortKey::Size] {
             assert_order(root, key, ["A10.png", "nested/a2.BMP"]);
+        }
+    }
+
+    #[test]
+    fn first_images_are_available_before_reading_the_end_of_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths: Vec<_> = (1..=80)
+            .map(|i| dir.path().join(format!("image{i}.png")))
+            .collect();
+        for path in paths.iter().rev() {
+            fs::copy("../../tools/release/fixtures/color.png", path).unwrap();
+        }
+        for descending in [false, true] {
+            let last = paths.last().unwrap();
+            let mut found = Vec::new();
+            scan(
+                dir.path(),
+                Sort {
+                    key: SortKey::Name,
+                    descending,
+                },
+                &AtomicBool::new(false),
+                &mut |batch| {
+                    if let Batch::Images(photos) = batch {
+                        if found.is_empty() {
+                            fs::remove_file(last).unwrap();
+                        }
+                        found.extend(photos.into_iter().map(|p| p.path));
+                    }
+                    true
+                },
+            );
+            assert_eq!(found, paths[..paths.len() - 1]);
+            fs::copy("../../tools/release/fixtures/color.png", last).unwrap();
+            paths.reverse();
         }
     }
 
