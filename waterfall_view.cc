@@ -25,7 +25,6 @@ waterfall_view::waterfall_view(QWidget* parent) : QGraphicsView(parent)
     connect(debounce_timer_, &QTimer::timeout, this, &waterfall_view::on_interaction_finished);
     viewport_timer_ = new QTimer(this);
     viewport_timer_->setSingleShot(true);
-    viewport_timer_->setInterval(16);
     connect(viewport_timer_, &QTimer::timeout, this, &waterfall_view::check_visible_area);
 }
 
@@ -38,10 +37,7 @@ bool waterfall_view::event(QEvent* event)
 #endif
     )
     {
-        if (!viewport_timer_->isActive())
-        {
-            viewport_timer_->start();
-        }
+        schedule_viewport_update();
     }
     return result;
 }
@@ -51,18 +47,20 @@ void waterfall_view::resizeEvent(QResizeEvent* event)
     QGraphicsView::resizeEvent(event);
 
     debounce_timer_->start();
-    if (!viewport_timer_->isActive())
-    {
-        viewport_timer_->start();
-    }
+    schedule_viewport_update();
 }
 
 void waterfall_view::scrollContentsBy(int dx, int dy)
 {
     QGraphicsView::scrollContentsBy(dx, dy);
+    schedule_viewport_update();
+}
+
+void waterfall_view::schedule_viewport_update()
+{
     if (!viewport_timer_->isActive())
     {
-        viewport_timer_->start();
+        viewport_timer_->start(static_cast<int>(next_viewport_update_.remainingTime()));
     }
 }
 
@@ -82,6 +80,7 @@ void waterfall_view::check_visible_area()
     {
         return;
     }
+    next_viewport_update_.setRemainingTime(16);
     const QRect view_rect = viewport()->rect();
     QRectF scene_rect = mapToScene(view_rect).boundingRect();
     wf_scene->update_viewport(scene_rect);

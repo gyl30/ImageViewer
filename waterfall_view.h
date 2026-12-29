@@ -2,6 +2,7 @@
 #define WATERFALL_VIEW_H
 
 #include <QTimer>
+#include <QDeadlineTimer>
 #include <QGraphicsView>
 
 class waterfall_view : public QGraphicsView
@@ -25,8 +26,11 @@ class waterfall_view : public QGraphicsView
     void on_interaction_finished();
 
    private:
+    void schedule_viewport_update();
+
     QTimer* debounce_timer_;
     QTimer* viewport_timer_;
+    QDeadlineTimer next_viewport_update_;
 };
 
 #endif
