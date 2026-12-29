@@ -1,5 +1,7 @@
 mod controls;
 mod frame;
+#[cfg(target_os = "linux")]
+mod gl_fallback;
 mod surface;
 mod textures;
 
@@ -77,6 +79,10 @@ async fn open(
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
+        #[cfg(target_os = "linux")]
+        if !preview {
+            gl_fallback::retry_if_needed(window);
+        }
         cx.new(|cx| {
             let fullscreen = preview && saved.fullscreen;
             let custom_frame = matches!(

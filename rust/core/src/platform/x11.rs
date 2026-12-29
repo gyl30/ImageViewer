@@ -34,6 +34,11 @@ fn detect_wheel_buttons() -> Option<bool> {
     Some(!vertical)
 }
 
+pub fn depth(id: u32) -> Option<u8> {
+    let (conn, _) = x11rb::connect(None).ok()?;
+    Some(conn.get_geometry(id).ok()?.reply().ok()?.depth)
+}
+
 pub fn position(id: u32, scale: f32) -> Option<[f32; 2]> {
     let (conn, _) = x11rb::connect(None).ok()?;
     let root = conn.get_geometry(id).ok()?.reply().ok()?.root;
