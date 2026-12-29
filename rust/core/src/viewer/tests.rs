@@ -496,6 +496,97 @@ fn changing_the_interval_restarts_the_countdown_before_wrapping() {
 }
 
 #[test]
+fn navigation_keeps_the_painted_view_until_the_next_frame_arrives() {
+    let mut v = gallery();
+    v.dispatch(Preview(2));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    v.dispatch(RotateRight);
+    v.dispatch(Zoom(2.));
+    let before = v.preview_or_thumbnail(500., 300.).unwrap();
+
+    v.dispatch(Next);
+    assert!(v.current(true).unwrap().ends_with("color.png"));
+    assert!(v.preview(500., 300.).is_none());
+    assert!(v.zoom_label().is_empty());
+    let during = v.preview_or_thumbnail(500., 300.).expect("翻图时画布为空");
+    assert_eq!(
+        (during.x, during.y, during.w, during.h),
+        (before.x, before.y, before.w, before.h)
+    );
+    assert_eq!(during.image.unwrap().pixels, before.image.unwrap().pixels);
+
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    let after = v.preview_or_thumbnail(500., 300.).unwrap();
+    assert_eq!((after.w, after.h), (128., 96.));
+    assert!(v.title(true).starts_with("Viewer - color.png"));
+}
+
+#[test]
+fn a_loading_hint_retires_the_previous_frame() {
+    let mut v = gallery();
+    v.dispatch(Preview(2));
+    v.dispatch(Original);
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    let (resume, blocked) = std::sync::mpsc::channel::<()>();
+    let blocked = std::sync::Mutex::new(blocked);
+    v.wake = Arc::new(move || {
+        let _ = blocked.lock().unwrap().recv_timeout(Duration::from_secs(5));
+    });
+    v.dispatch(Next);
+    assert!(v.preview_or_thumbnail(500., 300.).is_some());
+    v.tick_at(Instant::now() + Duration::from_millis(201), false);
+    assert!(v.status(true).starts_with("正在打开"));
+    assert!(v.preview_or_thumbnail(500., 300.).is_none());
+    drop(resume);
+}
+
+#[test]
+fn a_transition_does_not_survive_cache_clear_reopen_or_another_navigation() {
+    for action in [ClearCache, Preview(4), Next] {
+        let mut v = gallery();
+        v.dispatch(Preview(2));
+        wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+        v.dispatch(Next);
+        assert!(v.preview_or_thumbnail(500., 300.).is_some());
+        v.dispatch(action);
+        assert!(v.preview_or_thumbnail(500., 300.).is_none());
+    }
+}
+
+#[test]
+fn a_deleted_photo_is_never_a_navigation_placeholder() {
+    for navigating in [false, true] {
+        let mut v = gallery();
+        v.dispatch(Preview(2));
+        wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+        if navigating {
+            v.dispatch(Next);
+        }
+        v.remove(&fixtures().join("color.jpg"));
+        assert!(v.current(true).unwrap().ends_with("color.png"));
+        assert!(v.preview_or_thumbnail(500., 300.).is_none());
+    }
+}
+
+#[test]
+fn a_decode_error_replaces_the_previous_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["color.jpg", "color.png"] {
+        std::fs::copy(fixtures().join(name), dir.path().join(name)).unwrap();
+    }
+    let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+    v.dispatch(Open(dir.path().to_owned()));
+    wait_for(&mut v, |v| matches!(v.catalog.state, State::Ready(_)));
+    v.dispatch(Preview(0));
+    wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+    std::fs::write(dir.path().join("color.png"), b"corrupt").unwrap();
+    v.dispatch(Next);
+    assert!(v.preview_or_thumbnail(500., 300.).is_some());
+    wait_for(&mut v, |v| !v.preview_message().is_empty());
+    assert!(v.preview_or_thumbnail(500., 300.).is_none());
+}
+
+#[test]
 fn pending_preview_ignores_transforms_until_the_first_frame() {
     let mut v = gallery();
     v.dispatch(Preview(0));
