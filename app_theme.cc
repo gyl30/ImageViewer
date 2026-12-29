@@ -187,8 +187,9 @@ std::optional<app_theme> system_theme_changed(bool dark)
     return restore.value_or(app_theme::light);
 }
 
-void apply_app_theme(app_theme theme)
+void apply_app_theme(std::optional<app_theme> selection)
 {
+    const auto theme = selection ? *selection : saved_theme();
     const auto& entry = kThemes.at(static_cast<size_t>(theme));
     const QPalette palette = make_palette(entry.colors, theme == app_theme::dark);
     QString style = make_style_sheet(entry.colors, palette);
@@ -216,19 +217,23 @@ void apply_app_theme(app_theme theme)
     qApp->setStyleSheet(style);
 
     QSettings settings("gyl30", "ImageViewer");
-    if (theme != app_theme::dark) { settings.remove(kPreviousClassic); }
+    if (theme != app_theme::dark)
+    {
+        if (settings.contains(kPreviousClassic)) { settings.remove(kPreviousClassic); }
+    }
     else if (settings.contains(kClassicTheme))
     {
         settings.setValue(kPreviousClassic, settings.value(kClassicTheme));
     }
     if (entry.classic_style)
     {
-        settings.setValue(kClassicTheme, entry.key);
+        if (settings.value(kClassicTheme).toString() != entry.key) { settings.setValue(kClassicTheme, entry.key); }
     }
     else
     {
-        settings.remove(kClassicTheme);
-        settings.setValue(kDarkTheme, theme == app_theme::dark);
+        if (settings.contains(kClassicTheme)) { settings.remove(kClassicTheme); }
+        const bool dark = theme == app_theme::dark;
+        if (selection || (dark && !settings.contains(kDarkTheme))) { settings.setValue(kDarkTheme, dark); }
     }
 }
 

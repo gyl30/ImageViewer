@@ -343,7 +343,8 @@ void main_window::load_settings()
     QSettings settings("gyl30", "ImageViewer");
 
     restoreGeometry(settings.value("main_window/geometry").toByteArray());
-    set_theme(saved_theme());
+    apply_app_theme();
+    view_->setBackgroundBrush(QApplication::palette().base());
 
     recent_folder_paths_ = settings.value("main_window/recent_folder_paths").toStringList();
     recent_image_paths_ = settings.value("main_window/recent_image_paths").toStringList();
@@ -372,6 +373,10 @@ void main_window::load_settings()
 void main_window::save_settings() const
 {
     QSettings settings("gyl30", "ImageViewer");
+    if (current_theme() == app_theme::light && !settings.contains("main_window/dark_theme"))
+    {
+        settings.setValue("main_window/dark_theme", false);
+    }
     settings.setValue("main_window/geometry", saveGeometry());
     settings.setValue("main_window/recent_folder_paths", recent_folder_paths_);
     settings.setValue("main_window/recent_image_paths", recent_image_paths_);

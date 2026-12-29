@@ -58,8 +58,15 @@ void import_shared_preferences()
     if (!data) { return; }
     const auto& root = *data;
     QSettings settings("gyl30", "ImageViewer");
-    if (root["dark"].isBool()) { settings.setValue("main_window/dark_theme", root["dark"].toBool()); }
-    if (root["last_dir"].isString()) { settings.setValue("main_window/last_open_dir", root["last_dir"].toString()); }
+    const auto update = [&settings](const QString& key, auto value)
+    {
+        if (!settings.contains(key) || settings.value(key).value<decltype(value)>() != value)
+        {
+            settings.setValue(key, value);
+        }
+    };
+    if (root["dark"].isBool()) { update("main_window/dark_theme", root["dark"].toBool()); }
+    if (root["last_dir"].isString()) { update("main_window/last_open_dir", root["last_dir"].toString()); }
     const bool migrated = settings.value("main_window/shared_preferences").toBool();
     const auto import_recent = [&](const QString& name, const QString& key, bool folder)
     {
@@ -71,26 +78,26 @@ void import_shared_preferences()
         }
         if (!migrated) { merged += settings.value(key).toStringList(); }
         prune_recent_paths(merged, folder);
-        settings.setValue(key, merged);
+        update(key, merged);
     };
     import_recent("folders", "main_window/recent_folder_paths", true);
     import_recent("images", "main_window/recent_image_paths", false);
     const auto sort = root["sort"].toObject();
     if (const auto key = sort_keys.indexOf(sort["key"].toString()); key >= 0)
     {
-        settings.setValue("main_window/sort_mode", static_cast<int>(key));
+        update("main_window/sort_mode", static_cast<int>(key));
     }
-    if (sort["descending"].isBool()) { settings.setValue("main_window/sort_descending", sort["descending"].toBool()); }
+    if (sort["descending"].isBool()) { update("main_window/sort_descending", sort["descending"].toBool()); }
     const auto preview = root["preview"].toObject();
     if (const auto mode = view_modes.indexOf(preview["mode"].toString()); mode >= 0)
     {
-        settings.setValue("viewer_window/view_mode", static_cast<int>(mode));
+        update("viewer_window/view_mode", static_cast<int>(mode));
     }
     if (const double seconds = preview["seconds"].toDouble(); seconds >= 0.1 && seconds <= 60)
     {
-        settings.setValue("viewer_window/slideshow_interval_ms", qRound(seconds * 1000));
+        update("viewer_window/slideshow_interval_ms", qRound(seconds * 1000));
     }
-    if (preview["looping"].isBool()) { settings.setValue("viewer_window/slideshow_loop_enabled", preview["looping"].toBool()); }
+    if (preview["looping"].isBool()) { update("viewer_window/slideshow_loop_enabled", preview["looping"].toBool()); }
 }
 
 void export_shared_preferences()

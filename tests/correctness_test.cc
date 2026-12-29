@@ -2712,13 +2712,21 @@ void correctness_test::night_mode_restores_light_theme()
     {
         if (auto theme = system_theme_changed(dark)) { apply_app_theme(*theme); }
     };
+    apply_app_theme(app_theme::light);
+    settings.remove("main_window/dark_theme");
+    apply_app_theme();
+    QCOMPARE(current_theme(), app_theme::light);
+    QVERIFY(!settings.contains("main_window/dark_theme"));
+    apply_app_theme(app_theme::light);
+    QCOMPARE(settings.value("main_window/dark_theme"), QVariant(false));
+
     for (const auto daylight : {app_theme::light, app_theme::xp, app_theme::mac})
     {
         settings.remove("main_window/last_system_dark");
         apply_app_theme(daylight);
         notify(true);
         QCOMPARE(current_theme(), app_theme::dark);
-        apply_app_theme(saved_theme());
+        apply_app_theme();
         notify(true);
         QCOMPARE(current_theme(), app_theme::dark);
         notify(false);
