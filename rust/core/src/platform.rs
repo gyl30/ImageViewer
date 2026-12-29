@@ -12,6 +12,18 @@ use std::{
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
 
+#[cfg(target_os = "linux")]
+pub fn restart_command() -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new("/proc/self/exe");
+    let mut args = std::env::args_os();
+    if let Some(name) = args.next() {
+        command.arg0(name);
+    }
+    command.args(args);
+    command
+}
+
 // winit 0.30 在 X11 上可能把同一滚轮按键的按下和释放都报告成整格滚动。
 #[derive(Default)]
 pub struct X11Wheel {

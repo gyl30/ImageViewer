@@ -3,6 +3,8 @@ mod accessibility;
 mod frame;
 mod input;
 mod pinch;
+#[cfg(target_os = "linux")]
+mod startup;
 mod style;
 mod surface;
 mod toolbar;
@@ -25,6 +27,13 @@ use surface::Surface;
 use toolbar::Popup;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    return startup::run(run);
+    #[cfg(not(target_os = "linux"))]
+    run()
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let viewer = Cell::new(Some(Viewer::new()?));
     iced::daemon(
         move || App::new(viewer.take().expect("每个进程仅初始化一个查看器")),
@@ -688,6 +697,10 @@ impl App {
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         let preview = id != self.gallery.id;
+        #[cfg(target_os = "linux")]
+        if preview || !self.viewer.has_preview() {
+            startup::ready();
+        }
         let window = if preview {
             let Some(window) = &self.preview else {
                 return iced::widget::space().into();

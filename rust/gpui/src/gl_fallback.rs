@@ -1,7 +1,7 @@
-use std::{env, ffi::OsStr, os::unix::process::CommandExt, process::Command};
+use std::{env, ffi::OsStr, os::unix::process::CommandExt};
 
 use gpui::{GpuSpecs, Window};
-use imageviewer_core::platform::x11;
+use imageviewer_core::platform::{restart_command, x11};
 
 const DISABLED: &str = "/dev/null";
 
@@ -29,15 +29,8 @@ pub fn retry_if_needed(window: &Window) {
         return;
     }
 
-    // GPUI 0.3 固定启用 Vulkan 和 GL。只在替换进程中屏蔽 Vulkan，
-    // 同时用屏蔽值阻止驱动忽略设置时反复重启。
-    let mut command = Command::new("/proc/self/exe");
-    let mut args = env::args_os();
-    if let Some(name) = args.next() {
-        command.arg0(name);
-    }
-    let error = command
-        .args(args)
+    // GPUI 0.3 固定启用 Vulkan 和 GL，不读取 WGPU_BACKEND。
+    let error = restart_command()
         .env_remove("VK_DRIVER_FILES")
         .env("VK_ICD_FILENAMES", DISABLED)
         .exec();
