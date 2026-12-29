@@ -280,12 +280,16 @@ fn decode_still(decoder: Box<dyn ImageDecoder>) -> Result<RgbaImage, String> {
     let (width, height) = decoder.dimensions();
     let mut image = RgbaImage::new(width, height);
     let pixels: &mut [u8] = &mut image;
-    let count = pixels.len() / 4;
+    let rgb_len = pixels.len() / 4 * 3;
     decoder
-        .read_image(&mut pixels[..count * 3])
+        .read_image(&mut pixels[..rgb_len])
         .map_err(read_error)?;
+    expand_rgb8_in_place(pixels);
+    Ok(image)
+}
 
-    // RGB 和 RGBA 共用一块内存。倒序展开，先暂存当前块以免覆盖未读像素。
+fn expand_rgb8_in_place(pixels: &mut [u8]) {
+    let count = pixels.len() / 4;
     let mut block = [[0; 3]; 1024];
     for start in (0..count).step_by(block.len()).rev() {
         let end = (start + block.len()).min(count);
@@ -296,7 +300,6 @@ fn decode_still(decoder: Box<dyn ImageDecoder>) -> Result<RgbaImage, String> {
             *out = [r, g, b, 255];
         }
     }
-    Ok(image)
 }
 
 fn single(image: RgbaImage) -> Frames<'static> {
