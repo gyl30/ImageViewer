@@ -1,5 +1,7 @@
 #include <QApplication>
 #include <QBuffer>
+#include <QColorSpace>
+#include <QDataStream>
 #include <QGraphicsView>
 #include <QGraphicsPixmapItem>
 #include <QMovie>
@@ -52,6 +54,7 @@
 #include <QCursor>
 #include <csignal>
 #include <memory>
+#include <zlib.h>
 #ifdef Q_OS_UNIX
 #include <sys/resource.h>
 #endif
@@ -165,6 +168,8 @@ class correctness_test : public QObject
     void failed_cache_write_preserves_files_data();
     void failed_cache_write_preserves_files();
     void thumbnail_alpha_roundtrip();
+    void png16_thumbnail_roundtrip_data();
+    void png16_thumbnail_roundtrip();
     void thumbnail_alpha_downscale_data();
     void thumbnail_alpha_downscale();
     void main_close_closes_viewer();
@@ -1456,6 +1461,79 @@ void correctness_test::thumbnail_alpha_roundtrip()
     cached.close();
     load(origin::decoded);
     load(origin::disk);
+}
+
+void correctness_test::png16_thumbnail_roundtrip_data()
+{
+    QTest::addColumn<QByteArray>("pixel_pair");
+    QTest::addColumn<bool>("transparent_tail");
+    QTest::addColumn<bool>("check_crc");
+    const auto opaque = QByteArray::fromHex("256784392a7ffffff9bfa3092653ffff");
+    QTest::newRow("translucent") << QByteArray::fromHex("256784392a7fd702f9bfa30926531b7e") << false << true;
+    QTest::newRow("opaque") << opaque << false << false;
+    QTest::newRow("transparent-last-pixel") << opaque << true << false;
+}
+
+void correctness_test::png16_thumbnail_roundtrip()
+{
+    QFETCH(QByteArray, pixel_pair);
+    QFETCH(bool, transparent_tail);
+    QFETCH(bool, check_crc);
+    QByteArray png = QByteArray::fromHex("89504e470d0a1a0a");
+    QDataStream stream(&png, QIODevice::Append);
+    const auto chunk = [&](const QByteArray& type, const QByteArray& data)
+    {
+        const auto bytes = type + data;
+        stream << quint32(data.size());
+        stream.writeRawData(bytes.constData(), bytes.size());
+        stream << quint32(crc32(0, reinterpret_cast<const Bytef*>(bytes.constData()), bytes.size()));
+    };
+    chunk("IHDR", QByteArray::fromHex("00000400000004001006000000"));
+    const QColorSpace profile(QColorSpace::DisplayP3);
+    chunk("iCCP", QByteArrayLiteral("ICC\0\0") + qCompress(profile.iccProfile()).mid(4));
+    chunk("iTXt", QByteArrayLiteral("Title\0\0\0\0\0缩略图"));
+    auto rows = ('\0' + pixel_pair.repeated(512)).repeated(1024);
+    if (transparent_tail) { rows.replace(rows.size() - 2, 2, QByteArray(2, '\0')); }
+    const auto compressed = qCompress(rows).mid(4);
+    chunk("IDAT", compressed.left(compressed.size() / 2));
+    const auto idat_crc = png.size() - 1;
+    chunk("IDAT", compressed.mid(compressed.size() / 2));
+    chunk("IEND", {});
+
+    const QSize target(160, 160);
+    const auto expected = QImage::fromData(png).scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                              .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    QVERIFY(!expected.isNull());
+    QTemporaryDir dir;
+    using origin = image_loader::thumbnail_source;
+    for (const auto source : {origin::decoded, origin::disk, origin::failed})
+    {
+        if (source == origin::failed && !check_crc) { break; }
+        const auto path = dir.filePath(source == origin::failed ? "corrupt.png" : "unfiltered.png");
+        if (source != origin::disk)
+        {
+            if (source == origin::failed) { png[idat_crc] ^= 1; }
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(png), png.size());
+        }
+
+        loader_worker worker;
+        QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
+        worker.loader->request_thumbnails({{1, path, target, 1}});
+        worker.thread.start();
+        QTRY_COMPARE(loaded.size(), 1);
+        QCOMPARE(loaded.first()[4].value<origin>(), source);
+        const auto image = loaded.first()[2].value<QImage>();
+        if (source == origin::failed)
+        {
+            QVERIFY(image.isNull());
+            continue;
+        }
+        QCOMPARE(image, expected);
+        QCOMPARE(image.colorSpace(), expected.colorSpace());
+        QCOMPARE(image.text("Title"), expected.text("Title"));
+    }
 }
 
 void correctness_test::thumbnail_alpha_downscale_data()
