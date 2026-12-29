@@ -1,4 +1,7 @@
 #include <QClipboard>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
 #include <QGraphicsSceneContextMenuEvent>
 #include <QMenu>
 #include <QPainter>
@@ -104,6 +107,7 @@ class gallery_test : public QObject
 
    private slots:
     void scan_keeps_sizes_in_sorted_order();
+    void scan_orders_duplicate_names_across_batches();
     void scroll_burst_loads_only_final_viewport();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
@@ -192,6 +196,54 @@ void gallery_test::scan_keeps_sizes_in_sorted_order()
     {
         QCOMPARE(actual.at(i).path, expected.at(i).path);
         QCOMPARE(actual.at(i).original_size, expected.at(i).original_size);
+    }
+}
+
+void gallery_test::scan_orders_duplicate_names_across_batches()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QDir root(directory.path());
+    QVERIFY(root.mkdir("A"));
+    QVERIFY(root.mkdir("B"));
+    QMap<int, QStringList> groups[3];
+    for (int i = 0; i < 751; ++i)
+    {
+        const int size_group = i % 3;
+        const int time_group = i % 5;
+        QImage image(4 + 4 * size_group, 4, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        for (const QString& album : {QString("A"), QString("B")})
+        {
+            const auto path = root.filePath(QString("%1/photo%2.bmp").arg(album).arg(i));
+            QVERIFY(image.save(path));
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            const auto timestamp = QDateTime::fromSecsSinceEpoch(1700000000 + time_group * 60);
+            QVERIFY(file.setFileTime(timestamp, QFileDevice::FileModificationTime));
+            groups[0][0].append(path);
+            groups[1][time_group].append(path);
+            groups[2][size_group].append(path);
+        }
+    }
+
+    file_scanner scanner;
+    QStringList actual;
+    connect(&scanner, &file_scanner::images_scanned_batch, this, [&](const QList<image_meta>& batch)
+    {
+        for (const auto& image : batch) { actual.append(image.path); }
+    });
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        QStringList expected;
+        for (const auto& group : groups[mode]) { expected.append(group); }
+        for (bool descending : {false, true})
+        {
+            actual.clear();
+            if (descending) { std::reverse(expected.begin(), expected.end()); }
+            scanner.start_scan(root.path(), scanner.stop_scan(), mode, descending);
+            QCOMPARE(actual, expected);
+        }
     }
 }
 

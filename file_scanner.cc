@@ -1,6 +1,8 @@
 #include "file_scanner.h"
 #include "capture_info.h"
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <QCollator>
 #include <QDirIterator>
 #include <QImageReader>
@@ -29,6 +31,26 @@ struct scanned_image
     qsizetype name_offset;
     qint64 sort_value;
 };
+
+auto image_order(const QLocale& locale, bool descending)
+{
+    QCollator collator(locale);
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+
+    return [collator, descending](const scanned_image& a, const scanned_image& b)
+    {
+        if (a.sort_value != b.sort_value)
+        {
+            return descending ? a.sort_value > b.sort_value : a.sort_value < b.sort_value;
+        }
+        int cmp = collator.compare(QStringView(a.path).sliced(a.name_offset), QStringView(b.path).sliced(b.name_offset));
+        if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseInsensitive); }
+        // 在区分大小写的文件系统上，两个不同目录可能仅大小写不同。
+        if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseSensitive); }
+        return descending ? cmp > 0 : cmp < 0;
+    };
+}
 
 QSize read_image_size(const QString& path)
 {
@@ -103,26 +125,9 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         return;
     }
 
-    QCollator collator;
-    if (collator.locale().language() == QLocale::C)
-    {
-        collator.setLocale(QLocale(QLocale::English));
-    }
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-
-    const auto less = [&](const scanned_image& a, const scanned_image& b)
-    {
-        if (a.sort_value != b.sort_value)
-        {
-            return descending ? a.sort_value > b.sort_value : a.sort_value < b.sort_value;
-        }
-        int cmp = collator.compare(QStringView(a.path).sliced(a.name_offset), QStringView(b.path).sliced(b.name_offset));
-        if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseInsensitive); }
-        // 在区分大小写的文件系统上，两个不同目录可能仅大小写不同。
-        if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseSensitive); }
-        return descending ? cmp > 0 : cmp < 0;
-    };
+    QLocale locale = QLocale().collation();
+    if (locale.language() == QLocale::C) { locale = QLocale(QLocale::English); }
+    const auto less = image_order(locale, descending);
     const auto first_end = scanned_images.begin() + std::min(kEmitBatchSize, scanned_images.size());
     if (first_end != scanned_images.end())
     {
@@ -157,7 +162,21 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
 
         if (i == kEmitBatchSize)
         {
-            std::sort(first_end, scanned_images.end(), less);
+            const auto last = scanned_images.end();
+            if (pool.maxThreadCount() == 1 || last - first_end < 2 * kEmitBatchSize)
+            {
+                std::sort(first_end, last, less);
+            }
+            else
+            {
+                const auto middle = first_end + (last - first_end) / 2;
+                std::nth_element(first_end, middle, last, less);
+                std::array halves = {std::pair(first_end, middle), std::pair(middle, last)};
+                QtConcurrent::blockingMap(&pool, halves.begin(), halves.end(), [locale, descending](auto range)
+                {
+                    std::sort(range.first, range.second, image_order(locale, descending));
+                });
+            }
         }
         qsizetype end = std::min(i + kEmitBatchSize, scanned_images.size());
         for (qsizetype j = i; j < end; ++j)
