@@ -31,6 +31,28 @@ fn gallery() -> Viewer {
 }
 
 #[test]
+fn gallery_scan_and_thumbnails_finish_without_polling() {
+    let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
+    viewer.dispatch(Open(fixtures()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    viewer.watch_updates(move || {
+        let _ = tx.send(());
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        viewer.tick(false);
+        let cards = viewer.gallery(1200., 800.);
+        if !viewer.busy() {
+            assert_eq!(cards.len(), 5);
+            assert!(cards.iter().all(|card| card.image.is_some()));
+            break;
+        }
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("扫描和缩略图完成均应唤醒图库");
+    }
+}
+
+#[test]
 fn polling_a_ready_preview_receives_the_first_frame_only_once() {
     let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
     assert!(!viewer.poll_preview());

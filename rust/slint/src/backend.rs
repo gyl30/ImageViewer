@@ -171,17 +171,12 @@ struct Controller {
     timer: std::rc::Weak<slint::Timer>,
     viewer: RefCell<Viewer>,
     dirty: Cell<bool>,
-    preview_visible: Cell<bool>,
     clipboard: RefCell<Option<arboard::Clipboard>>,
 }
 
 impl Controller {
     fn wake(&self) {
-        self.schedule(if self.preview_visible.get() {
-            Duration::from_millis(2)
-        } else {
-            Duration::from_millis(20)
-        });
+        self.schedule(Duration::from_millis(2));
     }
 
     fn schedule(&self, delay: Duration) {
@@ -700,6 +695,8 @@ impl Window {
 
     fn set_tiles(&mut self, cards: Vec<Card>) {
         let mut visible = HashMap::with_capacity(cards.len());
+        let gallery_ready = !self.preview && cards.iter().all(|card| card.image.is_some());
+        let mut redraw = false;
         let tiles: Vec<_> = cards
             .into_iter()
             .map(|c| {
@@ -717,12 +714,7 @@ impl Window {
                 };
                 if let Some(picture) = c.image {
                     tile.pixels = self.images.remove(&picture.id).unwrap_or_else(|| {
-                        if self.preview && picture.still {
-                            // Slint 在 X11 上默认等一个刷新周期，翻图首帧直接排入本轮重绘。
-                            self.screen
-                                .window()
-                                .with_winit_window(|w| w.request_redraw());
-                        }
+                        redraw |= gallery_ready || (self.preview && picture.still);
                         let rgba = &picture.pixels;
                         Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
                             rgba.as_raw(),
@@ -736,6 +728,12 @@ impl Window {
             })
             .collect();
         self.images = visible;
+        if redraw {
+            // Slint 在 X11 上默认等一个刷新周期。
+            self.screen
+                .window()
+                .with_winit_window(|w| w.request_redraw());
+        }
         if tiles.len() != self.tiles.row_count() {
             self.tiles.set_vec(tiles);
         } else {
@@ -879,6 +877,9 @@ impl Window {
                 self.screen.set_welcome_title(Default::default());
             }
         }
+        if self.preview {
+            viewer.poll_preview();
+        }
         self.screen.set_caption(viewer.title(self.preview).into());
         if self.preview {
             let full = viewer.fullscreen();
@@ -926,7 +927,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         timer: Rc::downgrade(&timer),
         viewer: RefCell::new(Viewer::new()?),
         dirty: Cell::new(true),
-        preview_visible: Cell::new(false),
         clipboard: RefCell::default(),
     });
     let mut gallery = Window::new(&app, false)?;
@@ -938,40 +938,35 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     gallery.refresh(&mut app.viewer.borrow_mut(), true)?;
 
     let state = app.clone();
-    timer.start(
-        slint::TimerMode::SingleShot,
-        Duration::from_millis(20),
-        move || {
-            let mut viewer = app.viewer.borrow_mut();
-            let updates = viewer.tick(preview.as_ref().is_some_and(|w| w.screen.get_menu_open()));
-            let dirty = app.dirty.replace(false);
-            if let Err(error) = gallery
-                .refresh(&mut viewer, dirty || updates.gallery)
-                .and_then(|_| {
-                    if !viewer.has_preview() {
-                        if let Some(window) = preview.take() {
-                            window.screen.hide()?;
-                        }
-                        return Ok(());
+    timer.start(slint::TimerMode::SingleShot, Duration::ZERO, move || {
+        let mut viewer = app.viewer.borrow_mut();
+        let updates = viewer.tick(preview.as_ref().is_some_and(|w| w.screen.get_menu_open()));
+        let dirty = app.dirty.replace(false);
+        if let Err(error) = gallery
+            .refresh(&mut viewer, dirty || updates.gallery)
+            .and_then(|_| {
+                if !viewer.has_preview() {
+                    if let Some(window) = preview.take() {
+                        window.screen.hide()?;
                     }
-                    let window = match &mut preview {
-                        Some(window) => window,
-                        None => preview.insert(Window::new(&app, true)?),
-                    };
-                    window.refresh(&mut viewer, dirty || updates.preview)
-                })
-            {
-                eprintln!("窗口更新失败，{error}");
-                let _ = slint::quit_event_loop();
-            }
-            app.preview_visible.set(preview.is_some());
-            if app.dirty.get() {
-                app.wake();
-            } else if viewer.busy() {
-                app.schedule(Duration::from_millis(20));
-            }
-        },
-    );
+                    return Ok(());
+                }
+                let window = match &mut preview {
+                    Some(window) => window,
+                    None => preview.insert(Window::new(&app, true)?),
+                };
+                window.refresh(&mut viewer, dirty || updates.preview)
+            })
+        {
+            eprintln!("窗口更新失败，{error}");
+            let _ = slint::quit_event_loop();
+        }
+        if app.dirty.get() {
+            app.wake();
+        } else if viewer.busy() {
+            app.schedule(Duration::from_millis(20));
+        }
+    });
     let result = slint::run_event_loop();
     state.viewer.borrow().save();
     Ok(result?)

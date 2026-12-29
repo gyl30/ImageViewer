@@ -30,7 +30,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -182,9 +182,12 @@ impl Notice {
     }
 }
 
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
 pub struct Viewer {
     system_theme: Option<crate::theme::SystemTheme>,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    wake: Wake,
+    gallery_wake: Arc<Mutex<Option<Wake>>>,
     settings: Settings,
     dialog: Option<Dialog>,
     catalog: Catalog,
@@ -215,6 +218,7 @@ impl Viewer {
         Ok(Self {
             system_theme: None,
             wake: Arc::new(|| {}),
+            gallery_wake: Default::default(),
             settings,
             dialog: None,
             catalog: Catalog::default(),
@@ -248,8 +252,19 @@ impl Viewer {
 
     pub fn watch_updates(&mut self, wake: impl Fn() + Send + Sync + 'static) {
         self.wake = Arc::new(wake);
+        *self.gallery_wake.lock().unwrap() = Some(self.wake.clone());
         let notify = self.wake.clone();
         self.system_theme = Some(crate::theme::SystemTheme::watch(move || notify()));
+    }
+
+    fn wake_gallery_once(&self) -> impl Fn() + Send + Sync + use<> {
+        let pending = self.gallery_wake.clone();
+        move || {
+            let wake = pending.lock().unwrap().take();
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
     }
 
     pub fn update_theme(&mut self) -> bool {
@@ -391,6 +406,7 @@ impl Viewer {
     }
 
     fn tick_at(&mut self, now: Instant, preview_menu_open: bool) -> Updates {
+        *self.gallery_wake.lock().unwrap() = Some(self.wake.clone());
         let catalog = self.catalog.update();
         let mut changed = Updates {
             gallery: catalog | self.thumbs.receive(Picture::thumbnail),
@@ -454,7 +470,7 @@ impl Viewer {
             self.layout.prefetch(self.viewport),
             self.layout.width,
             8192,
-            || {},
+            self.wake_gallery_once(),
         );
         visible
             .into_iter()
@@ -519,10 +535,11 @@ impl Viewer {
         self.thumbs.reset();
         let root = path.clone();
         let sort = self.settings.sort;
-        let stream = self.scanner.start(
-            || {},
-            move |stop, send| catalog::scan(&root, sort, stop, send),
-        );
+        let stream = self
+            .scanner
+            .start(self.wake_gallery_once(), move |stop, send| {
+                catalog::scan(&root, sort, stop, send)
+            });
         self.catalog = Catalog::new(path, stream);
     }
 
