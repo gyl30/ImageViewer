@@ -278,20 +278,26 @@ void image_loader::discard_prefetch()
 
 void image_loader::prefetch_thumbnails(const QString& current_key)
 {
-    discard_prefetch();
     QMutexLocker locker(&mutex_);
     const auto candidates = task_queue_.mid(0, prefetch_pool_.maxThreadCount());
     locker.unlock();
+    QHash<QString, QFuture<QImage>> next;
     for (const auto& task : candidates)
     {
         const auto version = image_version::read(task.path);
         if (version.bytes <= 0 || version.bytes > kMaxPrefetchBytes) { continue; }
         const auto key = disk_cache_path(task, version);
-        if (key == current_key || prefetched_.contains(key) || QFileInfo::exists(key)) { continue; }
+        if (key == current_key || next.contains(key)) { continue; }
+        if (prefetched_.contains(key))
+        {
+            next.insert(key, prefetched_.take(key));
+            continue;
+        }
+        if (QFileInfo::exists(key)) { continue; }
         QMutexLocker lock(&mutex_);
         if (cache_.contains(key)) { continue; }
         lock.unlock();
-        prefetched_.insert(key, QtConcurrent::run(&prefetch_pool_, [task]()
+        next.insert(key, QtConcurrent::run(&prefetch_pool_, [task]()
         {
             QFile file(task.path);
             if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxPrefetchBytes) { return QImage(); }
@@ -303,6 +309,8 @@ void image_loader::prefetch_thumbnails(const QString& current_key)
             return decode_thumbnail(reader, task);
         }));
     }
+    for (auto& obsolete : prefetched_) { obsolete.cancel(); }
+    prefetched_ = std::move(next);
 }
 
 void image_loader::load_image_internal(const load_task& current_task)
@@ -342,21 +350,19 @@ void image_loader::load_image_internal(const load_task& current_task)
 
     QImageReader reader(current_task.path);
     const auto source_format = reader.format();
-    if (prefetched_.contains(cache_key))
+    if ((source_format == "png" || source_format == "jpeg") && can_prefetch(reader.size()))
     {
-        image = prefetched_.take(cache_key).result();
+        auto pending = prefetched_.take(cache_key);
+        prefetch_thumbnails(cache_key);
+        if (!pending.isCanceled()) { image = pending.result(); }
+    }
+    else if (!prefetched_.isEmpty() || prefetch_pool_.activeThreadCount())
+    {
+        discard_prefetch();
+        prefetch_pool_.waitForDone();
     }
     if (image.isNull())
     {
-        if ((source_format == "png" || source_format == "jpeg") && can_prefetch(reader.size()))
-        {
-            prefetch_thumbnails(cache_key);
-        }
-        else if (!prefetched_.isEmpty() || prefetch_pool_.activeThreadCount())
-        {
-            discard_prefetch();
-            prefetch_pool_.waitForDone();
-        }
         image = decode_thumbnail(reader, current_task);
     }
     if (!image.isNull() && image_version::read(current_task.path) == version)

@@ -1043,7 +1043,7 @@ void correctness_test::thumbnail_batch_changes_during_load()
     QImage image(160, 80, QImage::Format_RGB32);
     image.fill(Qt::red);
     QList<load_task> tasks;
-    for (quint64 id = 1; id <= 4; ++id)
+    for (quint64 id = 1; id <= 8; ++id)
     {
         const auto path = dir.filePath(QString::number(id) + ".png");
         QVERIFY(image.save(path));
@@ -1056,21 +1056,31 @@ void correctness_test::thumbnail_batch_changes_during_load()
     connect(&loader, &image_loader::thumbnail_loaded, &loader, [&](quint64 id)
     {
         events.append(-int(id));
-        if (id != 1) { return; }
-        loader.cancel_thumbnails({tasks[1].path});
-        loader.prioritize_thumbnails({4, 3});
+        if (id == 1)
+        {
+            loader.cancel_thumbnails({tasks[1].path});
+            loader.prioritize_thumbnails({4, 3, 5, 6, 7, 8});
+            return;
+        }
+        if (id != 4) { return; }
+        loader.cancel_thumbnails({tasks[4].path});
+        loader.prioritize_thumbnails({8, 3, 7, 6});
         QImage replacement(40, 60, QImage::Format_RGB32);
         replacement.fill(Qt::blue);
         QVERIFY(replacement.save(tasks[2].path));
     });
     QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
     loader.request_thumbnails(tasks);
-    QTRY_COMPARE(loaded.size(), 3);
-    QCOMPARE(events, QList<int>({1, -1, 4, -4, 3, -3}));
+    QTRY_COMPARE(loaded.size(), 6);
+    QCOMPARE(events, QList<int>({1, -1, 4, -4, 8, -8, 3, -3, 7, -7, 6, -6}));
     QCOMPARE(loaded[1][2].value<QImage>().size(), QSize(80, 40));
-    const auto replaced = loaded[2][2].value<QImage>();
+    const auto replaced = loaded[3][2].value<QImage>();
     QCOMPARE(replaced.size(), QSize(40, 60));
     QCOMPARE(replaced.pixelColor(0, 0), QColor(Qt::blue));
+    for (const auto& cancelled : {tasks[1], tasks[4]})
+    {
+        QVERIFY(!QFileInfo::exists(loader.disk_cache_path(cancelled, image_version::read(cancelled.path))));
+    }
 }
 
 void correctness_test::scanner_cancel_during_batch()
