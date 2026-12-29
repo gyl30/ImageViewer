@@ -20,6 +20,11 @@
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
+#ifdef Q_OS_LINUX
+#include <memory>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -82,6 +87,24 @@ bool can_prefetch(QSize size)
     return !size.isEmpty() && qint64{size.width()} * size.height() <= max_pixels;
 }
 
+#ifdef Q_OS_LINUX
+void discard_png_pixels(QImage& image)
+{
+    constexpr qsizetype min_bytes = 4 * 1024 * 1024;
+    if (image.sizeInBytes() < min_bytes || !image.isDetached()) { return; }
+
+    // 工作线程的堆可能保留整张原图。只归还像素范围内的完整页，避免影响相邻分配。
+    static const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) { return; }
+    void* pixels = image.bits();
+    size_t bytes = image.sizeInBytes();
+    if (pixels && std::align(page_size, page_size, pixels, bytes))
+    {
+        madvise(pixels, bytes - bytes % page_size, MADV_DONTNEED);
+    }
+}
+#endif
+
 QImage decode_thumbnail(QImageReader& reader, const load_task& task)
 {
     reader.setAutoTransform(true);
@@ -126,7 +149,18 @@ QImage decode_thumbnail(QImageReader& reader, const load_task& task)
     if (!image.isNull() && !task.target_size.isEmpty() &&
         (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
     {
-        image = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        // 原地预乘可省去整图副本，但缩到一半或更大时会改变 Qt 的插值结果。
+        const auto size = image.size().scaled(task.target_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+        if (2LL * size.width() < image.width() && 2LL * size.height() < image.height())
+        {
+            if (image.format() == QImage::Format_ARGB32) { image.convertTo(QImage::Format_ARGB32_Premultiplied); }
+            else if (image.format() == QImage::Format_RGBA64) { image.convertTo(QImage::Format_RGBA64_Premultiplied); }
+        }
+        auto thumbnail = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+#ifdef Q_OS_LINUX
+        if (reader.format() == "png") { discard_png_pixels(image); }
+#endif
+        return thumbnail;
     }
     return image;
 }

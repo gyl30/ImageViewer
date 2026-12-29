@@ -164,6 +164,8 @@ class correctness_test : public QObject
     void shared_thumbnail_cache();
     void failed_cache_write_leaves_no_file();
     void thumbnail_alpha_roundtrip();
+    void thumbnail_alpha_downscale_data();
+    void thumbnail_alpha_downscale();
     void main_close_closes_viewer();
     void scanner_reports_root_error();
     void theme_keeps_scene_items();
@@ -1410,6 +1412,49 @@ void correctness_test::thumbnail_alpha_roundtrip()
         worker.thread.start();
         QTRY_COMPARE(loaded.size(), 1);
         QCOMPARE(qvariant_cast<QImage>(loaded.first()[2]).pixelColor(0, 0), QColor(255, 0, 0, 128));
+    }
+}
+
+void correctness_test::thumbnail_alpha_downscale_data()
+{
+    QTest::addColumn<QSize>("size");
+    QTest::addColumn<QSize>("target");
+    QTest::newRow("large") << QSize(1440, 810) << QSize(160, 160);
+    QTest::newRow("small") << QSize(64, 36) << QSize(17, 17);
+    QTest::newRow("half") << QSize(64, 36) << QSize(32, 32);
+    QTest::newRow("near-original") << QSize(64, 36) << QSize(53, 53);
+}
+
+void correctness_test::thumbnail_alpha_downscale()
+{
+    QFETCH(QSize, size);
+    QFETCH(QSize, target);
+    for (const auto format : {QImage::Format_ARGB32, QImage::Format_RGBA64})
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("gradient.png");
+        QImage source(size, format);
+        for (int y = 0; y < source.height(); ++y)
+        {
+            const int green = 65535 * y / (source.height() - 1);
+            for (int x = 0; x < source.width(); ++x)
+            {
+                const int red = 65535 * x / (source.width() - 1);
+                const int alpha = x < source.width() / 2 ? 0 : 65535 - green;
+                source.setPixelColor(x, y, QColor::fromRgba64(red, green, 65535 - red, alpha));
+            }
+        }
+        QVERIFY(source.save(path));
+        const QImage decoded(path);
+        const auto expected = decoded.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                  .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QVERIFY(!expected.isNull());
+        loader_worker worker;
+        QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
+        worker.thread.start();
+        worker.loader->request_thumbnails({{1, path, target, 1}});
+        QTRY_COMPARE(loaded.size(), 1);
+        QCOMPARE(loaded.first()[2].value<QImage>(), expected);
     }
 }
 
