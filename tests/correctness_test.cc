@@ -148,6 +148,7 @@ class correctness_test : public QObject
     void fast_navigation();
     void large_image_and_close();
     void loader_cancel_and_clear();
+    void thumbnail_batch_changes_during_load();
     void scanner_cancel_during_batch();
     void panorama_is_requested_data();
     void panorama_is_requested();
@@ -1034,6 +1035,42 @@ void correctness_test::loader_cancel_and_clear()
     worker.loader->request_thumbnails({{4, second, QSize(50, 25), 2}});
     QTRY_COMPARE(loaded.size(), 3);
     QCOMPARE(loaded.last().first().toULongLong(), 4);
+}
+
+void correctness_test::thumbnail_batch_changes_during_load()
+{
+    QTemporaryDir dir;
+    QImage image(160, 80, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QList<load_task> tasks;
+    for (quint64 id = 1; id <= 4; ++id)
+    {
+        const auto path = dir.filePath(QString::number(id) + ".png");
+        QVERIFY(image.save(path));
+        tasks.append({id, path, QSize(80, 80), 1});
+    }
+
+    image_loader loader;
+    QList<int> events;
+    connect(&loader, &image_loader::thumbnail_started, &loader, [&](quint64 id) { events.append(int(id)); });
+    connect(&loader, &image_loader::thumbnail_loaded, &loader, [&](quint64 id)
+    {
+        events.append(-int(id));
+        if (id != 1) { return; }
+        loader.cancel_thumbnails({tasks[1].path});
+        loader.prioritize_thumbnails({4, 3});
+        QImage replacement(40, 60, QImage::Format_RGB32);
+        replacement.fill(Qt::blue);
+        QVERIFY(replacement.save(tasks[2].path));
+    });
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    loader.request_thumbnails(tasks);
+    QTRY_COMPARE(loaded.size(), 3);
+    QCOMPARE(events, QList<int>({1, -1, 4, -4, 3, -3}));
+    QCOMPARE(loaded[1][2].value<QImage>().size(), QSize(80, 40));
+    const auto replaced = loaded[2][2].value<QImage>();
+    QCOMPARE(replaced.size(), QSize(40, 60));
+    QCOMPARE(replaced.pixelColor(0, 0), QColor(Qt::blue));
 }
 
 void correctness_test::scanner_cancel_during_batch()

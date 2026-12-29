@@ -4,6 +4,9 @@
 #include <QObject>
 #include <QImage>
 #include <QCache>
+#include <QFuture>
+#include <QHash>
+#include <QThreadPool>
 #include <QList>
 #include <QSize>
 #include <QMutex>
@@ -40,8 +43,12 @@ class image_loader : public QObject
     [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
     void cleanup_disk_cache();
     void load_image_internal(const load_task& task);
+    void prefetch_thumbnails(const QString& current_key);
+    void discard_prefetch();
 
    private:
+    QThreadPool prefetch_pool_;
+    QHash<QString, QFuture<QImage>> prefetched_;
     QCache<QString, QImage> cache_;
     QList<load_task> task_queue_;
     QString disk_cache_dir_;

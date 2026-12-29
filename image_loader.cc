@@ -12,6 +12,8 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QRegularExpression>
+#include <QtConcurrentRun>
+#include <QThread>
 #include "image_loader.h"
 #include "capture_info.h"
 #include "image_decode.h"
@@ -26,6 +28,8 @@ constexpr int kMaxDiskCacheFiles = 1000;
 constexpr int kCacheRetainPercent = 80;
 constexpr int kPngCompression = 15;
 constexpr int kJpegQuality = 95;
+constexpr int kMaxParallelDecodes = 4;
+constexpr qint64 kMaxPrefetchBytes = 16 * 1024 * 1024;
 
 QString thumbnail_directory()
 {
@@ -46,14 +50,21 @@ QFileInfoList thumbnail_files(const QString& directory)
     return files;
 }
 
+QByteArray thumbnail_format(QFile& file)
+{
+    const auto header = file.peek(8);
+    if (header == QByteArrayLiteral("\x89PNG\r\n\x1a\n")) { return "png"; }
+    if (header.startsWith("\xff\xd8")) { return "jpeg"; }
+    return {};
+}
+
 QImage read_thumbnail(const QString& path, const QSize& target)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) { return {}; }
-    const QByteArray header = file.peek(8);
-    const bool png = header == QByteArrayLiteral("\x89PNG\r\n\x1a\n");
-    if (!png && !header.startsWith("\xff\xd8")) { return {}; }
-    QImageReader reader(&file, png ? "png" : "jpeg");
+    const auto format = thumbnail_format(file);
+    if (format.isEmpty()) { return {}; }
+    QImageReader reader(&file, format);
     reader.setAutoDetectImageFormat(false);
     const QSize size = reader.size();
     if (size.isEmpty() || size.width() > target.width() || size.height() > target.height() ||
@@ -63,10 +74,67 @@ QImage read_thumbnail(const QString& path, const QSize& target)
     }
     return reader.read();
 }
+
+bool can_prefetch(QSize size)
+{
+    constexpr qint64 bytes_per_pixel_with_copy = 2 * sizeof(QRgba64);
+    constexpr auto max_pixels = kMaxImageAllocMB * 1024LL * 1024 / kMaxParallelDecodes / bytes_per_pixel_with_copy;
+    return !size.isEmpty() && qint64{size.width()} * size.height() <= max_pixels;
 }
 
-image_loader::image_loader(QObject* parent) : QObject(parent), abort_(false)
+QImage decode_thumbnail(QImageReader& reader, const load_task& task)
 {
+    reader.setAutoTransform(true);
+
+    const QSize source_size = reader.size();
+    if (!fits_decode_budget(reader, source_size))
+    {
+        return {};
+    }
+    const auto orientation = read_orientation(reader, task.path);
+    const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
+
+    if (source_size.isValid())
+    {
+        const double estimated_mb =
+            (static_cast<double>(source_size.width()) * source_size.height() * 4.0) / (1024.0 * 1024.0);
+        const bool exceeds_allocation_limit = estimated_mb > kMaxImageAllocMB;
+
+        if (supports_scaled_size && !task.target_size.isEmpty())
+        {
+            QSize scaled_size = task.target_size;
+            if (orientation.swaps_axes)
+            {
+                scaled_size.transpose();
+            }
+            scaled_size = source_size.scaled(scaled_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)).boundedTo(source_size);
+            if (exceeds_allocation_limit)
+            {
+                const double scale_factor = std::sqrt(kMaxImageAllocMB / estimated_mb);
+                const QSize safe_size = (source_size * scale_factor).expandedTo(QSize(1, 1));
+                scaled_size = scaled_size.boundedTo(safe_size).expandedTo(QSize(1, 1));
+            }
+            reader.setScaledSize(scaled_size);
+        }
+        else if (exceeds_allocation_limit)
+        {
+            return {};
+        }
+    }
+
+    QImage image = reader.read().transformed(orientation.correction);
+    if (!image.isNull() && !task.target_size.isEmpty() &&
+        (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
+    {
+        image = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+    return image;
+}
+}
+
+image_loader::image_loader(QObject* parent) : QObject(parent), prefetch_pool_(this), abort_(false)
+{
+    prefetch_pool_.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, kMaxParallelDecodes) - 1);
     cache_.setMaxCost(kThumbnailCacheMiB * 1024 * 1024);
     disk_cache_dir_ = thumbnail_directory();
     QDir().mkpath(disk_cache_dir_);
@@ -165,6 +233,7 @@ void image_loader::clear_all()
 
 void image_loader::clear_cache()
 {
+    discard_prefetch();
     {
         QMutexLocker locker(&mutex_);
         cache_.clear();
@@ -189,6 +258,7 @@ void image_loader::load_next()
         QMutexLocker locker(&mutex_);
         if (abort_ || task_queue_.isEmpty())
         {
+            discard_prefetch();
             is_loading_ = false;
             return;
         }
@@ -198,6 +268,41 @@ void image_loader::load_next()
     emit thumbnail_started(current_task.id, current_task.session_id);
     load_image_internal(current_task);
     QMetaObject::invokeMethod(this, &image_loader::load_next, Qt::QueuedConnection);
+}
+
+void image_loader::discard_prefetch()
+{
+    prefetched_.clear();
+    prefetch_pool_.clear();
+}
+
+void image_loader::prefetch_thumbnails(const QString& current_key)
+{
+    discard_prefetch();
+    QMutexLocker locker(&mutex_);
+    const auto candidates = task_queue_.mid(0, prefetch_pool_.maxThreadCount());
+    locker.unlock();
+    for (const auto& task : candidates)
+    {
+        const auto version = image_version::read(task.path);
+        if (version.bytes <= 0 || version.bytes > kMaxPrefetchBytes) { continue; }
+        const auto key = disk_cache_path(task, version);
+        if (key == current_key || prefetched_.contains(key) || QFileInfo::exists(key)) { continue; }
+        QMutexLocker lock(&mutex_);
+        if (cache_.contains(key)) { continue; }
+        lock.unlock();
+        prefetched_.insert(key, QtConcurrent::run(&prefetch_pool_, [task]()
+        {
+            QFile file(task.path);
+            if (!file.open(QIODevice::ReadOnly) || file.size() > kMaxPrefetchBytes) { return QImage(); }
+            const auto format = thumbnail_format(file);
+            if (format.isEmpty()) { return QImage(); }
+            QImageReader reader(&file, format);
+            reader.setAutoDetectImageFormat(false);
+            if (!can_prefetch(reader.size())) { return QImage(); }
+            return decode_thumbnail(reader, task);
+        }));
+    }
 }
 
 void image_loader::load_image_internal(const load_task& current_task)
@@ -236,57 +341,26 @@ void image_loader::load_image_internal(const load_task& current_task)
     }
 
     QImageReader reader(current_task.path);
-    reader.setAutoTransform(true);
-
-    const QSize source_size = reader.size();
-    if (!fits_decode_budget(reader, source_size))
+    const auto source_format = reader.format();
+    if (prefetched_.contains(cache_key))
     {
-        emit thumbnail_loaded(current_task.id, current_task.path, QImage(), current_task.session_id, thumbnail_source::failed);
-        return;
+        image = prefetched_.take(cache_key).result();
     }
-    const auto orientation = read_orientation(reader, current_task.path);
-    const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
-
-    if (source_size.isValid())
+    if (image.isNull())
     {
-        const double estimated_mb =
-            (static_cast<double>(source_size.width()) * source_size.height() * 4.0) / (1024.0 * 1024.0);
-        const bool exceeds_allocation_limit = estimated_mb > kMaxImageAllocMB;
-
-        if (supports_scaled_size && !current_task.target_size.isEmpty())
+        if ((source_format == "png" || source_format == "jpeg") && can_prefetch(reader.size()))
         {
-            QSize scaled_size = current_task.target_size;
-            if (orientation.swaps_axes)
-            {
-                scaled_size.transpose();
-            }
-            scaled_size = source_size.scaled(scaled_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)).boundedTo(source_size);
-            if (exceeds_allocation_limit)
-            {
-                const double scale_factor = std::sqrt(kMaxImageAllocMB / estimated_mb);
-                const QSize safe_size = (source_size * scale_factor).expandedTo(QSize(1, 1));
-                scaled_size = scaled_size.boundedTo(safe_size).expandedTo(QSize(1, 1));
-            }
-            reader.setScaledSize(scaled_size);
+            prefetch_thumbnails(cache_key);
         }
-        else if (exceeds_allocation_limit)
+        else if (!prefetched_.isEmpty() || prefetch_pool_.activeThreadCount())
         {
-            emit thumbnail_loaded(current_task.id, current_task.path, QImage(), current_task.session_id, thumbnail_source::failed);
-            return;
+            discard_prefetch();
+            prefetch_pool_.waitForDone();
         }
+        image = decode_thumbnail(reader, current_task);
     }
-
-    // 解码完成后，自动探测到的格式可能已被清空。
-    const QByteArray source_format = reader.format();
-    image = reader.read().transformed(orientation.correction);
     if (!image.isNull() && image_version::read(current_task.path) == version)
     {
-        if (!current_task.target_size.isEmpty() &&
-            (image.width() > current_task.target_size.width() || image.height() > current_task.target_size.height()))
-        {
-            image = image.scaled(current_task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        }
-
         const auto format = image.hasAlphaChannel() ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32;
         if (image.format() != format)
         {
