@@ -83,7 +83,12 @@ image_viewer_window::image_viewer_window(QWidget* parent, thumbnail_provider thu
     load_settings();
 }
 
-image_viewer_window::~image_viewer_window() { clear_movie(); }
+image_viewer_window::~image_viewer_window()
+{
+    if (!loading_path_.isEmpty()) { image_watcher_->cancel(); }
+    if (prefetch_watcher_) { prefetch_watcher_->cancel(); }
+    clear_movie();
+}
 
 void image_viewer_window::setup_ui()
 {
@@ -172,6 +177,8 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
     zoom_label_->clear();
     current_index_ = index;
     prefetch_target_ = step ? image_list_.value(index + step) : QString();
+    if (!loading_path_.isEmpty() && loading_path_ != path) { image_watcher_->cancel(); }
+    if (prefetch_watcher_ && prefetch_path_ != path && prefetch_path_ != prefetch_target_) { prefetch_watcher_->cancel(); }
     update_navigation_buttons();
     emit current_image_changed(path);
     clear_movie();
@@ -188,13 +195,14 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
     load_image(path);
 }
 
-preview_result image_viewer_window::decode_preview(preview_result result, qsizetype prefetch_budget)
+void image_viewer_window::decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget)
 {
-    auto [image, error] = load_image_file(result.source.filePath(), prefetch_budget);
+    auto [image, error] = load_image_file(result.source.filePath(), prefetch_budget, [&task]() { return task.isCanceled(); });
+    if (task.isCanceled()) { return; }
     result.image = std::move(image);
     result.error = std::move(error);
     if (!result.image.isNull()) { result.status = image_status(result.source.filePath(), result.image.size()); }
-    return result;
+    task.addResult(std::move(result));
 }
 
 void image_viewer_window::load_image(const QString& path, bool movie_fallback)
@@ -212,11 +220,21 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
     }
 
     if (!movie_fallback) { show_loading_thumbnail(request.version); }
-    if (!loading_path_.isEmpty() || prefetch_path_ == path) { return; }
+    if (prefetch_path_ == path) { return; }
+    if (!loading_path_.isEmpty())
+    {
+        if (loading_path_ != path && !movie_fallback) { prefetch(path); }
+        return;
+    }
     loading_path_ = path;
     connect(image_watcher_, &QFutureWatcherBase::finished, this, [this, movie_fallback]()
     {
         loading_path_.clear();
+        if (image_watcher_->isCanceled())
+        {
+            if (!current_path_.isEmpty() && !image_item_ && !movie_) { load_image(current_path_); }
+            return;
+        }
         auto result = image_watcher_->future().takeResult();
         if (current_path_.isEmpty() || image_item_ || movie_) { return; }
         if (current_path_ != result.source.filePath() || !result.is_current())
@@ -239,41 +257,53 @@ void image_viewer_window::display_preview(const preview_result& result)
 {
     const bool allow_prefetch = result.image.sizeInBytes() <= kPreviewCacheBytes / 2;
     display_image(QPixmap::fromImage(result.image), result.status);
-    if (allow_prefetch) { prefetch_next(); }
+    if (allow_prefetch) { prefetch(prefetch_target_); }
+    else { prefetch_target_.clear(); }
 }
 
 void image_viewer_window::clear_preview_cache()
 {
+    if (prefetch_watcher_) { prefetch_watcher_->cancel(); }
     preview_cache_.clear();
     prefetch_target_.clear();
 }
 
-void image_viewer_window::prefetch_next()
+void image_viewer_window::prefetch(const QString& path)
 {
-    const QString path = prefetch_target_;
-    if (path.isEmpty() || path == current_path_ || path == loading_path_ || !prefetch_path_.isEmpty() ||
+    if (path.isEmpty() || path == loading_path_ || prefetch_watcher_ ||
         preview_cache_.contains(path))
     {
         return;
     }
     prefetch_path_ = path;
     auto* watcher = new QFutureWatcher<preview_result>(this);
+    prefetch_watcher_ = watcher;
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path]()
     {
         watcher->deleteLater();
+        prefetch_watcher_ = nullptr;
         prefetch_path_.clear();
-        auto result = watcher->future().takeResult();
         const bool requested = path == current_path_ && !image_item_ && !movie_;
+        if (watcher->isCanceled())
+        {
+            if (image_item_ && !movie_) { prefetch(prefetch_target_); }
+            else if (!current_path_.isEmpty() && !movie_) { load_image(current_path_); }
+            return;
+        }
         if (!requested && path != prefetch_target_) { return; }
+        auto result = watcher->future().takeResult();
         if (result.image.isNull() || !result.is_current())
         {
-            if (requested) { load_image(path); }
+            if (requested && loading_path_.isEmpty()) { load_image(path); }
             return;
         }
         preview_cache_.insert(result);
         if (requested) { display_preview(result); }
     });
-    watcher->setFuture(QtConcurrent::run([path]() { return decode_preview(preview_result(path), kPrefetchBytes); }));
+    watcher->setFuture(QtConcurrent::run([path](QPromise<preview_result>& task)
+    {
+        decode_preview(task, preview_result(path), kPrefetchBytes);
+    }));
 }
 
 void image_viewer_window::display_error(const QString& error)
@@ -1047,6 +1077,7 @@ void image_viewer_window::closeEvent(QCloseEvent* event)
     loading_timer_->stop();
     clear_movie();
 
+    if (!loading_path_.isEmpty()) { image_watcher_->cancel(); }
     clear_preview_cache();
     clear_scene();
     current_path_.clear();

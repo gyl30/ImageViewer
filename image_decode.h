@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QString>
+#include <functional>
 #include <utility>
 #include "common_types.h"
 
@@ -36,7 +37,7 @@ class preview_cache
 };
 
 bool is_animated_image(const QString& path);
-std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget = 0);
+std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget = 0, const std::function<bool()>& cancelled = {});
 bool fits_decode_budget(QImageReader& reader, QSize size);
 
 #endif

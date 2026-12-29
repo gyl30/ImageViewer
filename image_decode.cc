@@ -21,6 +21,35 @@ constexpr qint64 kMaxPixels = kMaxImageAllocMB * 1024LL * 1024 / 4;
 constexpr auto kTooLarge = "图片过大，无法安全解码";
 constexpr auto kCorrupt = "文件格式不受支持或文件已损坏";
 
+class preview_file final : public QFile
+{
+   public:
+    preview_file(const QString& path, const std::function<bool()>& cancelled) : QFile(path), cancelled_(cancelled) {}
+
+    bool cancelled() const { return cancelled_ && cancelled_(); }
+
+   protected:
+    qint64 readData(char* data, qint64 size) override
+    {
+        if (!cancelled_) { return QFile::readData(data, size); }
+        // 部分 Qt 插件要求一次读满，不能用短读来限制每次检查之间的工作量。
+        qint64 total = 0;
+        while (total < size)
+        {
+            if (cancelled()) { return -1; }
+            const auto chunk = qMin<qint64>(size - total, 64 * 1024);
+            const auto count = QFile::readData(data + total, chunk);
+            if (count < 0) { return total ? total : count; }
+            total += count;
+            if (count != chunk) { break; }
+        }
+        return total;
+    }
+
+   private:
+    const std::function<bool()>& cancelled_;
+};
+
 qint64 pixels(QSize size) { return qint64{size.width()} * size.height(); }
 
 bool oversized_gif(const QByteArray& header)
@@ -37,15 +66,16 @@ bool is_document(const QByteArray& format)
     return format == "svg" || format == "svgz" || format == "pdf" || format == "xbm" || format == "xpm";
 }
 
-QString inflate_svg(QByteArray compressed, QByteArray& svg)
+QString inflate_svg(preview_file& file, QByteArray& svg)
 {
+    auto compressed = file.read(kDocumentLimit + 1);
     if (compressed.size() > kDocumentLimit) { return kTooLarge; }
     z_stream stream{};
     if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) { return kCorrupt; }
     stream.next_in = reinterpret_cast<Bytef*>(compressed.data());
     stream.avail_in = static_cast<uInt>(compressed.size());
     int result = Z_OK;
-    while (result == Z_OK && svg.size() <= kDocumentLimit)
+    while (result == Z_OK && svg.size() <= kDocumentLimit && !file.cancelled())
     {
         char chunk[16384];
         stream.next_out = reinterpret_cast<Bytef*>(chunk);
@@ -58,13 +88,14 @@ QString inflate_svg(QByteArray compressed, QByteArray& svg)
     return result == Z_STREAM_END ? QString() : QString(kCorrupt);
 }
 
-std::pair<QImage, QString> read_pam(QFile& file)
+std::pair<QImage, QString> read_pam(preview_file& file)
 {
     if (file.readLine(16).trimmed() != "P7") { return {{}, kCorrupt}; }
     int width = 0, height = 0, depth = 0, maximum = 0;
     QByteArray tuple;
     for (;;)
     {
+        if (file.cancelled()) { return {}; }
         const auto line = file.readLine(4096);
         if (!line.endsWith('\n') || file.pos() > kDocumentLimit) { return {{}, kCorrupt}; }
         const auto fields = line.simplified().split(' ');
@@ -95,6 +126,7 @@ std::pair<QImage, QString> read_pam(QFile& file)
     if (image.isNull()) { return {{}, kTooLarge}; }
     for (int y = 0; y < height; ++y)
     {
+        if (file.cancelled()) { return {}; }
         const auto row = file.read(width * bytes);
         if (row.size() != width * bytes) { return {{}, kCorrupt}; }
         auto* output = reinterpret_cast<QRgb*>(image.scanLine(y));
@@ -205,9 +237,10 @@ bool is_animated_image(const QString& path)
     return reader.supportsAnimation() && pixels(reader.size()) <= kMaxPixels && reader.imageCount() != 1;
 }
 
-std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget)
+namespace
 {
-    QFile file(path);
+std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_budget)
+{
     if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
     if (prefetch_budget && file.size() > prefetch_budget) { return {}; }
     const auto header = file.peek(10);
@@ -219,7 +252,7 @@ std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefet
     if (header.startsWith("\x1f\x8b"))
     {
         if (file.size() > kDocumentLimit) { return {{}, kTooLarge}; }
-        const auto error = inflate_svg(file.read(kDocumentLimit + 1), svg.buffer());
+        const auto error = inflate_svg(file, svg.buffer());
         if (!error.isEmpty()) { return {{}, error}; }
         svg.open(QIODevice::ReadOnly);
         reader.setDevice(&svg);
@@ -250,8 +283,10 @@ std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefet
             }
         }
     }
-    const auto orientation = read_orientation(reader, path);
+    if (file.cancelled()) { return {}; }
+    const auto orientation = read_orientation(reader, file.fileName());
     QImage image = reader.read();
+    if (file.cancelled()) { return {}; }
     if (image.isNull())
     {
         const auto error = reader.errorString();
@@ -260,4 +295,14 @@ std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefet
     if (pixels(image.size()) > kMaxPixels || image.sizeInBytes() > kMaxPixels * 4) { return {{}, kTooLarge}; }
     if (prefetch_budget && image.sizeInBytes() > prefetch_budget) { return {}; }
     return {image.transformed(orientation.correction), {}};
+}
+}
+
+std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget, const std::function<bool()>& cancelled)
+{
+    preview_file file(path, cancelled);
+    if (file.cancelled()) { return {}; }
+    auto result = decode_image(file, prefetch_budget);
+    if (file.cancelled()) { return {}; }
+    return result;
 }

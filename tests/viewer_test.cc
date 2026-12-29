@@ -108,6 +108,8 @@ class viewer_test : public QObject
     void slow_decode_shows_loading_hint();
     void loading_thumbnail_lifetime();
     void preview_cache_evicts_by_bytes();
+    void cancelled_decode_does_not_return_partial_pixels();
+    void rapid_navigation_reopens_cancelled_images();
     void repeat_preview_while_decode_pending();
     void prefetch_follows_navigation();
     void prefetch_rechecks_file();
@@ -559,6 +561,43 @@ void viewer_test::preview_cache_evicts_by_bytes()
     const preview_result missing(dir_.filePath("absent.png"));
     cache.insert(missing);
     QVERIFY(!cache.find(missing.source.filePath()));
+}
+
+void viewer_test::cancelled_decode_does_not_return_partial_pixels()
+{
+    const QSize size(512, 512);
+    const auto path = write_image("interrupt.bmp", size);
+    QVERIFY(!path.isEmpty());
+    int polls = 0;
+    const auto [image, error] = load_image_file(path, 0, [&polls]() { return ++polls >= 8; });
+    QVERIFY(image.isNull());
+    QVERIFY(error.isEmpty());
+
+    const auto [complete, retry_error] = load_image_file(path, 0, []() { return false; });
+    QVERIFY(retry_error.isEmpty());
+    QCOMPARE(complete.size(), size);
+    QCOMPARE(complete.pixelColor(511, 511), QColor(Qt::blue));
+}
+
+void viewer_test::rapid_navigation_reopens_cancelled_images()
+{
+    const auto first = write_image("first.png");
+    const auto second = write_image("second.png");
+    const auto last = write_image("last.png");
+    for (const auto& target : {first, second, last})
+    {
+        image_viewer_window viewer;
+        pool_blocker pending;
+        viewer.set_image_path(first);
+        viewer.set_image_path(second);
+        viewer.set_image_path(last);
+        viewer.set_image_path(target);
+        pending.unblock();
+        QTRY_VERIFY(is_displaying(viewer, target));
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::sendPostedEvents();
+        QVERIFY(is_displaying(viewer, target));
+    }
 }
 
 void viewer_test::repeat_preview_while_decode_pending()

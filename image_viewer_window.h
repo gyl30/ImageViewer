@@ -85,8 +85,8 @@ class image_viewer_window : public QMainWindow
     void setup_toolbar();
     void set_slideshow_interval(int milliseconds);
     void load_image(const QString& path, bool movie_fallback = false);
-    static preview_result decode_preview(preview_result result, qsizetype prefetch_budget);
-    void prefetch_next();
+    static void decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget);
+    void prefetch(const QString& path);
     void display_preview(const preview_result& result);
     void display_error(const QString& error);
     void navigate_image(int delta);
@@ -162,6 +162,7 @@ class image_viewer_window : public QMainWindow
     preview_cache preview_cache_{kPreviewCacheBytes};
     QString prefetch_target_;
     QString prefetch_path_;
+    QFutureWatcher<preview_result>* prefetch_watcher_ = nullptr;
     QFutureWatcher<preview_result>* image_watcher_ = nullptr;
 };
 
