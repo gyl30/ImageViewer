@@ -499,7 +499,12 @@ impl Controller {
         let mut zoom_lines = imageviewer_core::platform::X11Wheel::default();
         let drop_handled = Cell::new(false);
         let first_resize = Cell::new(true);
+        let mut opening_preview = !preview && self.viewer.borrow().has_preview();
         screen.window().on_winit_window_event(move |window, event| {
+            if matches!(event, WindowEvent::RedrawRequested) && std::mem::take(&mut opening_preview)
+            {
+                app.schedule(Duration::ZERO);
+            }
             if !matches!(event, WindowEvent::DroppedFile(_)) {
                 drop_handled.set(false);
             }
@@ -941,6 +946,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state = app.clone();
     timer.start(slint::TimerMode::SingleShot, Duration::ZERO, move || {
         let mut viewer = app.viewer.borrow_mut();
+        if viewer.has_preview() && !gallery.screen.window().has_winit_window() {
+            return;
+        }
         let updates = viewer.tick(preview.as_ref().is_some_and(|w| w.screen.get_menu_open()));
         let dirty = app.dirty.replace(false);
         if let Err(error) = gallery
