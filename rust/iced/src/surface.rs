@@ -467,6 +467,29 @@ mod tests {
     }
 
     #[test]
+    fn thin_previews_cover_a_physical_pixel_in_both_orientations() {
+        let mut surface = Surface::new(true);
+        show(&mut surface, 1, &Arc::new(RgbaImage::new(1, 512)), true);
+        let mut card = surface.cards[0].clone();
+        for scale in [1., 1.5, 2.] {
+            surface.scale = scale;
+            for edge in [0.1, 1.] {
+                for (w, h) in [(edge, 512.), (512., edge)] {
+                    card.x = 31.5 / scale;
+                    card.y = 31.5 / scale;
+                    card.w = w / scale;
+                    card.h = h / scale;
+                    surface.replace([card.clone()]);
+                    let drawn = &surface.cards[0];
+                    let snap = |n: f32| (n * scale).round_ties_even();
+                    assert!(snap(drawn.x + drawn.w) > snap(drawn.x));
+                    assert!(snap(drawn.y + drawn.h) > snap(drawn.y));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn thin_stills_keep_one_pixel_and_only_preview_stills_are_reduced() {
         let pixels = Arc::new(RgbaImage::new(1, 8192));
         for (preview, still, height) in
