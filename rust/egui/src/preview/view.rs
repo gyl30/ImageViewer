@@ -82,6 +82,14 @@ impl PreviewTexture {
         }
     }
 
+    // 翻页只保留已绘制的纹理，不保留超大图的原始像素。
+    pub fn into_visible(self) -> Option<TextureHandle> {
+        match self {
+            Self::Single(handle) => Some(handle),
+            Self::Large { cached, .. } => cached.map(|(_, handle)| handle),
+        }
+    }
+
     pub fn size(&self) -> [usize; 2] {
         match self {
             Self::Single(handle) => handle.size(),

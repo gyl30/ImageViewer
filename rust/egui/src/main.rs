@@ -69,6 +69,7 @@ fn preview_id() -> ViewportId {
 impl App {
     fn scan(&mut self, ctx: &Context, root: PathBuf) {
         if let Some(viewer) = &mut self.viewer {
+            viewer.view.discard_frame();
             viewer.source.detach(std::mem::take(&mut self.catalog));
         }
         self.gallery.reset();
@@ -144,6 +145,7 @@ impl App {
         let Some(viewer) = &mut self.viewer else {
             return;
         };
+        viewer.view.discard_frame();
         match viewer
             .source
             .removed(&self.catalog, removed, path, &mut viewer.index)

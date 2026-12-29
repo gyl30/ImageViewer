@@ -49,8 +49,8 @@ impl Session {
             adjacent,
             crate::repaint(ctx),
         );
+        self.view.reset(self.index != index);
         self.index = index;
-        self.view.reset();
         self.deadline = Instant::now();
     }
 

@@ -10,6 +10,7 @@ struct Window {
     index: usize,
     blocked: bool,
     fullscreen: bool,
+    image: Option<Arc<egui::Mesh>>,
 }
 
 impl Window {
@@ -41,6 +42,15 @@ impl Window {
                 self.blocked,
             );
         });
+        self.image = output
+            .shapes
+            .into_iter()
+            .find_map(|shape| match shape.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                    Some(mesh)
+                }
+                _ => None,
+            });
         (
             result,
             output.viewport_output[&ViewportId::ROOT].commands.clone(),
@@ -279,7 +289,7 @@ fn slideshow_waits_for_decode_and_skips_failures_until_last_image() {
         Some(Action::Navigate(1))
     ));
     window.index = 2;
-    window.preview.reset();
+    window.preview.reset(false);
     window.preview.failed("文件已移走".into());
     window.update(25., None);
     assert!(window.update(28., None).0.is_none());
@@ -344,7 +354,7 @@ fn title_keeps_filename_and_updates_on_navigation() {
         window.preview.title(file, window.index, 3),
         "Viewer - foo%1.jpg (32x12) [3/3]"
     );
-    window.preview.reset();
+    window.preview.reset(false);
     assert_eq!(window.preview.title(file, 2, 3), "正在打开 foo%1.jpg…");
     window.preview.failed("无效图片".into());
     assert_eq!(window.preview.title(file, 2, 3), "加载图片失败");
@@ -355,7 +365,7 @@ fn static_texture_reuse_requires_matching_decoded_pixels() {
     let mut preview = Preview::default();
     let ctx = Context::default();
     let load = |preview: &mut Preview, pixels| {
-        preview.reset();
+        preview.reset(false);
         preview.loaded(
             &ctx,
             Frame {
@@ -380,4 +390,64 @@ fn static_texture_reuse_requires_matching_decoded_pixels() {
     assert_eq!(first, load(&mut preview, pixels.clone()));
     preview.clear_cache();
     assert_ne!(first, load(&mut preview, pixels));
+}
+
+#[test]
+fn navigation_preserves_the_rendered_frame_only_during_the_loading_grace_period() {
+    let mut window = Window {
+        fullscreen: true,
+        ..Default::default()
+    };
+    window.settings.preview.mode = Mode::Actual;
+    let load = |window: &mut Window| {
+        window.preview.loaded(
+            &window.ctx,
+            Frame {
+                pixels: image::RgbaImage::new(128, 96).into(),
+                delay: None,
+                status: String::new(),
+            },
+        );
+    };
+    load(&mut window);
+    window.events(
+        0.,
+        vec![
+            press(Key::R, Modifiers::CTRL),
+            press(Key::Equals, Modifiers::NONE),
+        ],
+    );
+    let first = window.image.take().unwrap();
+    window.preview.reset(true);
+    window.update(0.01, None);
+    assert_eq!(window.image, Some(first));
+    if let Content::Loading { hint_at, .. } = &mut window.preview.content {
+        *hint_at -= Duration::from_millis(200);
+    }
+    window.update(0.2, None);
+    assert!(window.image.is_none());
+
+    let interruptions: [fn(&mut Preview); 4] = [
+        |p| p.reset(false),
+        |p| {
+            p.reset(true);
+            p.failed("损坏".into());
+        },
+        |p| {
+            p.reset(true);
+            p.reset(true);
+        },
+        |p| {
+            p.discard_frame();
+            p.reset(true);
+        },
+    ];
+    for interrupt in interruptions {
+        load(&mut window);
+        window.update(1., None);
+        assert!(window.image.is_some());
+        interrupt(&mut window.preview);
+        window.update(1., None);
+        assert!(window.image.is_none());
+    }
 }

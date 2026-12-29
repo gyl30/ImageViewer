@@ -4,6 +4,7 @@ mod view;
 
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -24,17 +25,26 @@ use view::{Mode, PreviewTexture, TextureCache, View};
 type Thumbnail = imageviewer_core::thumbnails::PreviewThumbnail<egui::TextureHandle>;
 
 enum Content {
-    Loading(Instant, Option<Thumbnail>),
+    Loading {
+        hint_at: Instant,
+        thumbnail: Option<Thumbnail>,
+        previous: Option<(egui::TextureHandle, Arc<egui::Mesh>)>,
+    },
     Image {
         texture: PreviewTexture,
         status: String,
+        drawn: Option<Arc<egui::Mesh>>,
     },
     Failed(String),
 }
 
 impl Default for Content {
     fn default() -> Self {
-        Self::Loading(Instant::now(), None)
+        Self::Loading {
+            hint_at: Instant::now() + Duration::from_millis(200),
+            thumbnail: None,
+            previous: None,
+        }
     }
 }
 
@@ -108,11 +118,20 @@ pub struct Preview {
 
 impl Preview {
     pub fn needs_thumbnail(&self) -> bool {
-        matches!(self.content, Content::Loading(_, None))
+        matches!(
+            self.content,
+            Content::Loading {
+                thumbnail: None,
+                ..
+            }
+        )
     }
 
     pub fn show_thumbnail(&mut self, thumb: Thumbnail) {
-        if let Content::Loading(_, slot) = &mut self.content {
+        if let Content::Loading {
+            thumbnail: slot, ..
+        } = &mut self.content
+        {
             *slot = Some(thumb);
         }
     }
@@ -130,10 +149,20 @@ impl Preview {
         self.content = Content::Image {
             texture,
             status: frame.status,
+            drawn: None,
         };
     }
 
+    pub fn discard_frame(&mut self) {
+        match &mut self.content {
+            Content::Loading { previous, .. } => *previous = None,
+            Content::Image { drawn, .. } => *drawn = None,
+            Content::Failed(_) => {}
+        }
+    }
+
     pub fn clear_cache(&mut self) {
+        self.discard_frame();
         self.textures = TextureCache::default();
     }
 
@@ -141,8 +170,19 @@ impl Preview {
         self.content = Content::Failed(error);
     }
 
-    pub fn reset(&mut self) {
-        self.content = Content::default();
+    pub fn reset(&mut self, navigating: bool) {
+        let old = std::mem::take(&mut self.content);
+        if navigating
+            && let Content::Image {
+                texture,
+                drawn: Some(mesh),
+                ..
+            } = old
+            && let Some(handle) = texture.into_visible()
+            && let Content::Loading { previous, .. } = &mut self.content
+        {
+            *previous = Some((handle, mesh));
+        }
         self.view = View::default();
         self.notice = None;
         self.zoom_lines = Default::default();
@@ -154,7 +194,7 @@ impl Preview {
 
     pub fn title(&self, path: &Path, index: usize, count: usize) -> String {
         match &self.content {
-            Content::Loading(..) => format!("正在打开 {}…", name(path)),
+            Content::Loading { .. } => format!("正在打开 {}…", name(path)),
             Content::Failed(_) => "加载图片失败".into(),
             Content::Image { texture, .. } => {
                 let [w, h] = texture.size();
@@ -319,16 +359,10 @@ impl Preview {
         let text = match (&self.content, &self.notice) {
             (_, Some(notice)) => notice.text.as_str(),
             (Content::Image { status, .. }, _) => status,
-            (Content::Loading(start, _), _) => {
-                let wait = Duration::from_millis(200).saturating_sub(start.elapsed());
-                if wait.is_zero() {
-                    &format!("正在打开 {}…", name(path))
-                } else {
-                    ui.ctx().request_repaint_after(wait);
-                    ""
-                }
+            (Content::Loading { hint_at, .. }, _) if Instant::now() >= *hint_at => {
+                &format!("正在打开 {}…", name(path))
             }
-            (Content::Failed(_), _) => "",
+            _ => "",
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if matches!(self.content, Content::Image { .. }) {
@@ -402,7 +436,7 @@ impl Preview {
         }
         if commands.is_empty() {
             let waiting = !interactive
-                || matches!(self.content, Content::Loading(..))
+                || matches!(self.content, Content::Loading { .. })
                 || Popup::is_any_open(&ctx);
             commands.extend(command.or_else(|| {
                 self.slideshow
@@ -486,9 +520,10 @@ impl Preview {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0., ui.visuals().panel_fill);
         match &mut self.content {
-            Content::Image { texture, .. } => {
+            Content::Image { texture, drawn, .. } => {
                 let bounds = self.view.bounds(rect, self.view.size(size) * scale);
-                let mesh = texture.mesh(ui.ctx(), &self.view, bounds, rect);
+                let mesh = Arc::new(texture.mesh(ui.ctx(), &self.view, bounds, rect));
+                *drawn = Some(mesh.clone());
                 painter.add(mesh);
             }
             Content::Failed(message) => {
@@ -504,15 +539,29 @@ impl Preview {
                     ui.visuals().text_color(),
                 );
             }
-            Content::Loading(_, Some(thumb)) if mode == Mode::Fit => {
-                painter.image(
-                    thumb.texture.id(),
-                    thumb.bounds(rect),
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                    egui::Color32::WHITE,
-                );
+            Content::Loading {
+                hint_at,
+                thumbnail,
+                previous,
+            } => {
+                let wait = hint_at.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    *previous = None;
+                } else {
+                    ui.ctx().request_repaint_after(wait);
+                }
+                if let Some(thumb) = thumbnail.as_ref().filter(|_| mode == Mode::Fit) {
+                    *previous = None;
+                    painter.image(
+                        thumb.texture.id(),
+                        thumb.bounds(rect),
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                } else if let Some((_, mesh)) = previous {
+                    painter.add(mesh.clone());
+                }
             }
-            Content::Loading(..) => {}
         }
     }
 }
