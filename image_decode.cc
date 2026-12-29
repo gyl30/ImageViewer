@@ -310,6 +310,7 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
     if (!size.isValid() && reader.error() != QImageReader::UnknownError) { return {{}, reader.errorString()}; }
     if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
     if (prefetch_budget && (size.isEmpty() || pixels(size) > prefetch_budget / 4 ||
+                            (pixels(size) > prefetch_budget / 8 && QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() >= 64) ||
                             (reader.supportsAnimation() && reader.imageCount() != 1)))
     {
         return {};

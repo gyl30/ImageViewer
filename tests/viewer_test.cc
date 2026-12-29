@@ -121,6 +121,7 @@ class viewer_test : public QObject
     void rapid_navigation_reopens_cancelled_images();
     void repeat_preview_while_decode_pending();
     void prefetch_follows_navigation();
+    void prefetch_respects_pixel_depth();
     void prefetch_rechecks_file();
     void close_discards_pending_prefetch();
     void failure_text_follows_theme();
@@ -801,6 +802,29 @@ void viewer_test::prefetch_follows_navigation()
         QTest::keyClick(&viewer, key);
         QVERIFY(is_displaying(viewer, paths[1 + step]));
     }
+}
+
+void viewer_test::prefetch_respects_pixel_depth()
+{
+    const auto path = dir_.filePath("prefetch-depth.png");
+    QImage pixels(127, 100, QImage::Format_RGBA64);
+    pixels.fill(QColor::fromRgba64(12345, 34567, 54321, 41000));
+    QVERIFY(pixels.save(path));
+    const auto budget = pixels.sizeInBytes();
+    const auto [image, error] = load_image_file(path, budget);
+    QVERIFY(error.isEmpty());
+    QCOMPARE(image, pixels);
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    const auto start = file.readAll().indexOf("IDAT");
+    QVERIFY(start > 0);
+    QVERIFY(file.resize(start + 4));
+    file.close();
+    const auto [skipped, reason] = load_image_file(path, budget - 1);
+    QVERIFY(skipped.isNull());
+    QVERIFY(reason.isEmpty());
+    QVERIFY(!load_image_file(path).second.isEmpty());
 }
 
 void viewer_test::prefetch_rechecks_file()
