@@ -343,12 +343,10 @@ impl App {
         if let Some(window) = &mut self.preview {
             let size = window.viewport(controls);
             window.surface.auto_hide_cursor = self.viewer.fullscreen();
-            let mut frame = self.viewer.preview_or_thumbnail(size.width, size.height);
-            // 导航后的图库布局期间，解码线程可能已返回缓存帧。
-            if frame.is_none() && self.viewer.poll_preview() {
-                frame = self.viewer.preview_or_thumbnail(size.width, size.height);
-            }
-            window.surface.replace(frame);
+            self.viewer.poll_preview();
+            window
+                .surface
+                .replace(self.viewer.preview_or_thumbnail(size.width, size.height));
         }
     }
 

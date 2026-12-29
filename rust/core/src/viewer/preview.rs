@@ -35,6 +35,7 @@ pub(super) struct Preview {
     hint_at: Option<Instant>,
     view: View,
     image: Option<Picture>,
+    pub last_frame: Option<Card>,
     thumbnail: Option<PreviewThumbnail<Picture>>,
     cached_region: Option<(Region, Picture)>,
     original: Vec2,
@@ -60,11 +61,22 @@ impl Preview {
             hint_at: Some(Instant::now() + Duration::from_millis(200)),
             view: View::default(),
             image: None,
+            last_frame: None,
             thumbnail: None,
             cached_region: None,
             original: Vec2::ZERO,
             viewport: Rect::ZERO,
             scale: 1.,
+        }
+    }
+
+    pub fn continue_from(&mut self, previous: &mut Self, activate: bool) {
+        self.focus_requested = activate || previous.focus_requested;
+        self.playing = previous.playing;
+        self.wheel = previous.wheel;
+        self.wheel.reset_motion();
+        if !activate && self.index != previous.index && previous.image.is_some() {
+            self.last_frame = previous.last_frame.take();
         }
     }
 
@@ -115,6 +127,9 @@ impl Preview {
     pub fn tick(&mut self, now: Instant, catalog: &Catalog, thumbs: &Thumbnails<Picture>) -> bool {
         let expired = self.notice.take_if(|n| now >= n.until).is_some();
         let hint = self.image.is_none() && self.hint_at.take_if(|t| now >= *t).is_some();
+        if hint {
+            self.last_frame = None;
+        }
         if self.receive_frame(now) {
             return true;
         }
@@ -161,6 +176,7 @@ impl Preview {
             Err(TryRecvError::Empty) => return false,
             Err(TryRecvError::Disconnected) => {}
         }
+        self.last_frame = None;
         self.thumbnail = None;
         self.slide_start.get_or_insert(now);
         true
@@ -181,8 +197,11 @@ impl Preview {
             })
     }
 
-    pub fn thumbnail_card(&self) -> Option<Card> {
-        let thumb = self.thumbnail.as_ref()?;
+    pub fn loading_card(&mut self, mode: Mode) -> Option<Card> {
+        let Some(thumb) = self.thumbnail.as_ref().filter(|_| mode == Mode::Fit) else {
+            return self.last_frame.clone();
+        };
+        self.last_frame = None;
         Some(Card::new(
             self.index,
             thumb.bounds(self.viewport),
@@ -213,13 +232,9 @@ impl Preview {
         } else {
             image
         };
-        Some(Card::new(
-            self.index,
-            rect,
-            false,
-            String::new(),
-            Some(image.clone()),
-        ))
+        let card = Card::new(self.index, rect, false, String::new(), Some(image.clone()));
+        self.last_frame = Some(card.clone());
+        Some(card)
     }
 
     fn wheel(&mut self, dy: f32) -> Option<Action> {
@@ -272,6 +287,7 @@ impl Preview {
             change,
             Change::Left | Change::Right | Change::Horizontal | Change::Vertical
         ) {
+            self.last_frame = None;
             self.cached_region = None;
             if let Some(old) = self.image.take_if(|image| !needs_region(&image.pixels)) {
                 let mut operation = View::default();

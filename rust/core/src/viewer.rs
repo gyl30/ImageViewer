@@ -496,17 +496,18 @@ impl Viewer {
             .card(viewport, self.settings.preview.mode)
     }
 
-    /// 画布在适应窗口模式下可先显示匹配的缩略图。
+    /// 翻图时短暂保留上一帧，适应窗口模式优先显示目标图片的缩略图。
     pub fn preview_or_thumbnail(&mut self, width: f32, height: f32) -> Option<Card> {
-        let frame = self.preview(width, height);
-        if frame.is_none() && self.settings.preview.mode == crate::view::Mode::Fit {
-            return self.preview.as_ref()?.thumbnail_card();
-        }
-        frame
+        self.preview(width, height).or_else(|| {
+            self.preview
+                .as_mut()?
+                .loading_card(self.settings.preview.mode)
+        })
     }
 
     fn scan(&mut self, path: PathBuf) {
         if let Some(p) = &mut self.preview {
+            p.last_frame = None;
             p.source.detach(std::mem::take(&mut self.catalog));
         }
         self.selection = None;
@@ -567,11 +568,8 @@ impl Viewer {
             .decoder
             .start(source.path(&self.catalog, i), adjacent, move || wake());
         let mut next = Preview::new(source, i, frames);
-        if let Some(p) = &self.preview {
-            next.focus_requested = activate || p.focus_requested;
-            next.playing = p.playing;
-            next.wheel = p.wheel;
-            next.wheel.reset_motion();
+        if let Some(p) = &mut self.preview {
+            next.continue_from(p, activate);
         }
         self.preview = Some(next);
     }
@@ -603,6 +601,7 @@ impl Viewer {
             }
         }
         let Some(p) = &mut self.preview else { return };
+        p.last_frame = None;
         match p.source.removed(&self.catalog, removed, path, &mut p.index) {
             Removal::Keep => {}
             Removal::Close => {
@@ -670,6 +669,9 @@ impl Viewer {
             }
             SetTheme(theme) => self.settings.set_theme(theme),
             ClearCache => {
+                if let Some(p) = &mut self.preview {
+                    p.last_frame = None;
+                }
                 self.thumbs.clear();
                 self.decoder.clear();
                 self.notice = Some(Notice::cache_cleared());
