@@ -621,6 +621,24 @@ fn boundary_messages_expire_in_the_preview_and_clear_on_navigation() {
 }
 
 #[test]
+fn orientation_changes_preserve_the_frame_kind() {
+    for (file, still) in [("color.png", true), ("color.gif", false)] {
+        let mut v = Viewer::with_settings(Settings::default(), None).unwrap();
+        v.dispatch(Open(fixtures().join(file)));
+        wait_for(&mut v, |v| v.preview(500., 300.).is_some());
+        let mut previous = v.preview(500., 300.).unwrap().image.unwrap();
+        assert_eq!(previous.still, still);
+        for action in [RotateRight, FlipH, RotateLeft, FlipV] {
+            v.dispatch(action);
+            let image = v.preview(500., 300.).unwrap().image.unwrap();
+            assert_ne!(image.id, previous.id);
+            assert_eq!(image.still, still, "{file}");
+            previous = image;
+        }
+    }
+}
+
+#[test]
 fn animation_preserves_rotation_across_frames_and_zoom_reuses_pixels() {
     let mut v = gallery();
     v.dispatch(Preview(1));
