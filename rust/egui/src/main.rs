@@ -333,7 +333,11 @@ impl App {
         viewer.update(ctx, &self.catalog, &self.gallery);
         let path = viewer.source.path(&self.catalog, viewer.index);
         let count = viewer.source.count(&self.catalog);
-        ctx.show_viewport_immediate(preview_id(), viewer.window.clone(), |ui, _| {
+        let window = viewer
+            .window
+            .clone()
+            .with_title(viewer.view.title(path, viewer.index, count));
+        ctx.show_viewport_immediate(preview_id(), window, |ui, _| {
             self.settings.preview_window.record_window(ui.ctx());
             if ui.input(|i| i.viewport().close_requested()) {
                 return Some(Action::ClosePreview);

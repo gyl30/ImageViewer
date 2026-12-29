@@ -97,7 +97,6 @@ pub struct Preview {
     zoom_lines: imageviewer_core::platform::X11Wheel,
     content: Content,
     textures: TextureCache,
-    title: String,
     view: View,
     slideshow: Slideshow,
     notice: Option<Notice>,
@@ -153,19 +152,14 @@ impl Preview {
         }
     }
 
-    fn update_title(&mut self, ctx: &Context, path: &Path, index: usize, count: usize) {
-        let file = name(path);
-        let title = match &self.content {
-            Content::Loading(..) => format!("正在打开 {file}…"),
+    pub fn title(&self, path: &Path, index: usize, count: usize) -> String {
+        match &self.content {
+            Content::Loading(..) => format!("正在打开 {}…", name(path)),
             Content::Failed(_) => "加载图片失败".into(),
             Content::Image { texture, .. } => {
                 let [w, h] = texture.size();
-                format!("Viewer - {file} ({w}x{h}) [{}/{count}]", index + 1)
+                format!("Viewer - {} ({w}x{h}) [{}/{count}]", name(path), index + 1)
             }
-        };
-        if title != self.title {
-            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
-            self.title = title;
         }
     }
 
@@ -313,7 +307,7 @@ impl Preview {
         }
     }
 
-    fn status(&mut self, ui: &mut Ui, scale: f32) {
+    fn status(&mut self, ui: &mut Ui, scale: f32, path: &Path) {
         if let Some(notice) = &self.notice {
             let remaining = notice.until.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -328,7 +322,7 @@ impl Preview {
             (Content::Loading(start, _), _) => {
                 let wait = Duration::from_millis(200).saturating_sub(start.elapsed());
                 if wait.is_zero() {
-                    &self.title
+                    &format!("正在打开 {}…", name(path))
                 } else {
                     ui.ctx().request_repaint_after(wait);
                     ""
@@ -357,7 +351,6 @@ impl Preview {
         blocked: bool,
     ) -> Option<Action> {
         let ctx = ui.ctx().clone();
-        self.update_title(&ctx, path, index, count);
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let bars = self.bars_visible(&ctx, fullscreen);
         let interactive = !blocked && !Popup::is_any_open(&ctx);
@@ -416,9 +409,7 @@ impl Preview {
                     .advance(&ctx, settings, index, count, waiting)
             }));
         }
-        if !commands.is_empty() {
-            ctx.request_repaint();
-        }
+        let handled = !commands.is_empty();
         let mut action = None;
         for command in commands {
             let index = match (&action, &command) {
@@ -480,12 +471,18 @@ impl Preview {
                 Command::Label | Command::Show(_) => {}
             }
         }
-        self.draw(ui, rect, settings.mode, size, bars);
+        if handled && action.is_none() {
+            ctx.request_repaint();
+        }
+        let scale = self.view.scale(settings.mode, size, rect.size());
+        self.draw(ui, rect, scale, size, settings.mode);
+        if bars {
+            window::status(ui, true, |ui| self.status(ui, scale, path));
+        }
         action
     }
 
-    fn draw(&mut self, ui: &mut Ui, rect: egui::Rect, mode: Mode, size: Vec2, bars: bool) {
-        let scale = self.view.scale(mode, size, rect.size());
+    fn draw(&mut self, ui: &mut Ui, rect: egui::Rect, scale: f32, size: Vec2, mode: Mode) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0., ui.visuals().panel_fill);
         match &mut self.content {
@@ -516,9 +513,6 @@ impl Preview {
                 );
             }
             Content::Loading(..) => {}
-        }
-        if bars {
-            window::status(ui, true, |ui| self.status(ui, scale));
         }
     }
 }

@@ -329,17 +329,25 @@ fn title_keeps_filename_and_updates_on_navigation() {
             status: String::new(),
         },
     );
-    let (action, commands) = window.update(0., Some(Key::Space));
-    assert!(matches!(action, Some(Action::Navigate(1))));
-    assert!(commands.iter().any(
-        |cmd| matches!(cmd,ViewportCommand::Title(t) if t=="Viewer - foo%1.jpg (32x12) [1/3]")
+    let file = Path::new("foo%1.jpg");
+    assert!(matches!(
+        window.update(0., Some(Key::Space)).0,
+        Some(Action::Navigate(1))
     ));
+    assert_eq!(
+        window.preview.title(file, window.index, 3),
+        "Viewer - foo%1.jpg (32x12) [1/3]"
+    );
     window.index = 2;
-    let (action, commands) = window.update(1., Some(Key::Space));
-    assert!(action.is_none());
-    assert!(commands.iter().any(
-        |cmd| matches!(cmd,ViewportCommand::Title(t) if t=="Viewer - foo%1.jpg (32x12) [3/3]")
-    ));
+    assert!(window.update(1., Some(Key::Space)).0.is_none());
+    assert_eq!(
+        window.preview.title(file, window.index, 3),
+        "Viewer - foo%1.jpg (32x12) [3/3]"
+    );
+    window.preview.reset();
+    assert_eq!(window.preview.title(file, 2, 3), "正在打开 foo%1.jpg…");
+    window.preview.failed("无效图片".into());
+    assert_eq!(window.preview.title(file, 2, 3), "加载图片失败");
 }
 
 #[test]
