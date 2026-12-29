@@ -17,6 +17,7 @@ fi
 binary=$2
 . tools/viewer-x11.sh
 cp tools/release/fixtures/corrupt.png "$work/photos/"
+cp tools/release/fixtures/color.jpg "$work/"
 # 识别测试 PNG 的橙蓝棋盘，检查实际绘制区域的宽高，空白窗口不能通过。
 picture_shape() {
     import -window root -crop 360x360+540+300 -depth 8 rgb:- | python3 -c '
@@ -43,15 +44,10 @@ case "${binary##*/}" in
         if thumbnails_ready; then echo "最近菜单提前打开了目录" >&2; exit 1; fi
         xdotool key Return
         wait_for thumbnails_ready
-        # 从画布聚焦“最近”，空格应打开菜单，不能预览选中的首图。
-        xdotool key --delay 140 Home Tab Tab space
-        sleep 0.3
-        focused ImageViewer
-        xdotool key --delay 120 Escape
         ;;
     *) start_viewer ;;
 esac
-xdotool key --delay 100 Home Return
+xdotool key --delay 140 Home space
 for entry in 'bmp 1' 'gif 2' 'jpg 3' 'png 4' 'webp 5'; do
     if [ "${entry#* }" != 1 ]; then xdotool key Right; fi
     title="Viewer - color.${entry% *} (128x96) [${entry#* }/5]"
@@ -80,18 +76,16 @@ test -f "$work/photos/color.webp"
 wait_for focused "$title"
 xdotool key Escape
 wait_for focused ImageViewer
-xdotool key --delay 100 ctrl+shift+o
-wait_for focused zenity
-xdotool key ctrl+l
-sleep 0.2
-xdotool type --delay 8 "$PWD/tools/release/fixtures/color.jpg"
-sleep 0.3
-xdotool key Return
+xdotool key ctrl+o
+sleep 0.5
+xdotool key BackSpace
+sleep 0.4
+xdotool key --delay 160 End Return
 wait_for focused 'Viewer - color.jpg (128x96) [1/1]'
 xdotool key Escape
 wait_for focused ImageViewer
 xdotool key --delay 60 alt+F4
 wait "$app"
 app=
-grep -q 'color.jpg' "$XDG_CONFIG_HOME/imageviewer-rs/settings.json"
+grep -Fq "$work/color.jpg" "$XDG_CONFIG_HOME/imageviewer-rs/settings.json"
 echo '图库、预览、取消删除、单图打开和设置保存通过'

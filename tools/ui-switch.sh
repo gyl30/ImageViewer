@@ -12,7 +12,8 @@ if [ "${1:-}" != --inside-xvfb ]; then
 fi
 
 binary=$2
-export PYTHONPATH="$(python3 -c 'import pathlib, Xlib; print(pathlib.Path(Xlib.__file__).parent.parent)')"
+PYTHONPATH="$(python3 -c 'import pathlib, Xlib; print(pathlib.Path(Xlib.__file__).parent.parent)')"
+export PYTHONPATH
 . tools/viewer-x11.sh
 mkdir "$work/album"
 convert -size 600x1200 xc:red "$work/album/a.bmp"
