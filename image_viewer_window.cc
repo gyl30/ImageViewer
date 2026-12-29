@@ -257,7 +257,7 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
             return;
         }
         const preview_frame frame(std::move(result));
-        if (!movie_fallback) { preview_cache_.insert(frame); }
+        if (!movie_fallback) { preview_cache_.insert_decoded(frame); }
         display_preview(frame);
     }, Qt::SingleShotConnection);
     image_watcher_->setFuture(QtConcurrent::run(decode_preview, std::move(request), 0));
@@ -308,7 +308,7 @@ void image_viewer_window::prefetch(const QString& path)
             return;
         }
         const preview_frame frame(std::move(result));
-        preview_cache_.insert(frame);
+        preview_cache_.insert_decoded(frame);
         if (requested) { display_preview(frame); }
     });
     watcher->setFuture(QtConcurrent::run([path](QPromise<preview_result>& task)
@@ -1101,8 +1101,8 @@ void image_viewer_window::closeEvent(QCloseEvent* event)
     clear_movie();
 
     if (!loading_path_.isEmpty()) { image_watcher_->cancel(); }
-    clear_preview_cache();
     clear_scene();
+    clear_preview_cache();
     current_path_.clear();
     image_list_ = QStringList();
     current_index_ = -1;

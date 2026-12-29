@@ -111,6 +111,7 @@ class viewer_test : public QObject
     void navigation_replaces_the_previous_frame_with_a_thumbnail();
     void preview_cache_evicts_by_bytes();
     void preview_cache_preserves_high_depth_transparency();
+    void clearing_preview_cache_preserves_shared_pixels();
     void cancelled_decode_does_not_return_partial_pixels();
     void rapid_navigation_reopens_cancelled_images();
     void repeat_preview_while_decode_pending();
@@ -609,19 +610,19 @@ void viewer_test::preview_cache_evicts_by_bytes()
     const auto third = decode("third.png", 150);
     const auto oversized = decode("oversized.png", 500);
     preview_cache cache(110 * 1024);
-    cache.insert(first);
-    cache.insert(second);
+    cache.insert_decoded(first);
+    cache.insert_decoded(second);
     QVERIFY(cache.find(first.path));
-    cache.insert(third);
+    cache.insert_decoded(third);
     QVERIFY(!cache.find(second.path));
     QVERIFY(cache.find(first.path));
     QVERIFY(cache.find(third.path));
-    cache.insert(oversized);
+    cache.insert_decoded(oversized);
     QVERIFY(!cache.find(oversized.path));
     QVERIFY(cache.find(first.path));
 
     const preview_frame missing{preview_result(dir_.filePath("absent.png"))};
-    cache.insert(missing);
+    cache.insert_decoded(missing);
     QVERIFY(!cache.find(missing.path));
 }
 
@@ -638,10 +639,35 @@ void viewer_test::preview_cache_preserves_high_depth_transparency()
     QCOMPARE(result.image.depth(), 64);
     const auto expected = QPixmap::fromImage(result.image).toImage();
     preview_cache cache(expected.sizeInBytes() + 4096);
-    cache.insert(preview_frame(std::move(result)));
+    cache.insert_decoded(preview_frame(std::move(result)));
     const auto* cached = cache.find(path);
     QVERIFY(cached);
     QCOMPARE(cached->pixmap.toImage(), expected);
+}
+
+void viewer_test::clearing_preview_cache_preserves_shared_pixels()
+{
+    const auto image_path = write_image("shared-image.png", {1440, 810});
+    const auto pixmap_path = write_image("shared-pixmap.png", {1440, 810});
+    preview_cache cache(16 * 1024 * 1024);
+    for (const auto& path : {image_path, pixmap_path})
+    {
+        preview_result result(path);
+        result.image = load_image_file(path).first;
+        cache.insert_decoded(preview_frame(std::move(result)));
+    }
+    const auto* first = cache.find(image_path);
+    const auto* second = cache.find(pixmap_path);
+    QVERIFY(first && second);
+    const QImage image = first->pixmap.toImage();
+    const QPixmap pixmap = second->pixmap;
+    const QImage expected = image.copy();
+
+    cache.clear();
+    QVERIFY(!cache.contains(image_path));
+    QVERIFY(!cache.contains(pixmap_path));
+    QCOMPARE(image, expected);
+    QCOMPARE(pixmap.toImage(), expected);
 }
 
 void viewer_test::cancelled_decode_does_not_return_partial_pixels()

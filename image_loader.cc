@@ -20,11 +20,6 @@
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
-#ifdef Q_OS_LINUX
-#include <memory>
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
 
 namespace
 {
@@ -87,24 +82,6 @@ bool can_prefetch(QSize size)
     return !size.isEmpty() && qint64{size.width()} * size.height() <= max_pixels;
 }
 
-#ifdef Q_OS_LINUX
-void discard_png_pixels(QImage& image)
-{
-    constexpr qsizetype min_bytes = 4 * 1024 * 1024;
-    if (image.sizeInBytes() < min_bytes || !image.isDetached()) { return; }
-
-    // 工作线程的堆可能保留整张原图。只归还像素范围内的完整页，避免影响相邻分配。
-    static const long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0) { return; }
-    void* pixels = image.bits();
-    size_t bytes = image.sizeInBytes();
-    if (pixels && std::align(page_size, page_size, pixels, bytes))
-    {
-        madvise(pixels, bytes - bytes % page_size, MADV_DONTNEED);
-    }
-}
-#endif
-
 QImage decode_thumbnail(QImageReader& reader, const load_task& task)
 {
     reader.setAutoTransform(true);
@@ -158,7 +135,7 @@ QImage decode_thumbnail(QImageReader& reader, const load_task& task)
         }
         auto thumbnail = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 #ifdef Q_OS_LINUX
-        if (reader.format() == "png") { discard_png_pixels(image); }
+        if (reader.format() == "png") { discard_decoded_pixels(std::move(image)); }
 #endif
         return thumbnail;
     }

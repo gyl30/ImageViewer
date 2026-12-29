@@ -7,6 +7,11 @@
 #else
 #include <sys/stat.h>
 #endif
+#ifdef Q_OS_LINUX
+#include <memory>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include <QFile>
 #include <QImageReader>
 #include <QtEndian>
@@ -16,6 +21,9 @@
 
 namespace
 {
+#ifdef Q_OS_LINUX
+constexpr qsizetype kMinDiscardBytes = 4 * 1024 * 1024;
+#endif
 constexpr int kDocumentLimit = 16 * 1024 * 1024;
 constexpr qint64 kMaxPixels = kMaxImageAllocMB * 1024LL * 1024 / 4;
 constexpr auto kTooLarge = "图片过大，无法安全解码";
@@ -192,6 +200,31 @@ preview_frame::preview_frame(preview_result&& result)
 {
 }
 
+#ifdef Q_OS_LINUX
+void discard_decoded_pixels(QImage image)
+{
+    if (image.sizeInBytes() < kMinDiscardBytes || !image.isDetached()) { return; }
+
+    // 工作线程的堆可能保留整张原图。只归还像素范围内的完整页，避免影响相邻分配。
+    static const long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) { return; }
+    void* pixels = image.bits();
+    size_t bytes = image.sizeInBytes();
+    if (pixels && std::align(page_size, page_size, pixels, bytes))
+    {
+        madvise(pixels, bytes - bytes % page_size, MADV_DONTNEED);
+    }
+}
+
+preview_cache::cached_frame::~cached_frame()
+{
+    if (decoded_bytes < kMinDiscardBytes || !pixmap.isDetached()) { return; }
+    auto image = pixmap.toImage();
+    pixmap = QPixmap();
+    discard_decoded_pixels(std::move(image));
+}
+#endif
+
 const preview_frame* preview_cache::find(const QString& path)
 {
     const auto* item = entries_.object(path);
@@ -203,14 +236,14 @@ const preview_frame* preview_cache::find(const QString& path)
     return item;
 }
 
-void preview_cache::insert(const preview_frame& frame)
+void preview_cache::insert_decoded(const preview_frame& frame)
 {
     const auto& pixmap = frame.pixmap;
     if (pixmap.isNull()) { return; }
     const qint64 stride = (qint64{pixmap.width()} * pixmap.depth() + 31) / 32 * 4;
-    const qint64 bytes = stride * pixmap.height() + sizeof(preview_frame) +
+    const qint64 bytes = stride * pixmap.height() + sizeof(cached_frame) +
                          (qint64{frame.path.size()} + frame.status.size()) * sizeof(QChar);
-    if (bytes <= entries_.maxCost()) { entries_.insert(frame.path, new preview_frame(frame), bytes); }
+    if (bytes <= entries_.maxCost()) { entries_.insert(frame.path, new cached_frame{frame}, bytes); }
 }
 
 bool fits_decode_budget(QImageReader& reader, QSize size)

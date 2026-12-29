@@ -41,13 +41,23 @@ class preview_cache
     explicit preview_cache(qsizetype bytes) : entries_(bytes) {}
     [[nodiscard]] const preview_frame* find(const QString& path);
     [[nodiscard]] bool contains(const QString& path) const { return entries_.contains(path); }
-    void insert(const preview_frame& frame);
+    void insert_decoded(const preview_frame& frame);
     void clear() { entries_.clear(); }
 
    private:
-    QCache<QString, preview_frame> entries_;
+    struct cached_frame final : preview_frame
+    {
+#ifdef Q_OS_LINUX
+        ~cached_frame();
+#endif
+    };
+
+    QCache<QString, cached_frame> entries_;
 };
 
+#ifdef Q_OS_LINUX
+void discard_decoded_pixels(QImage image);
+#endif
 bool is_animated_image(const QString& path);
 std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget = 0, const std::function<bool()>& cancelled = {});
 bool fits_decode_budget(QImageReader& reader, QSize size);
