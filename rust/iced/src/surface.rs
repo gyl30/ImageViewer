@@ -67,6 +67,16 @@ fn preview_texture(
     handle
 }
 
+fn align_thin_edges(card: &mut Card, scale: f32) {
+    for (start, length) in [(&mut card.x, &mut card.w), (&mut card.y, &mut card.h)] {
+        if *length * scale <= 1. {
+            let center = *start + *length * 0.5;
+            *start = (center * scale).floor() / scale;
+            *length = 1. / scale;
+        }
+    }
+}
+
 fn rect(card: &Card) -> Rectangle {
     Rectangle {
         x: card.x,
@@ -106,6 +116,11 @@ impl Surface {
     pub fn replace(&mut self, cards: impl IntoIterator<Item = Card>) {
         self.cards.clear();
         self.cards.extend(cards);
+        if self.preview {
+            for card in &mut self.cards {
+                align_thin_edges(card, self.scale);
+            }
+        }
         self.textures = self
             .cards
             .iter()
