@@ -36,6 +36,50 @@ fn gallery_and_preview_support_five_formats() {
 }
 
 #[test]
+fn rgb_previews_and_thumbnails_preserve_every_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    for (width, height) in [(1, 1), (341, 3), (32, 32), (205, 5), (257, 13)] {
+        let rgb = image::RgbImage::from_fn(width, height, |x, y| {
+            let [lo, hi, ..] = (y * width + x).to_le_bytes();
+            image::Rgb([lo, hi, lo.wrapping_mul(17) ^ hi])
+        });
+        let expected = RgbaImage::from_fn(width, height, |x, y| {
+            let [r, g, b] = rgb[(x, y)].0;
+            image::Rgba([r, g, b, 255])
+        });
+        let target = (width.min(17), height.min(5));
+        let small = DynamicImage::ImageRgba8(expected.clone())
+            .thumbnail(target.0, target.1)
+            .into_rgba8();
+        for name in ["rgb.png", "rgb.bmp"] {
+            let path = dir.path().join(name);
+            rgb.save(&path).unwrap();
+            let mut decoded = None;
+            full_preview(&path, |frame| {
+                decoded = Some(frame.pixels);
+                false
+            })
+            .unwrap();
+            assert_eq!(decoded.as_ref(), Some(&expected), "{name} {width}x{height}");
+            assert_eq!(thumbnail(&path, target.0, target.1).as_ref(), Some(&small));
+        }
+    }
+}
+
+#[test]
+fn truncated_rgb_pixels_are_never_displayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.bmp");
+    image::RgbImage::new(33, 32).save(&path).unwrap();
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 100).unwrap();
+    drop(file);
+    assert_eq!(dimensions(&path), Some((33, 32)));
+    assert!(thumbnail(&path, 16, 16).is_none());
+    assert!(full_preview(&path, |_| panic!()).is_err());
+}
+
+#[test]
 fn cancelling_after_open_skips_pixel_decode() {
     let path = fixture("color.png");
     let opened = std::cell::Cell::new(false);

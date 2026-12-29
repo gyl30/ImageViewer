@@ -247,16 +247,7 @@ impl Source {
             Decoder::Jpeg(mut decoder) => single(jpeg::decode(&mut decoder, self.size, target)?),
             _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),
             Decoder::Pixels(image) => single(image),
-            Decoder::Still(decoder) => {
-                if decoder.total_bytes() > MAX_BYTES {
-                    return Err(TOO_LARGE.into());
-                }
-                single(
-                    DynamicImage::from_decoder(decoder)
-                        .map_err(read_error)?
-                        .into_rgba8(),
-                )
-            }
+            Decoder::Still(decoder) => single(decode_still(decoder)?),
             Decoder::Animation(frames, _) => frames,
         };
         Ok(Frames::new(Box::new(frames.map(move |result| {
@@ -274,6 +265,38 @@ impl Source {
             Ok(image::Frame::from_parts(image.into_rgba8(), 0, 0, delay))
         }))))
     }
+}
+
+fn decode_still(decoder: Box<dyn ImageDecoder>) -> Result<RgbaImage, String> {
+    if decoder.total_bytes() > MAX_BYTES {
+        return Err(TOO_LARGE.into());
+    }
+    if decoder.color_type() != image::ColorType::Rgb8 {
+        return Ok(DynamicImage::from_decoder(decoder)
+            .map_err(read_error)?
+            .into_rgba8());
+    }
+
+    let (width, height) = decoder.dimensions();
+    let mut image = RgbaImage::new(width, height);
+    let pixels: &mut [u8] = &mut image;
+    let count = pixels.len() / 4;
+    decoder
+        .read_image(&mut pixels[..count * 3])
+        .map_err(read_error)?;
+
+    // RGB 和 RGBA 共用一块内存。倒序展开，先暂存当前块以免覆盖未读像素。
+    let mut block = [[0; 3]; 1024];
+    for start in (0..count).step_by(block.len()).rev() {
+        let end = (start + block.len()).min(count);
+        let rgb = &mut block[..end - start];
+        rgb.copy_from_slice(&pixels.as_chunks::<3>().0[start..end]);
+        let rgba = &mut pixels.as_chunks_mut::<4>().0[start..end];
+        for (out, &[r, g, b]) in rgba.iter_mut().zip(rgb.iter()) {
+            *out = [r, g, b, 255];
+        }
+    }
+    Ok(image)
 }
 
 fn single(image: RgbaImage) -> Frames<'static> {
