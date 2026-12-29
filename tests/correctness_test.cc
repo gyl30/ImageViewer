@@ -1333,19 +1333,28 @@ void correctness_test::shared_thumbnail_cache()
 
 void correctness_test::disk_cache_budget()
 {
-    image_loader prepare;
-    prepare.clear_cache();
-    const QString directory = prepare.disk_cache_dir_;
+    QString directory;
+    {
+        image_loader prepare;
+        prepare.clear_cache();
+        directory = prepare.disk_cache_dir_;
+    }
     QImage image(2, 2, QImage::Format_RGB32);
     image.fill(Qt::red);
+    const auto path = [&](int i) { return directory + QString("/%1.thumb").arg(i, 64, 16, QChar('0')); };
     for (int i = 0; i < 1001; ++i)
     {
-        QVERIFY(image.save(directory + QString("/%1.thumb").arg(i, 64, 16, QChar('0')), "PNG"));
+        QVERIFY(image.save(path(i), "PNG"));
     }
+    QFile oldest(path(1000));
+    QVERIFY(oldest.open(QIODevice::ReadWrite));
+    QVERIFY(oldest.setFileTime(QDateTime::currentDateTimeUtc().addDays(-1), QFileDevice::FileModificationTime));
+    oldest.close();
     const QString unrelated = directory + "/other.thumb";
     QVERIFY(image.save(unrelated, "PNG"));
     image_loader loader;
-    QCOMPARE(QDir(directory).entryList(QDir::Files).size(), 801);
+    QTRY_COMPARE(QDir(directory).entryList(QDir::Files).size(), 801);
+    QVERIFY(!oldest.exists());
     loader.clear_cache();
     QCOMPARE(QDir(directory).entryList(QDir::Files), QStringList{"other.thumb"});
     QVERIFY(QFile::remove(unrelated));

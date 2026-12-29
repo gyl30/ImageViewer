@@ -1,6 +1,7 @@
 #include <cmath>
 #include <algorithm>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDebug>
 #include <QBuffer>
 #include <QDir>
@@ -46,7 +47,7 @@ QString thumbnail_directory()
 QFileInfoList thumbnail_files(const QString& directory)
 {
     static const QRegularExpression name("^[0-9a-fA-F]{64}[.]thumb$");
-    auto files = QDir(directory).entryInfoList({"*.thumb"}, QDir::Files | QDir::NoSymLinks, QDir::Time | QDir::Reversed);
+    auto files = QDir(directory).entryInfoList({"*.thumb"}, QDir::Files | QDir::NoSymLinks, QDir::Unsorted);
     files.removeIf([](const QFileInfo& file) { return !name.match(file.fileName()).hasMatch(); });
     return files;
 }
@@ -169,7 +170,7 @@ image_loader::image_loader(QObject* parent) : QObject(parent), prefetch_pool_(th
     cache_.setMaxCost(kThumbnailCacheMiB * 1024 * 1024);
     disk_cache_dir_ = thumbnail_directory();
     QDir().mkpath(disk_cache_dir_);
-    cleanup_disk_cache();
+    QMetaObject::invokeMethod(this, &image_loader::cleanup_disk_cache, Qt::QueuedConnection);
 }
 
 image_loader::~image_loader() { stop(); }
@@ -205,13 +206,19 @@ void image_loader::cleanup_disk_cache()
     }
 
     const bool exceeds_budget = total_size > kMaxDiskCacheBytes || files.size() > kMaxDiskCacheFiles;
-    while (exceeds_budget && !files.isEmpty() &&
-           (total_size > kMaxDiskCacheBytes * kCacheRetainPercent / 100 ||
-            files.size() > kMaxDiskCacheFiles * kCacheRetainPercent / 100))
+    if (exceeds_budget)
     {
-        QFileInfo file_info = files.takeFirst();
-        total_size -= file_info.size();
-        QFile::remove(file_info.absoluteFilePath());
+        std::sort(files.begin(), files.end(), [](const QFileInfo& a, const QFileInfo& b)
+        {
+            return a.lastModified() < b.lastModified();
+        });
+        while (!files.isEmpty() && (total_size > kMaxDiskCacheBytes * kCacheRetainPercent / 100 ||
+                                    files.size() > kMaxDiskCacheFiles * kCacheRetainPercent / 100))
+        {
+            QFileInfo file_info = files.takeFirst();
+            total_size -= file_info.size();
+            QFile::remove(file_info.absoluteFilePath());
+        }
     }
     disk_cache_bytes_ = total_size;
     disk_cache_files_ = files.size();
