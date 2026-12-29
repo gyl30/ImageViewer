@@ -11,7 +11,7 @@ if [ "${1:-}" != --inside-xvfb ]; then
     echo "SEED=$seed STEPS=$steps"
     for binary do
         echo "检查 $binary"
-        xvfb-run -a -s '-screen 0 1440x960x24' sh "$0" --inside-xvfb "$binary" "$seed" "$steps"
+        sh tools/viewer-xvfb.sh "$0" "$binary" "$seed" "$steps"
     done
     exit 0
 fi

@@ -20,8 +20,8 @@ if [ "${1:-}" != --inside-xvfb ]; then
 </busconfig>
 CONFIG
     for binary do
-        GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR="$bus" xvfb-run -a -s '-screen 0 1440x960x24' \
-            dbus-run-session --config-file="$bus/session.conf" -- sh "$0" --inside-xvfb "$binary"
+        GSETTINGS_BACKEND=memory XDG_RUNTIME_DIR="$bus" VIEWER_TEST_BUS="$bus/session.conf" \
+            sh tools/viewer-xvfb.sh "$0" "$binary"
     done
     exit 0
 fi

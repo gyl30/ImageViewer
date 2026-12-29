@@ -125,6 +125,7 @@ Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
 缩略图按 64 MiB 目标淘汰非可见项，磁盘缓存目标为 128 MiB 和 1000 个文件。
 Rust 图库滚动时优先加载可见图片，再沿滚动方向预取一张缩略图。
 等待原图时，Qt 可先显示图库中版本匹配的缩略图。Rust 在“适应窗口”模式下也会显示这张缩略图。
+Iced、GPUI、GTK4 和 Slint 翻页时会短暂保留上一帧，直到目标图或匹配的缩略图就绪。若加载超过 200 毫秒，窗口会撤下上一帧并显示加载提示。
 
 六个界面各自最多缓存 256 MiB 的静态预览图。Rust 在打开图片时还会将缓存限制在可用内存的八分之一以内，每两秒最多检查一次。无法读取内存信息时沿用 256 MiB 上限。
 相邻翻图后，程序可沿翻图方向预取一张静态图。Rust 的单张预取预算为当前缓存上限的四分之一。关闭预览或从图库选择“清空缓存”会释放预览缓存。
@@ -155,6 +156,7 @@ tools/rust-smoke.sh target/debug/imageviewer-gpui
 构建 `build/ImageViewer` 和五个 Rust 调试程序后，在仓库根目录运行 `tools/ui-parity.sh`。
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。脚本还会在确认期间移走目标文件，检查失败提示是否阻止误翻图。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
+在 Xvfb 中，GPUI 测试关闭 Composite 扩展，使用 24 位窗口。Mesa 23.2.1 的 llvmpipe Vulkan 驱动在该环境的 32 位透明窗口中可能只显示黑色。此设置仅影响测试。
 安装 `python3-xlib` 后，可运行 `tools/ui-switch.sh` 检查 Iced 和 GPUI 在两张已缓存的图片间翻页时是否闪现背景色。脚本也接受可执行文件路径。
 运行 `tools/ui-playback.sh` 可验证预览菜单暂停计时和图库菜单操作目标。运行 `tools/ui-settings.sh` 可验证 Qt 与 egui 双向迁移设置。要检查其他界面，可执行 `tools/ui-settings.sh build/ImageViewer target/debug/imageviewer-iced` 等命令。
 运行 `tools/ui-formats.sh` 可对照单图格式、扩展名错误的 SVG、多图层 ICO、CUR 及带方向标记的 TIFF。脚本还会用八张 PNG 和 WebP 样图核对 EXIF 方向及四角颜色。需要 Qt 的图像格式和 SVG 插件。安装 Qt PDF 图像插件后，可设置 `CHECK_QT_PDF=1` 同时检查 Qt 的 PDF 首页。

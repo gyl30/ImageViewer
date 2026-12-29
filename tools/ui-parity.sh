@@ -21,7 +21,7 @@ PYTHON
     fi
     for binary do
         echo "对照检查 $binary"
-        xvfb-run -a -s '-screen 0 1440x960x24' sh "$0" --inside-xvfb "$binary"
+        sh tools/viewer-xvfb.sh "$0" "$binary"
     done
     exit 0
 fi

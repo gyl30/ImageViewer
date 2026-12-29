@@ -6,7 +6,7 @@ if [ "${1:-}" != --inside-xvfb ]; then
         set -- target/debug/imageviewer-iced target/debug/imageviewer-gpui
     fi
     for binary do
-        xvfb-run -a -s '-screen 0 1440x960x24' sh "$0" --inside-xvfb "$binary"
+        sh tools/viewer-xvfb.sh "$0" "$binary"
     done
     exit 0
 fi

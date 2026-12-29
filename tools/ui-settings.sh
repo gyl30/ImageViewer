@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "${1:-}" != --inside-xvfb ]; then
-    exec xvfb-run -a -s '-screen 0 1440x960x24' sh "$0" --inside-xvfb "${1:-build/ImageViewer}" "${2:-target/debug/imageviewer}"
+    exec sh tools/viewer-xvfb.sh "$0" "${1:-build/ImageViewer}" "${2:-target/debug/imageviewer}"
 fi
 binary=$2
 rust=$3
