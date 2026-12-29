@@ -1,8 +1,10 @@
 #include "png_thumbnail.h"
+#include "discard_pages.h"
 
 #include <QColorSpace>
 #include <QImageReader>
 #include <QIODevice>
+#include <QScopeGuard>
 #include <QtEndian>
 #include <cstring>
 #include <libdeflate.h>
@@ -72,10 +74,17 @@ QImage read_pixels(QByteArrayView compressed, QSize size)
     {
         return {};
     }
+    for (int y = 0; y < size.height(); ++y)
+    {
+        if (input[y * (stride + 1)] != 0)
+        {
+            discard_pages(pixels.get(), length + stride);
+            return {};
+        }
+    }
     quint16 alpha_mask = 0xffff;
     for (int y = 0; y < size.height(); ++y)
     {
-        if (*input != 0) { return {}; }
         auto* row = pixels.get() + y * stride;
         qFromBigEndian<quint16>(input + 1, stride / 2, row);
         for (qsizetype offset = 6; offset < stride; offset += 8)
@@ -111,6 +120,10 @@ QImage read_png_thumbnail(QImageReader& reader, qsizetype pixel_budget)
     auto file = device->read(length);
     if (!device->seek(position) || file.size() != length || !file.startsWith("\x89PNG\r\n\x1a\n")) { return {}; }
     auto* compressed = file.data();
+    const auto release = qScopeGuard([&]
+    {
+        if (length >= 1024 * 1024) { discard_pages(compressed, length); }
+    });
     auto bytes = QByteArrayView(file).sliced(8);
     const auto header = take_chunk(bytes, "IHDR");
     if (header.size() != 13 || qFromBigEndian<quint32>(header.data()) != quint32(size.width()) ||

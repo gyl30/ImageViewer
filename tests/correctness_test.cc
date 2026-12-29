@@ -151,6 +151,7 @@ class correctness_test : public QObject
     void fast_navigation();
     void large_image_and_close();
     void loader_cancel_and_clear();
+    void thumbnail_batch_changes_during_load_data();
     void thumbnail_batch_changes_during_load();
     void scanner_cancel_during_batch();
     void panorama_is_requested_data();
@@ -1045,15 +1046,23 @@ void correctness_test::loader_cancel_and_clear()
     QCOMPARE(loaded.last().first().toULongLong(), 4);
 }
 
+void correctness_test::thumbnail_batch_changes_during_load_data()
+{
+    QTest::addColumn<QString>("fourth_extension");
+    QTest::newRow("png") << QString(".png");
+    QTest::newRow("mixed") << QString(".bmp");
+}
+
 void correctness_test::thumbnail_batch_changes_during_load()
 {
+    QFETCH(QString, fourth_extension);
     QTemporaryDir dir;
     QImage image(160, 80, QImage::Format_RGB32);
     image.fill(Qt::red);
     QList<load_task> tasks;
     for (quint64 id = 1; id <= 8; ++id)
     {
-        const auto path = dir.filePath(QString::number(id) + ".png");
+        const auto path = dir.filePath(QString::number(id) + (id == 4 ? fourth_extension : ".png"));
         QVERIFY(image.save(path));
         tasks.append({id, path, QSize(80, 80), 1});
     }
@@ -1467,17 +1476,20 @@ void correctness_test::png16_thumbnail_roundtrip_data()
 {
     QTest::addColumn<QByteArray>("pixel_pair");
     QTest::addColumn<bool>("transparent_tail");
+    QTest::addColumn<bool>("filtered_tail");
     QTest::addColumn<bool>("check_crc");
     const auto opaque = QByteArray::fromHex("256784392a7ffffff9bfa3092653ffff");
-    QTest::newRow("translucent") << QByteArray::fromHex("256784392a7fd702f9bfa30926531b7e") << false << true;
-    QTest::newRow("opaque") << opaque << false << false;
-    QTest::newRow("transparent-last-pixel") << opaque << true << false;
+    QTest::newRow("translucent") << QByteArray::fromHex("256784392a7fd702f9bfa30926531b7e") << false << false << true;
+    QTest::newRow("opaque") << opaque << false << false << false;
+    QTest::newRow("transparent-last-pixel") << opaque << true << false << false;
+    QTest::newRow("filtered-last-row") << opaque << false << true << false;
 }
 
 void correctness_test::png16_thumbnail_roundtrip()
 {
     QFETCH(QByteArray, pixel_pair);
     QFETCH(bool, transparent_tail);
+    QFETCH(bool, filtered_tail);
     QFETCH(bool, check_crc);
     QByteArray png = QByteArray::fromHex("89504e470d0a1a0a");
     QDataStream stream(&png, QIODevice::Append);
@@ -1493,6 +1505,7 @@ void correctness_test::png16_thumbnail_roundtrip()
     chunk("iCCP", QByteArrayLiteral("ICC\0\0") + qCompress(profile.iccProfile()).mid(4));
     chunk("iTXt", QByteArrayLiteral("Title\0\0\0\0\0缩略图"));
     auto rows = ('\0' + pixel_pair.repeated(512)).repeated(1024);
+    if (filtered_tail) { rows[rows.size() - (1024 * 8 + 1)] = 2; }
     if (transparent_tail) { rows.replace(rows.size() - 2, 2, QByteArray(2, '\0')); }
     const auto compressed = qCompress(rows).mid(4);
     chunk("IDAT", compressed.left(compressed.size() / 2));

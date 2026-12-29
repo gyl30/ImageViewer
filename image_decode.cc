@@ -8,9 +8,7 @@
 #include <sys/stat.h>
 #endif
 #ifdef Q_OS_LINUX
-#include <memory>
-#include <sys/mman.h>
-#include <unistd.h>
+#include "discard_pages.h"
 #endif
 #include <QFile>
 #include <QImageReader>
@@ -204,16 +202,7 @@ preview_frame::preview_frame(preview_result&& result)
 void discard_decoded_pixels(QImage image)
 {
     if (image.sizeInBytes() < kMinDiscardBytes || !image.isDetached()) { return; }
-
-    // 工作线程的堆可能保留整张原图。只归还像素范围内的完整页，避免影响相邻分配。
-    static const long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0) { return; }
-    void* pixels = image.bits();
-    size_t bytes = image.sizeInBytes();
-    if (pixels && std::align(page_size, page_size, pixels, bytes))
-    {
-        madvise(pixels, bytes - bytes % page_size, MADV_DONTNEED);
-    }
+    discard_pages(image.bits(), image.sizeInBytes());
 }
 
 preview_cache::cached_frame::~cached_frame()

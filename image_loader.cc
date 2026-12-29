@@ -36,7 +36,8 @@ constexpr int kJpegQuality = 95;
 constexpr int kMaxParallelDecodes = 4;
 constexpr quint64 kPrefetchImageBytes = kMaxImageAllocMB * 1024ULL * 1024 / kMaxParallelDecodes / 2;
 constexpr qint64 kMaxPrefetchBytes = 16 * 1024 * 1024;
-constexpr qint64 kMaxQueuedThumbnailPixels = 2 * 1024 * 1024 / sizeof(QRgba64);
+constexpr qint64 kMaxQueuedThumbnailBytes = 2 * 1024 * 1024;
+constexpr qint64 kMaxQueuedThumbnailPixels = kMaxQueuedThumbnailBytes / sizeof(QRgba64);
 
 QString thumbnail_directory()
 {
@@ -420,8 +421,13 @@ void image_loader::load_image_internal(const load_task& current_task)
     }
     else if (!prefetched_.isEmpty() || prefetch_pool_.activeThreadCount())
     {
-        discard_prefetch();
+        prefetch_pool_.clear();
         prefetch_pool_.waitForDone();
+        prefetched_.removeIf([](auto it)
+        {
+            const auto& pending = it.value();
+            return !pending.isResultReadyAt(0) || pending.result().sizeInBytes() > kMaxQueuedThumbnailBytes;
+        });
     }
     if (image.isNull())
     {
