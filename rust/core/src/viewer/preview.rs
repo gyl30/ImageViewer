@@ -292,7 +292,10 @@ impl Preview {
             if let Some(old) = self.image.take_if(|image| !needs_region(&image.pixels)) {
                 let mut operation = View::default();
                 operation.change(change, &mut settings.mode, 1., Vec2::ZERO);
-                self.image = Some(Picture::new(oriented(old.pixels, &operation)));
+                self.image = Some(Picture {
+                    still: old.still,
+                    ..Picture::new(oriented(old.pixels, &operation))
+                });
             }
         }
         self.view
