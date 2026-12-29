@@ -110,6 +110,7 @@ class viewer_test : public QObject
     void navigation_holds_only_the_last_displayed_frame();
     void navigation_replaces_the_previous_frame_with_a_thumbnail();
     void preview_cache_evicts_by_bytes();
+    void preview_cache_preserves_high_depth_transparency();
     void cancelled_decode_does_not_return_partial_pixels();
     void rapid_navigation_reopens_cancelled_images();
     void repeat_preview_while_decode_pending();
@@ -601,7 +602,7 @@ void viewer_test::preview_cache_evicts_by_bytes()
     {
         preview_result result(write_image(name, {width, 100}));
         result.image = load_image_file(result.source.filePath()).first;
-        return result;
+        return preview_frame(std::move(result));
     };
     const auto first = decode("first.png", 100);
     const auto second = decode("second.png", 100);
@@ -610,18 +611,37 @@ void viewer_test::preview_cache_evicts_by_bytes()
     preview_cache cache(110 * 1024);
     cache.insert(first);
     cache.insert(second);
-    QVERIFY(cache.find(first.source.filePath()));
+    QVERIFY(cache.find(first.path));
     cache.insert(third);
-    QVERIFY(!cache.find(second.source.filePath()));
-    QVERIFY(cache.find(first.source.filePath()));
-    QVERIFY(cache.find(third.source.filePath()));
+    QVERIFY(!cache.find(second.path));
+    QVERIFY(cache.find(first.path));
+    QVERIFY(cache.find(third.path));
     cache.insert(oversized);
-    QVERIFY(!cache.find(oversized.source.filePath()));
-    QVERIFY(cache.find(first.source.filePath()));
+    QVERIFY(!cache.find(oversized.path));
+    QVERIFY(cache.find(first.path));
 
-    const preview_result missing(dir_.filePath("absent.png"));
+    const preview_frame missing{preview_result(dir_.filePath("absent.png"))};
     cache.insert(missing);
-    QVERIFY(!cache.find(missing.source.filePath()));
+    QVERIFY(!cache.find(missing.path));
+}
+
+void viewer_test::preview_cache_preserves_high_depth_transparency()
+{
+    const auto path = dir_.filePath("high-depth.png");
+    QImage pixels(127, 100, QImage::Format_RGBA64);
+    pixels.fill(QColor::fromRgba64(12345, 34567, 54321, 41000));
+    pixels.setPixelColor(0, 0, Qt::transparent);
+    QVERIFY(pixels.save(path));
+
+    preview_result result(path);
+    result.image = load_image_file(path).first;
+    QCOMPARE(result.image.depth(), 64);
+    const auto expected = QPixmap::fromImage(result.image).toImage();
+    preview_cache cache(expected.sizeInBytes() + 4096);
+    cache.insert(preview_frame(std::move(result)));
+    const auto* cached = cache.find(path);
+    QVERIFY(cached);
+    QCOMPARE(cached->pixmap.toImage(), expected);
 }
 
 void viewer_test::cancelled_decode_does_not_return_partial_pixels()

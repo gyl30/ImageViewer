@@ -4,6 +4,7 @@
 #include <QCache>
 #include <QFileInfo>
 #include <QImage>
+#include <QPixmap>
 #include <QString>
 #include <functional>
 #include <utility>
@@ -23,17 +24,28 @@ struct preview_result
     QString error;
 };
 
+struct preview_frame
+{
+    explicit preview_frame(preview_result&& result);
+
+    QString path;
+    image_version version;
+    QString status;
+    qsizetype decoded_bytes;
+    QPixmap pixmap;
+};
+
 class preview_cache
 {
    public:
     explicit preview_cache(qsizetype bytes) : entries_(bytes) {}
-    [[nodiscard]] const preview_result* find(const QString& path);
+    [[nodiscard]] const preview_frame* find(const QString& path);
     [[nodiscard]] bool contains(const QString& path) const { return entries_.contains(path); }
-    void insert(const preview_result& result);
+    void insert(const preview_frame& frame);
     void clear() { entries_.clear(); }
 
    private:
-    QCache<QString, preview_result> entries_;
+    QCache<QString, preview_frame> entries_;
 };
 
 bool is_animated_image(const QString& path);

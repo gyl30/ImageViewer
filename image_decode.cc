@@ -183,10 +183,19 @@ bool preview_result::is_current() const
     return image_version::read(source.filePath()) == version;
 }
 
-const preview_result* preview_cache::find(const QString& path)
+preview_frame::preview_frame(preview_result&& result)
+    : path(result.source.filePath()),
+      version(result.version),
+      status(std::move(result.status)),
+      decoded_bytes(result.image.sizeInBytes()),
+      pixmap(QPixmap::fromImage(std::move(result.image)))
+{
+}
+
+const preview_frame* preview_cache::find(const QString& path)
 {
     const auto* item = entries_.object(path);
-    if (item && !item->is_current())
+    if (item && !(image_version::read(path) == item->version))
     {
         entries_.remove(path);
         return nullptr;
@@ -194,13 +203,14 @@ const preview_result* preview_cache::find(const QString& path)
     return item;
 }
 
-void preview_cache::insert(const preview_result& result)
+void preview_cache::insert(const preview_frame& frame)
 {
-    if (result.image.isNull()) { return; }
-    const auto path = result.source.filePath();
-    const qint64 bytes = result.image.sizeInBytes() + sizeof(preview_result) +
-                         (qint64{path.size()} + result.status.size()) * sizeof(QChar);
-    if (bytes <= entries_.maxCost()) { entries_.insert(path, new preview_result(result), bytes); }
+    const auto& pixmap = frame.pixmap;
+    if (pixmap.isNull()) { return; }
+    const qint64 stride = (qint64{pixmap.width()} * pixmap.depth() + 31) / 32 * 4;
+    const qint64 bytes = stride * pixmap.height() + sizeof(preview_frame) +
+                         (qint64{frame.path.size()} + frame.status.size()) * sizeof(QChar);
+    if (bytes <= entries_.maxCost()) { entries_.insert(frame.path, new preview_frame(frame), bytes); }
 }
 
 bool fits_decode_budget(QImageReader& reader, QSize size)

@@ -87,7 +87,7 @@ class image_viewer_window : public QMainWindow
     void load_image(const QString& path, bool movie_fallback = false);
     static void decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget);
     void prefetch(const QString& path);
-    void display_preview(const preview_result& result);
+    void display_preview(preview_frame frame);
     void display_error(const QString& error);
     void navigate_image(int delta);
     void apply_auto_view();

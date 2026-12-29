@@ -256,17 +256,17 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
             display_error(result.error);
             return;
         }
-        if (!movie_fallback) { preview_cache_.insert(result); }
-        display_preview(result);
+        const preview_frame frame(std::move(result));
+        if (!movie_fallback) { preview_cache_.insert(frame); }
+        display_preview(frame);
     }, Qt::SingleShotConnection);
     image_watcher_->setFuture(QtConcurrent::run(decode_preview, std::move(request), 0));
 }
 
-void image_viewer_window::display_preview(const preview_result& result)
+void image_viewer_window::display_preview(preview_frame frame)
 {
-    const bool allow_prefetch = result.image.sizeInBytes() <= kPreviewCacheBytes / 2;
-    display_image(QPixmap::fromImage(result.image), result.status);
-    if (allow_prefetch) { prefetch(prefetch_target_); }
+    display_image(frame.pixmap, frame.status);
+    if (frame.decoded_bytes <= kPreviewCacheBytes / 2) { prefetch(prefetch_target_); }
     else { prefetch_target_.clear(); }
 }
 
@@ -307,8 +307,9 @@ void image_viewer_window::prefetch(const QString& path)
             if (requested && loading_path_.isEmpty()) { load_image(path); }
             return;
         }
-        preview_cache_.insert(result);
-        if (requested) { display_preview(result); }
+        const preview_frame frame(std::move(result));
+        preview_cache_.insert(frame);
+        if (requested) { display_preview(frame); }
     });
     watcher->setFuture(QtConcurrent::run([path](QPromise<preview_result>& task)
     {
