@@ -16,7 +16,9 @@ pub use image::RgbaImage;
 mod extra;
 mod jpeg;
 mod pdf;
+mod png_reader;
 mod previews;
+mod rows;
 pub use previews::{PreviewDecoder, PreviewStream, SharedFrame};
 mod status;
 mod svg;
@@ -47,6 +49,7 @@ enum Decoder {
     Pixels(RgbaImage),
     Still(Box<dyn ImageDecoder>),
     Jpeg(Box<jpeg::Decoder>),
+    Png(Box<png_reader::Decoder>),
     Animation(Frames<'static>, LoopCount),
 }
 
@@ -147,6 +150,15 @@ impl Source {
                     .and_then(|data| exif::Reader::new().read_raw(data.clone()).ok());
                 ((w as u32, h as u32), exif, Decoder::Jpeg(Box::new(decoder)))
             }
+            ImageFormat::Png => {
+                let decoder = png_reader::open(reader.into_inner())?;
+                let info = decoder.info();
+                let exif = info
+                    .exif_metadata
+                    .as_ref()
+                    .and_then(|data| exif::Reader::new().read_raw(data.to_vec()).ok());
+                (info.size(), exif, Decoder::Png(Box::new(decoder)))
+            }
             ImageFormat::Gif => {
                 let mut decoder = GifDecoder::new(reader.into_inner()).map_err(read_error)?;
                 decoder.set_limits(limits).map_err(read_error)?;
@@ -174,11 +186,7 @@ impl Source {
                 let decoder = extra::icon(reader.into_inner(), limits)?;
                 (decoder.dimensions(), None, Decoder::Still(decoder))
             }
-            ImageFormat::Bmp
-            | ImageFormat::Png
-            | ImageFormat::Pnm
-            | ImageFormat::Tga
-            | ImageFormat::Tiff => {
+            ImageFormat::Bmp | ImageFormat::Pnm | ImageFormat::Tga | ImageFormat::Tiff => {
                 reader.limits(limits);
                 let mut decoder = reader.into_decoder().map_err(read_error)?;
                 let exif = decoder
@@ -246,6 +254,13 @@ impl Source {
         let frames = match self.decoder {
             Decoder::Jpeg(mut decoder) => single(jpeg::decode(&mut decoder, self.size, target)?),
             _ if pixels > MAX_BYTES / 4 => return Err(TOO_LARGE.into()),
+            Decoder::Png(decoder) => {
+                let resize = (self.orientation == Orientation::NoTransforms
+                    && (self.size.0 > target.0 || self.size.1 > target.1)
+                    && !extreme_reduction(self.size, target))
+                .then_some(target);
+                single(png_reader::decode(*decoder, resize)?)
+            }
             Decoder::Pixels(image) => single(image),
             Decoder::Still(decoder) => single(decode_still(decoder)?),
             Decoder::Animation(frames, _) => frames,
@@ -256,7 +271,7 @@ impl Source {
             let mut image = DynamicImage::ImageRgba8(frame.into_buffer());
             image.apply_orientation(self.orientation);
             // thumbnail 用 u32 累加像素，极端缩小时先降低采样范围。
-            if image.width() / target.0 > 1024 || image.height() / target.1 > 1024 {
+            if extreme_reduction((image.width(), image.height()), target) {
                 image = image.thumbnail(image.width().div_ceil(16), image.height().div_ceil(16));
             }
             if image.width() > target.0 || image.height() > target.1 {
@@ -265,6 +280,10 @@ impl Source {
             Ok(image::Frame::from_parts(image.into_rgba8(), 0, 0, delay))
         }))))
     }
+}
+
+fn extreme_reduction(size: (u32, u32), target: (u32, u32)) -> bool {
+    size.0 / target.0 > 1024 || size.1 / target.1 > 1024
 }
 
 fn decode_still(decoder: Box<dyn ImageDecoder>) -> Result<RgbaImage, String> {
