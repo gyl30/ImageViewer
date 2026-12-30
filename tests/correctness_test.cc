@@ -1985,15 +1985,17 @@ void correctness_test::png16_streamed_thumbnail_matches_qt_data()
     QTest::addColumn<QSize>("size");
     QTest::addColumn<QSize>("target");
     QTest::addColumn<bool>("opaque");
-    QTest::newRow("translucent") << QSize(701, 1303) << QSize(200, 100000) << false;
-    QTest::newRow("opaque") << QSize(1303, 701) << QSize(333, 333) << true;
-    QTest::newRow("just-below-half") << QSize(801, 803) << QSize(400, 400) << false;
-    QTest::newRow("half") << QSize(800, 800) << QSize(400, 400) << false;
-    QTest::newRow("tall-strip") << QSize(9, 60001) << QSize(160, 160) << false;
-    QTest::newRow("wide-strip") << QSize(40009, 9) << QSize(160, 160) << false;
+    QTest::addColumn<bool>("filtered");
+    QTest::newRow("translucent") << QSize(701, 1303) << QSize(200, 100000) << false << false;
+    QTest::newRow("mixed-filters") << QSize(703, 1301) << QSize(200, 333) << false << true;
+    QTest::newRow("opaque") << QSize(1303, 701) << QSize(333, 333) << true << false;
+    QTest::newRow("just-below-half") << QSize(801, 803) << QSize(400, 400) << false << false;
+    QTest::newRow("half") << QSize(800, 800) << QSize(400, 400) << false << false;
+    QTest::newRow("tall-strip") << QSize(9, 60001) << QSize(160, 160) << false << false;
+    QTest::newRow("wide-strip") << QSize(40009, 9) << QSize(160, 160) << false << false;
     // 单行就超过临时空间上限，或目标尺寸使权重表超限，均改用整图解码。
-    QTest::newRow("wide-row-over-limit") << QSize(100003, 9) << QSize(160, 160) << false;
-    QTest::newRow("wide-target-over-limit") << QSize(40009, 9) << QSize(15000, 15000) << false;
+    QTest::newRow("wide-row-over-limit") << QSize(100003, 9) << QSize(160, 160) << false << false;
+    QTest::newRow("wide-target-over-limit") << QSize(40009, 9) << QSize(15000, 15000) << false << false;
 }
 
 void correctness_test::png16_streamed_thumbnail_matches_qt()
@@ -2001,11 +2003,12 @@ void correctness_test::png16_streamed_thumbnail_matches_qt()
     QFETCH(QSize, size);
     QFETCH(QSize, target);
     QFETCH(bool, opaque);
-    // 逐行内容各不相同但易于压缩，且不使用 PNG 行滤波。
+    QFETCH(bool, filtered);
+    // 直接构造滤波后的字节流，用 Qt 还原的像素作为基准。
     QByteArray rows;
     for (int y = 0; y < size.height(); ++y)
     {
-        rows.append('\0');
+        rows.append(filtered ? char((y + 4) % 5) : '\0');
         for (int x = 0; x < size.width(); ++x)
         {
             const quint32 value = (x / 7 * 40503u) ^ (y / 5 * 30011u);

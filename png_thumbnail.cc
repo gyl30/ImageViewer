@@ -199,7 +199,38 @@ bool can_stream(QSize size, QSize target)
     constexpr qint64 kMaxScratchBytes = 1024 * 1024;
     if (2LL * target.width() >= size.width() || 2LL * target.height() >= size.height()) { return false; }
     const qint64 stride = qint64{size.width()} * 8;
-    return batch_rows(size) * (stride + 1) + stride + row_scaler::scratch_bytes(target) <= kMaxScratchBytes;
+    return batch_rows(size) * (stride + 1) + 2 * stride + row_scaler::scratch_bytes(target) <= kMaxScratchBytes;
+}
+
+int paeth(int a, int b, int c)
+{
+    const int da = std::abs(b - c), db = std::abs(a - c), dc = std::abs(a + b - 2 * c);
+    if (da <= db && da <= dc) { return a; }
+    return db <= dc ? b : c;
+}
+
+bool unfilter(uchar filter, uchar* data, const uchar* above, int stride)
+{
+    constexpr int bpp = 8;
+    if (filter == 0) { return true; }
+    if (filter == 2)
+    {
+        for (int i = 0; i < stride; ++i) { data[i] += above[i]; }
+        return true;
+    }
+    if (filter == 1)
+    {
+        for (int i = bpp; i < stride; ++i) { data[i] += data[i - bpp]; }
+        return true;
+    }
+    if (filter != 3 && filter != 4) { return false; }
+    for (int i = 0; i < bpp; ++i) { data[i] += filter == 3 ? above[i] / 2 : above[i]; }
+    for (int i = bpp; i < stride; ++i)
+    {
+        const int left = data[i - bpp];
+        data[i] += filter == 3 ? (left + above[i]) / 2 : paeth(left, above[i], above[i - bpp]);
+    }
+    return true;
 }
 
 QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target, const std::atomic_bool& interrupted)
@@ -210,9 +241,10 @@ QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target, c
     const auto header = qFromBigEndian<quint16>(compressed.data());
     // deflate、窗口不超过 32 KiB、无预置字典，且头部校验正确。
     if ((header & 0x0f00) != 0x0800 || header >> 12 > 7 || (header & 0x20) != 0 || header % 31 != 0) { return {}; }
-    const qsizetype stride = qsizetype{size.width()} * 8;
+    const int stride = size.width() * 8;
     const int max_rows = static_cast<int>(batch_rows(size));
     std::vector<uchar> batch(max_rows * (stride + 1));
+    std::vector<uchar> previous(stride);
     std::vector<QRgba64> row(size.width());
     row_scaler scaler(size, target);
     if (!scaler.is_valid()) { return {}; }
@@ -234,14 +266,18 @@ QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target, c
         status = inflate(&stream, Z_NO_FLUSH);
         if (stream.avail_out != 0 || (status != Z_OK && status != Z_STREAM_END)) { return {}; }
         checksum = libdeflate_adler32(checksum, batch.data(), count * (stride + 1));
+        const uchar* above = previous.data();
         for (int index = 0; index < count; ++index, ++y)
         {
-            const auto* input = batch.data() + index * (stride + 1);
-            if (*input != 0) { return {}; }
-            qFromBigEndian<quint16>(input + 1, stride / 2, row.data());
+            auto* input = batch.data() + index * (stride + 1);
+            if (!unfilter(*input, input + 1, above, stride)) { return {}; }
+            above = input + 1;
+            qFromBigEndian<quint16>(above, stride / 2, row.data());
             premultiply_row(row);
             scaler.add(row.data());
         }
+        // 滤波依赖上一行的原始字节，跨批次只需保留末行。
+        std::memcpy(previous.data(), above, stride);
     }
     // 确认压缩流恰好结束，没有多余像素或尾随数据。
     if (status != Z_STREAM_END)
