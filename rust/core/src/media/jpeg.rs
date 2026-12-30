@@ -3,10 +3,12 @@ use std::io::{self, BufRead, Read, Seek, SeekFrom};
 use image::RgbaImage;
 use zune_jpeg::{
     JpegDecoder, JpegScale,
-    zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+    zune_core::{bytestream::ZSeekFrom, colorspace::ColorSpace, options::DecoderOptions},
 };
 
 use super::{CORRUPT, Input, MAX_BYTES, TOO_LARGE, read_error};
+
+mod spectral;
 
 pub(super) type Decoder = JpegDecoder<Reader>;
 
@@ -116,3 +118,60 @@ pub(super) fn decode(
     let data = decoder.decode().map_err(read_error)?;
     RgbaImage::from_raw(w as u32, h as u32, data).ok_or_else(|| CORRUPT.into())
 }
+
+pub(super) fn spectral_thumbnail(
+    decoder: &mut Decoder,
+    size: (u32, u32),
+    target: (u32, u32),
+    cancelled: &dyn Fn() -> bool,
+) -> Option<RgbaImage> {
+    if size.0 > 2048
+        || size.1 < 8192
+        || target.0 == 0
+        || target.1 == 0
+        || decoder.buffers_all_coefficients() != Some(true)
+        || cancelled()
+    {
+        return None;
+    }
+    let ratio = scale(decoder, size, target).0?;
+    let side = ratio.numerator() * 8 / ratio.denominator();
+    let (w, h) = decoder.scaled_dimensions(ratio)?;
+    if side > 4
+        || w * h > 4 * 1024 * 1024
+        || super::intermediate_size((w as u32, h as u32), target).is_some()
+    {
+        return None;
+    }
+    // 各次扫描共享同一份压缩数据。回退整图解码时仍须从原来的扫描位置继续。
+    let reader = decoder.inner_reader();
+    let pos = reader.position().ok()?;
+    let data = (|| {
+        let bytes = reader.seek(ZSeekFrom::End(0)).ok()?;
+        if bytes > 16 << 20 {
+            return None;
+        }
+        reader.set_position(0).ok()?;
+        let mut data = vec![0; bytes as usize];
+        for chunk in data.chunks_mut(64 * 1024) {
+            reader.read_exact(chunk).ok()?;
+        }
+        Some(data)
+    })();
+    reader.seek(ZSeekFrom::Start(pos)).ok()?;
+    let data = data?;
+    if cancelled() {
+        return None;
+    }
+    spectral::decode(
+        decoder,
+        &data,
+        side,
+        (w as u32, h as u32),
+        target,
+        cancelled,
+    )
+}
+
+#[cfg(test)]
+mod tests;

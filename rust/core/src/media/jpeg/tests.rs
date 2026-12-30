@@ -1,0 +1,127 @@
+use super::*;
+use crate::media::{fit, input};
+use image::DynamicImage;
+
+fn segment(data: &mut Vec<u8>, marker: u8, bytes: &[u8]) {
+    data.extend([255, marker]);
+    data.extend(((bytes.len() + 2) as u16).to_be_bytes());
+    data.extend(bytes);
+}
+
+fn write_bits(data: &mut Vec<u8>, mut bits: Vec<u8>) {
+    bits.resize(bits.len().next_multiple_of(8), 1);
+    for group in bits.as_chunks::<8>().0 {
+        let b = group.iter().fold(0, |acc, n| acc * 2 + n);
+        data.push(b);
+        if b == 255 {
+            data.push(0);
+        }
+    }
+}
+
+fn spectral_image(sampling: usize) -> Vec<u8> {
+    let (w, h) = (33usize, 8193usize);
+    let mut data = vec![255, 216];
+    let mut quant = [8; 65];
+    quant[0] = 0;
+    segment(&mut data, 0xdb, &quant);
+    let mut frame = vec![8];
+    frame.extend((h as u16).to_be_bytes());
+    frame.extend((w as u16).to_be_bytes());
+    frame.extend([3, 1, (0x11 * sampling) as u8, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    segment(&mut data, 0xc2, &frame);
+
+    // DC 表用 0 表示一位差值。AC 表用 0 表示三位系数，10 表示块结束。
+    let mut tables = vec![0, 1];
+    tables.extend([0; 15]);
+    tables.extend([1, 0x10, 1, 1]);
+    tables.extend([0; 14]);
+    tables.extend([3, 0]);
+    segment(&mut data, 0xc4, &tables);
+    segment(&mut data, 0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+    let mcus = w.div_ceil(8 * sampling) * h.div_ceil(8 * sampling);
+    let mut bits = Vec::new();
+    for i in 0..mcus {
+        for _ in 0..sampling * sampling + 2 {
+            bits.extend([0, (i % 2) as u8]);
+        }
+    }
+    write_bits(&mut data, bits);
+    for (start, end) in [(1, 5), (6, 63)] {
+        for channel in 1..=3 {
+            segment(&mut data, 0xda, &[1, channel, 0, start, end, 0]);
+            let blocks = if channel == 1 {
+                w.div_ceil(8) * h.div_ceil(8)
+            } else {
+                mcus
+            };
+            // 每块写一个正负交替的 AC 系数和块结束码。
+            let mut bits = Vec::new();
+            for i in 0..blocks {
+                let sign = ((i + channel as usize) % 2) as u8;
+                bits.extend([0, sign, 0, 1, 1, 0]);
+            }
+            write_bits(&mut data, bits);
+        }
+    }
+    data.extend([255, 217]);
+    data
+}
+
+#[test]
+fn spectral_thumbnails_match_full_decode_with_padded_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bands.jpg");
+    let size = (33, 8193);
+    for sampling in [1, 2] {
+        std::fs::write(&path, spectral_image(sampling)).unwrap();
+        for width in [4, 8, 12, 16] {
+            let target = (width, 8192);
+            let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+            let actual = spectral_thumbnail(&mut decoder, size, target, &|| false);
+            let full = decode(&mut decoder, size, target).unwrap();
+            let expected = fit(DynamicImage::ImageRgba8(full), target).into_rgba8();
+            if sampling == 2 && width == 16 {
+                assert!(actual.is_none());
+            } else {
+                let actual = actual.expect("应按行读取");
+                assert_eq!(actual.dimensions(), expected.dimensions());
+                assert!(actual == expected, "sampling={sampling}, width={width}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cancelling_mid_scan_keeps_the_input_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cancel.jpg");
+    std::fs::write(&path, spectral_image(1)).unwrap();
+    let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 16
+    };
+    assert!(spectral_thumbnail(&mut decoder, (33, 8193), (8, 8192), &stop).is_none());
+    assert!(calls.get() > 16);
+    assert!(decode(&mut decoder, (33, 8193), (8, 8192)).is_ok());
+}
+
+#[test]
+fn unsupported_scan_layouts_and_incomplete_input_use_the_regular_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.jpg");
+    let mut image = spectral_image(1);
+    // 插入值为零的重启间隔，原解码器可以照常读取。
+    image.splice(2..2, [255, 221, 0, 4, 0, 0]);
+    std::fs::write(&path, &image).unwrap();
+    let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+    assert!(spectral_thumbnail(&mut decoder, (33, 8193), (8, 8192), &|| false).is_none());
+    assert!(decode(&mut decoder, (33, 8193), (8, 8192)).is_ok());
+    image.drain(2..8);
+    image.truncate(image.len() - 2);
+    std::fs::write(&path, image).unwrap();
+    let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+    assert!(spectral_thumbnail(&mut decoder, (33, 8193), (8, 8192), &|| false).is_none());
+}

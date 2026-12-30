@@ -363,8 +363,14 @@ impl ThumbnailDecoder {
         height: u32,
         cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
     ) -> Option<RgbaImage> {
-        let source = Source::open(path, cancelled.clone()).ok()?;
+        let mut source = Source::open(path, cancelled.clone()).ok()?;
         let target = (width, height);
+        if source.orientation == Orientation::NoTransforms
+            && let Decoder::Jpeg(decoder) = &mut source.decoder
+            && let Some(image) = jpeg::spectral_thumbnail(decoder, source.size, target, &cancelled)
+        {
+            return Some(image);
+        }
         // 顺序 JPEG 只保留缩放后的像素，渐进式 JPEG 还要保留原图的系数。
         let pixels = match &source.decoder {
             Decoder::Jpeg(decoder) if decoder.buffers_all_coefficients() == Some(false) => {

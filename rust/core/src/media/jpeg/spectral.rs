@@ -1,0 +1,214 @@
+// 无逐次逼近的渐进式 JPEG 可以同步推进各次扫描，只保留一行 MCU 的系数。
+use super::Decoder;
+use crate::media::{CORRUPT, rows};
+use entropy::{Band, Bits, Table};
+use image::RgbaImage;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+
+mod entropy;
+mod idct;
+
+struct Scans<'a> {
+    dc: Bits<'a>,
+    selectors: [usize; 3],
+    tables: [Option<Table>; 8],
+    ac: [Vec<Band<'a>>; 3],
+    sampling: usize,
+}
+
+impl<'a> Scans<'a> {
+    fn parse(mut data: &'a [u8], dimensions: (usize, usize)) -> Option<Self> {
+        data = data.strip_prefix(&[255, 216])?;
+        let mut tables = [const { None }; 8];
+        let mut ac = [const { Vec::new() }; 3];
+        let mut next = [1; 3];
+        let mut dc = None;
+        let mut sampling = None;
+        let mut selectors = [0; 3];
+        while !data.starts_with(&[255, 217]) {
+            let &[255, marker, hi, lo] = data.split_off(..4)?.as_array()? else {
+                return None;
+            };
+            let mut payload =
+                data.split_off(..usize::from(u16::from_be_bytes([hi, lo])).checked_sub(2)?)?;
+            match marker {
+                0xe0..=0xef | 0xfe | 0xdb if dc.is_none() => (),
+                0xc2 if sampling.is_none() && dc.is_none() => {
+                    let &[8, h1, h2, w1, w2, 3, 1, y, _, 2, 0x11, _, 3, 0x11, _] = payload else {
+                        return None;
+                    };
+                    let width = u16::from_be_bytes([w1, w2]);
+                    let height = u16::from_be_bytes([h1, h2]);
+                    if (usize::from(width), usize::from(height)) != dimensions {
+                        return None;
+                    }
+                    sampling = Some(match y {
+                        0x11 => 1,
+                        0x22 => 2,
+                        _ => return None,
+                    });
+                }
+                0xc4 => {
+                    while let Some(&id) = payload.split_off_first() {
+                        let i = match id {
+                            0..=3 => id,
+                            16..=19 => id - 12,
+                            _ => return None,
+                        } as usize;
+                        if tables[i].is_some() {
+                            return None;
+                        }
+                        tables[i] = Some(Table::read(&mut payload)?);
+                    }
+                }
+                0xda if dc.is_none() => {
+                    let &[3, 1, a, 2, b, 3, c, 0, 0, 0] = payload else {
+                        return None;
+                    };
+                    selectors = [a, b, c].map(|n| usize::from(n >> 4));
+                    if selectors.iter().any(|&i| i > 3) {
+                        return None;
+                    }
+                    dc = Some(Bits::scan(&mut data)?);
+                }
+                0xda => {
+                    let &[1, id, sel, first, last, 0] = payload else {
+                        return None;
+                    };
+                    let i = usize::from(id.checked_sub(1)?);
+                    if i >= 3
+                        || next[i] != first
+                        || last < first
+                        || last > 63
+                        || sel & 15 > 3
+                        || ac[i].len() >= 2
+                    {
+                        return None;
+                    }
+                    next[i] = last + 1;
+                    ac[i].push(Band::new(
+                        Bits::scan(&mut data)?,
+                        4 + usize::from(sel & 15),
+                        first,
+                        last,
+                    ));
+                }
+                _ => return None,
+            }
+        }
+        if next != [64; 3] {
+            return None;
+        }
+        Some(Self {
+            dc: dc?,
+            tables,
+            selectors,
+            ac,
+            sampling: sampling?,
+        })
+    }
+}
+
+pub(super) fn decode(
+    decoder: &mut Decoder,
+    data: &[u8],
+    side: usize,
+    (w, h): (u32, u32),
+    target: (u32, u32),
+    cancelled: &dyn Fn() -> bool,
+) -> Option<RgbaImage> {
+    if decoder.input_colorspace()? != ColorSpace::YCbCr {
+        return None;
+    }
+    let mut scans = Scans::parse(data, decoder.dimensions()?)?;
+    if !matches!(side * scans.sampling, 1 | 2 | 3 | 4 | 6) {
+        return None;
+    }
+    let quant = decoder.raw_output().quantization_tables()?;
+    let [a, b, c] = quant.as_slice() else {
+        return None;
+    };
+    let tables = [&a.values, &b.values, &c.values];
+    let width = w as usize;
+    let height = h as usize;
+    let factor = scans.sampling;
+    let step = side * factor;
+    let columns = width.div_ceil(step);
+    let stride = columns * step;
+    let mut planes = [(); 3].map(|_| vec![0i16; stride * step]);
+    let mut dc = [0i32; 3];
+    let mut row = vec![[0i32; 64]; columns * (factor * factor + 2)];
+    let mut next = 0;
+    let mut stripe = |y: usize, planes: &mut [Vec<i16>; 3]| -> Option<()> {
+        if cancelled() {
+            return None;
+        }
+        // DC 交错扫描按 MCU 排列并包含边缘填充，AC 扫描按各分量的实际块宽排列。
+        row.fill([0; 64]);
+        for mcu in row.chunks_exact_mut(factor * factor + 2) {
+            for (c, value) in dc.iter_mut().enumerate() {
+                let table = scans.tables[scans.selectors[c]].as_ref()?;
+                let range = if c == 0 {
+                    0..factor * factor
+                } else {
+                    factor * factor + c - 1..factor * factor + c
+                };
+                for block in &mut mcu[range] {
+                    *value += scans.dc.difference(table)?;
+                    if !(-2048..=2047).contains(value) {
+                        return None;
+                    }
+                    block[0] = *value * i32::from(tables[c][0]);
+                }
+            }
+        }
+        for (c, plane) in planes.iter_mut().enumerate() {
+            let blocks = if c == 0 { factor } else { 1 };
+            let size = step / blocks;
+
+            for by in 0..blocks {
+                if y * step + by * size >= height {
+                    break;
+                }
+                for bx in 0..width.div_ceil(size) {
+                    let index = (bx / blocks) * (factor * factor + 2)
+                        + if c == 0 {
+                            by * factor + bx % factor
+                        } else {
+                            factor * factor + c - 1
+                        };
+                    let block = &mut row[index];
+                    for band in &mut scans.ac[c] {
+                        band.read(block, scans.tables[band.table].as_ref()?, tables[c])?;
+                    }
+                    idct::idct(size, block, &mut plane[(by * stride + bx) * size..], stride);
+                }
+            }
+        }
+        Some(())
+    };
+    let bounds = (target.0.min(w), target.1.min(h));
+    let image = rows::thumbnail((w, h), bounds, |line| {
+        let r = next % step;
+        if r == 0 {
+            stripe(next / step, &mut planes).ok_or(CORRUPT)?;
+        }
+        next += 1;
+        for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let i = r * stride + x;
+            let cb = i32::from(planes[1][i]) - 128;
+            let cr = i32::from(planes[2][i]) - 128;
+            let channel =
+                |n: i32| (i32::from(planes[0][i]) + ((n + 32768) >> 16)).clamp(0, 255) as u8;
+            *pixel = [
+                channel(91881 * cr),
+                channel(-22554 * cb - 46802 * cr),
+                channel(116130 * cb),
+                255,
+            ];
+        }
+        Ok(())
+    })
+    .ok()?;
+    (scans.dc.finished() && scans.ac.iter().flatten().all(Band::finished)).then_some(image)
+}

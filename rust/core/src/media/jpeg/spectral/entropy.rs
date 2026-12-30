@@ -1,0 +1,176 @@
+const ZIGZAG: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+
+pub(super) struct Bits<'a> {
+    input: &'a [u8],
+    buffer: u64,
+    left: u8,
+}
+
+pub(super) struct Table(Vec<(u8, u8)>);
+
+impl Table {
+    pub(super) fn read(input: &mut &[u8]) -> Option<Self> {
+        let counts = input.split_off(..16)?;
+        if counts.iter().map(|&n| usize::from(n)).sum::<usize>() > 256 {
+            return None;
+        }
+        let mut entries = vec![(0, 0); 65536];
+        let mut offset = 0;
+        for (i, &n) in counts.iter().enumerate() {
+            let len = 1 << (15 - i);
+            for &symbol in input.split_off(..n as usize)? {
+                entries
+                    .get_mut(offset..offset + len)?
+                    .fill((i as u8 + 1, symbol));
+                offset += len;
+            }
+        }
+        Some(Self(entries))
+    }
+}
+
+impl<'a> Bits<'a> {
+    pub(super) fn scan(input: &mut &'a [u8]) -> Option<Self> {
+        let mut end = 0;
+        loop {
+            end += input.get(end..)?.iter().position(|&b| b == 0xff)?;
+            if *input.get(end + 1)? != 0 {
+                break;
+            }
+            end += 2;
+        }
+        Some(Self {
+            input: input.split_off(..end)?,
+            buffer: 0,
+            left: 0,
+        })
+    }
+
+    pub(super) fn finished(&self) -> bool {
+        self.input.is_empty() && self.left < 8
+    }
+
+    fn fill(&mut self) {
+        if self.left >= 16 {
+            return;
+        }
+        if let Some(chunk) = self.input.first_chunk::<4>()
+            && !chunk.contains(&255)
+        {
+            self.buffer |= u64::from(u32::from_be_bytes(*chunk)) << (32 - self.left);
+            self.left += 32;
+            self.input = &self.input[4..];
+            return;
+        }
+        while self.left < 16 {
+            let Some(&b) = self.input.split_off_first() else {
+                break;
+            };
+            if b == 255 {
+                self.input = &self.input[1..];
+            }
+            self.buffer |= u64::from(b) << (56 - self.left);
+            self.left += 8;
+        }
+    }
+
+    fn symbol(&mut self, table: &Table) -> Option<u8> {
+        self.fill();
+        let (len, value) = table.0[(self.buffer >> 48) as usize];
+        if len == 0 {
+            return None;
+        }
+        self.left = self.left.checked_sub(len)?;
+        self.buffer <<= len;
+        Some(value)
+    }
+
+    fn take(&mut self, n: u8) -> Option<i32> {
+        if n == 0 {
+            return Some(0);
+        }
+        self.fill();
+        self.left = self.left.checked_sub(n)?;
+        let value = self.buffer >> (64 - n);
+        self.buffer <<= n;
+        Some(value as i32)
+    }
+
+    pub(super) fn difference(&mut self, table: &Table) -> Option<i32> {
+        let n = self.symbol(table)?;
+        self.signed(n)
+    }
+
+    fn signed(&mut self, n: u8) -> Option<i32> {
+        if n > 11 {
+            return None;
+        }
+        let value = self.take(n)?;
+        Some(if value * 2 < (1 << n) && n != 0 {
+            value + 1 - (1 << n)
+        } else {
+            value
+        })
+    }
+}
+
+pub(super) struct Band<'a> {
+    bits: Bits<'a>,
+    pub(super) table: usize,
+    start: usize,
+    end: usize,
+    skip: usize,
+}
+
+impl<'a> Band<'a> {
+    pub(super) fn new(bits: Bits<'a>, table: usize, start: u8, end: u8) -> Self {
+        Self {
+            bits,
+            table,
+            start: start.into(),
+            end: end.into(),
+            skip: 0,
+        }
+    }
+
+    pub(super) fn finished(&self) -> bool {
+        self.skip == 0 && self.bits.finished()
+    }
+
+    pub(super) fn read(
+        &mut self,
+        block: &mut [i32; 64],
+        table: &Table,
+        quant: &[u16; 64],
+    ) -> Option<()> {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return Some(());
+        }
+        let mut k = self.start;
+        while k <= self.end {
+            let code = self.bits.symbol(table)?;
+            let (run, size) = (code >> 4, code & 15);
+            if size == 0 {
+                if run == 15 {
+                    k += 16;
+                    continue;
+                }
+                self.skip = (1 << run) + self.bits.take(run)? as usize - 1;
+                break;
+            }
+            k += run as usize;
+            if k > self.end || size > 10 {
+                return None;
+            }
+            let index = ZIGZAG[k];
+            block[index] = self.bits.signed(size)? * i32::from(quant[index]);
+            k += 1;
+        }
+        (k <= self.end + 1).then_some(())
+    }
+}
