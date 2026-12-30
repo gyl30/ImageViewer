@@ -230,7 +230,7 @@ void image_loader::request_thumbnails(const QList<load_task>& tasks)
         {
             break;
         }
-        task_queue_.append(task);
+        task_queue_.append(decode_job{task, {}, {}});
     }
 
     if (!task_queue_.isEmpty() && !abort_) { schedule_load(); }
@@ -239,7 +239,7 @@ void image_loader::request_thumbnails(const QList<load_task>& tasks)
 void image_loader::cancel_thumbnails(const QList<QString>& paths)
 {
     QMutexLocker locker(&mutex_);
-    task_queue_.removeIf([&paths](const load_task& task) { return paths.contains(task.path); });
+    task_queue_.removeIf([&paths](const decode_job& job) { return paths.contains(job.task.path); });
     // 已开始的解码无法中断，完成后只留在内存缓存，供滚回时使用。
     for (auto& job : decoding_) { job.cancelled = job.cancelled || paths.contains(job.task.path); }
     // 队首可能正在等待预算，换成新的队首后需要重新尝试。
@@ -254,9 +254,9 @@ void image_loader::prioritize_thumbnails(const QList<quint64>& ids)
         const qsizetype index = ids.indexOf(id);
         return index < 0 ? ids.size() : index;
     };
-    std::sort(task_queue_.begin(), task_queue_.end(), [&](const load_task& left, const load_task& right)
+    std::sort(task_queue_.begin(), task_queue_.end(), [&](const decode_job& left, const decode_job& right)
     {
-        return rank(left.id) < rank(right.id);
+        return rank(left.task.id) < rank(right.task.id);
     });
     if (!task_queue_.isEmpty() && !abort_) { schedule_load(); }
 }
@@ -303,7 +303,6 @@ bool image_loader::has_decode_budget(qint64 cost) const
     return cost < kExclusiveDecodeBytes ? used + cost <= kDecodeBudgetBytes : !oversized;
 }
 
-// 每次只处理队首一项，让取消、重排和已完成的结果能够及时插入。
 void image_loader::load_next()
 {
     QMutexLocker locker(&mutex_);
@@ -313,44 +312,58 @@ void image_loader::load_next()
         is_loading_ = !decoding_.isEmpty();
         return;
     }
-    const auto task = task_queue_.first();
-    locker.unlock();
 
-    decode_job job{task, image_version::read(task.path), {}};
-    job.cache_key = disk_cache_path(task, job.version);
-    auto source = thumbnail_source::failed;
-    QImage image;
-    if (!job.cache_key.isEmpty())
+    // 只向后看一组并发任务。限制同一任务被越过的次数，避免大图一直等待。
+    const auto last = task_queue_.first().bypasses < kMaxParallelDecodes ? kMaxParallelDecodes : 0;
+    for (int i = 0; i <= last && i < task_queue_.size(); ++i)
     {
-        image = find_cached(job, source);
-        if (image.isNull()) { job.cost = estimate_decode_bytes(task); }
-    }
-
-    locker.relock();
-    if (task_queue_.isEmpty() || task_queue_.first().id != task.id)
-    {
+        auto job = task_queue_.at(i);
+        locker.unlock();
+        auto source = thumbnail_source::failed;
+        const QImage image = prepare(job, source);
+        locker.relock();
+        const auto& task = job.task;
+        if (abort_) { return; }
+        if (i >= task_queue_.size() || task_queue_.at(i).task.id != task.id ||
+            task_queue_.at(i).task.session_id != task.session_id)
+        {
+            schedule_load();
+            return;
+        }
+        const bool decode = image.isNull() && !job.cache_key.isEmpty();
+        if (decode && (decoding_.contains(job.cache_key) || !has_decode_budget(job.cost)))
+        {
+            task_queue_[i] = job;
+            if (decoding_.size() >= decode_pool_.maxThreadCount()) { return; }
+            continue;
+        }
+        if (i > 0) { ++task_queue_.first().bypasses; }
+        task_queue_.removeAt(i);
+        if (decode)
+        {
+            job.cache_generation = cache_generation_;
+            decoding_.insert(job.cache_key, job);
+        }
         schedule_load();
+        locker.unlock();
+
+        emit thumbnail_started(task.id, task.session_id);
+        if (decode) { start_decode(job); }
+        else { emit thumbnail_loaded(task.id, task.path, image, task.session_id, source, image.isNull() ? image_version{} : job.version); }
         return;
     }
-    const bool decode = image.isNull() && !job.cache_key.isEmpty();
-    // 相同图片正在解码或预算不足时留在队首，等解码完成后再试。
-    if (decode && (decoding_.contains(job.cache_key) || !has_decode_budget(job.cost))) { return; }
-    task_queue_.removeFirst();
-    if (decode)
-    {
-        job.cache_generation = cache_generation_;
-        decoding_.insert(job.cache_key, job);
-    }
-    schedule_load();
-    locker.unlock();
-
-    emit thumbnail_started(task.id, task.session_id);
-    if (decode) { start_decode(job); }
-    else { emit thumbnail_loaded(task.id, task.path, image, task.session_id, source, image.isNull() ? image_version{} : job.version); }
 }
 
-QImage image_loader::find_cached(const decode_job& job, thumbnail_source& source)
+QImage image_loader::prepare(decode_job& job, thumbnail_source& source)
 {
+    const auto version = image_version::read(job.task.path);
+    if (job.cache_key.isEmpty() || !(job.version == version))
+    {
+        job.version = version;
+        job.cache_key = disk_cache_path(job.task, version);
+        if (job.cache_key.isEmpty()) { return {}; }
+        job.cost = -1;
+    }
     {
         const QMutexLocker locker(&mutex_);
         if (const auto* cached = cache_.object(job.cache_key))
@@ -359,8 +372,11 @@ QImage image_loader::find_cached(const decode_job& job, thumbnail_source& source
             return *cached;
         }
     }
+    // 等待预算期间，同版本的图片只需重查内存缓存。
+    if (job.cost >= 0) { return {}; }
     const QImage image = read_thumbnail(job.cache_key, job.task.target_size);
-    if (!image.isNull())
+    if (image.isNull()) { job.cost = estimate_decode_bytes(job.task); }
+    else
     {
         source = thumbnail_source::disk;
         const QMutexLocker locker(&mutex_);

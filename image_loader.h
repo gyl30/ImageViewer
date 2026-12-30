@@ -44,9 +44,10 @@ class image_loader : public QObject
         load_task task;
         image_version version;
         QString cache_key;
-        qint64 cost = 0;
+        qint64 cost = -1;
         quint64 cache_generation = 0;
         bool cancelled = false;
+        int bypasses = 0;
     };
 
     // 须持有 mutex_ 时调用。
@@ -54,7 +55,7 @@ class image_loader : public QObject
     [[nodiscard]] bool has_decode_budget(qint64 cost) const;
     void load_next();
     [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
-    [[nodiscard]] QImage find_cached(const decode_job& job, thumbnail_source& source);
+    [[nodiscard]] QImage prepare(decode_job& job, thumbnail_source& source);
     void start_decode(const decode_job& job);
     void finish_decode(const QString& cache_key, const QImage& image, bool jpeg);
 
@@ -64,7 +65,7 @@ class image_loader : public QObject
     QCache<QString, QImage> cache_;
     // 每次清空缓存时递增，只在本对象所在线程访问。
     quint64 cache_generation_ = 0;
-    QList<load_task> task_queue_;
+    QList<decode_job> task_queue_;
     const QString disk_cache_dir_;
     thumbnail_disk_cache disk_cache_;
 

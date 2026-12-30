@@ -1359,7 +1359,7 @@ void correctness_test::oversized_decode_does_not_block()
     QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
     // 用不会自行完成的任务代替正在解码的超大图片。
     loader.decoding_.insert("slow", {{1, dir.filePath("slow.jpg"), {80, 80}, 1}, {}, "slow", 1LL << 30});
-    loader.request_thumbnails({{2, small, {80, 80}, 1}, {3, exclusive, {80, 80}, 1}});
+    loader.request_thumbnails({{3, exclusive, {80, 80}, 1}, {2, small, {80, 80}, 1}});
     QTRY_COMPARE(loaded.size(), 1);
     QCOMPARE(loaded[0][0].toULongLong(), 2);
     QTest::qWait(50);
@@ -1489,7 +1489,11 @@ void correctness_test::reordering_wakes_blocked_queue()
     loader.clear_cache();
     QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
     loader.decoding_.insert("slow", {{1, dir.filePath("slow.jpg"), {80, 80}, 1}, {}, "slow", 1LL << 30});
-    loader.request_thumbnails({{2, exclusive, {80, 80}, 1}, {3, small, {80, 80}, 1}});
+    // 超过向后查找的范围，重排或取消后必须立即重试。
+    QList<load_task> tasks;
+    for (quint64 id = 4; id < 20; ++id) { tasks.append({id, exclusive, {80, 80}, 1}); }
+    tasks.append({3, small, {80, 80}, 1});
+    loader.request_thumbnails(tasks);
     QTest::qWait(50);
     QCOMPARE(loaded.size(), 0);
     // 超大图片仍在解码，新的队首不应继续等它完成。
@@ -2514,7 +2518,7 @@ void correctness_test::reprioritize_after_scroll()
     scene.update_viewport(QRectF(0, 0, 440, 300));
     scene.update_viewport(QRectF(0, 500, 440, 300));
     QVERIFY(!worker.loader->task_queue_.isEmpty());
-    const int first = worker.loader->task_queue_.first().path.toInt();
+    const int first = worker.loader->task_queue_.first().task.path.toInt();
     QVERIFY2(first >= 4 && first <= 7, qPrintable(QString("first queued index: %1").arg(first)));
 }
 
