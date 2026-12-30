@@ -161,6 +161,7 @@ class correctness_test : public QObject
     void thumbnail_batch_changes_during_load_data();
     void thumbnail_batch_changes_during_load();
     void oversized_decode_does_not_block();
+    void bounded_queue_bypass();
     void cancelled_decode_is_reused();
     void decode_budget_is_bounded();
     void cancelled_batch_does_not_publish_partial_images();
@@ -1372,6 +1373,35 @@ void correctness_test::oversized_decode_does_not_block()
     QCOMPARE(loaded[1][4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::failed);
     QCOMPARE(loaded[2][0].toULongLong(), 3);
     QCOMPARE(loaded[2][2].value<QImage>().size(), QSize(80, 40));
+    QTRY_VERIFY(!loader.is_loading_);
+}
+
+void correctness_test::bounded_queue_bypass()
+{
+    QTemporaryDir dir;
+    QImage image(160, 80, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    const auto small = dir.filePath("shared.png");
+    const auto large = dir.filePath("waiting.bmp");
+    QVERIFY(image.save(small) && image.save(large));
+    image_loader loader;
+    loader.decode_pool_.setMaxThreadCount(4);
+    QSignalSpy started(&loader, &image_loader::thumbnail_started);
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    loader.decoding_.insert("busy", {{1, dir.filePath("busy.jpg"), {80, 80}, 1}, {}, "busy", 1LL << 30});
+
+    // 后续的小图即使全部命中缓存，也不能让队首无限等待。
+    QList<load_task> tasks{{2, large, {80, 80}, 1}};
+    for (quint64 id = 3; id <= 7; ++id) { tasks.append({id, small, {80, 80}, 1}); }
+    loader.request_thumbnails(tasks);
+    QTRY_VERIFY(loaded.size() >= 4 && !loader.load_scheduled_);
+    QCOMPARE(started.size(), 4);
+    for (int i = 0; i < 4; ++i) { QCOMPARE(started.at(i).first().toULongLong(), quint64(i + 3)); }
+
+    loader.finish_decode("busy", {}, false);
+    QTRY_COMPARE(loaded.size(), 7);
+    QCOMPARE(started.at(4).first().toULongLong(), 2);
+    QCOMPARE(started.at(5).first().toULongLong(), 7);
     QTRY_VERIFY(!loader.is_loading_);
 }
 
