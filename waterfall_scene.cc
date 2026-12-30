@@ -617,6 +617,31 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
     request_visible_images(visible_rect, request_mode::viewport_changed);
 }
 
+// 按原图宽度映射，避免高度被卡片上限截断时选错行。上下预留滚动空间。
+static QRect source_rows(const layout_model& model, const QRectF& viewport, qreal margin)
+{
+    const QRectF card = model.layout_rect;
+    const auto size = model.original_size;
+    if (size.isEmpty() || card.isEmpty()) { return {}; }
+    const qreal ratio = size.width() / card.width();
+    const auto rows = [&](qreal y) { return std::clamp((y - card.top()) * ratio, 0.0, qreal(size.height())); };
+    const qreal extra = margin * viewport.height();
+    const int top = qFloor(rows(viewport.top() - extra));
+    const int bottom = qCeil(rows(viewport.bottom() + extra));
+    return QRect(0, top, size.width(), bottom - top);
+}
+
+static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, QSize target)
+{
+    if (target.height() < 4096 || model.layout_rect.height() < 4 * viewport.height()) { return {}; }
+    auto area = source_rows(model, viewport, 1.0);
+    if (area.isEmpty()) { return {}; }
+    // 对齐到 JPEG 宏块边界，避免因起点不同而丢掉缩小解码。
+    area.setTop(area.top() / 16 * 16);
+    area.setBottom(std::min(model.original_size.height() - 1, area.bottom() | 15));
+    return area;
+}
+
 void waterfall_scene::request_visible_images(const QRectF& visible_rect, request_mode mode)
 {
     int available = kMaxThumbnailTasks;
@@ -628,21 +653,20 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
     std::vector<int> pending;
     for (auto it = active_items_.begin(); it != active_items_.end(); ++it)
     {
-        if (it.value()->state() == waterfall_item::load_state::loading ||
-            it.value()->state() == waterfall_item::load_state::refreshing)
+        const auto* item = it.value();
+        const auto state = item->state();
+        if (state == waterfall_item::load_state::loading || state == waterfall_item::load_state::refreshing)
         {
             --available;
-            if (mode == request_mode::viewport_changed)
-            {
-                pending.push_back(it.key());
-            }
+            if (mode == request_mode::viewport_changed) { pending.push_back(it.key()); }
+            continue;
         }
-        else if (all_models_[it.key()].layout_rect.intersects(visible_rect) &&
-                 (it.value()->state() == waterfall_item::load_state::empty ||
-                  (it.value()->state() == waterfall_item::load_state::ready &&
-                   // 与请求宽度而非结果宽度比较，解码结果偏小或失败时不会反复请求。
-                   needed_width(it.key()) > it.value()->requested_width() * kThumbnailRefreshRatio &&
-                   it.value()->pixmap().width() < all_models_[it.key()].original_size.width())))
+        const auto& model = all_models_[it.key()];
+        if (!model.layout_rect.intersects(visible_rect) || state == waterfall_item::load_state::failed) { continue; }
+        // 比较请求宽度，避免解码器返回偏小的图片时重复加载。
+        const bool enlarge = needed_width(it.key()) > item->requested_width() * kThumbnailRefreshRatio &&
+                             item->pixmap().width() < model.original_size.width();
+        if (state == waterfall_item::load_state::empty || enlarge || !item->covers(source_rows(model, visible_rect, 0.2)))
         {
             pending.push_back(it.key());
         }
@@ -687,7 +711,8 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
         const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
         item->start_request(id, column);
-        tasks.append({id, image_paths_.at(index), size, current_session_id_});
+        tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size,
+                      thumbnail_band(model, visible_rect, size)});
         priority.append(id);
     }
     if (!tasks.isEmpty())
@@ -730,7 +755,7 @@ void waterfall_scene::recycle_item(waterfall_item* item)
 }
 
 void waterfall_scene::on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id,
-                                      image_loader::thumbnail_source source, image_version version)
+                                      image_loader::thumbnail_source source, image_version version, QRect clip)
 {
     if (session_id != current_session_id_)
     {
@@ -742,7 +767,7 @@ void waterfall_scene::on_image_loaded(quint64 id, const QString& path, const QIm
         waterfall_item* item = it.value();
         if (item->get_request_id() == id && item->get_path() == path)
         {
-            item->set_pixmap_safe(source == image_loader::thumbnail_source::failed ? QPixmap() : QPixmap::fromImage(image), version);
+            item->set_pixmap_safe(source == image_loader::thumbnail_source::failed ? QPixmap() : QPixmap::fromImage(image), version, clip);
             if (!views().isEmpty())
             {
                 auto* view = views().first();

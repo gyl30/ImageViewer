@@ -15,7 +15,8 @@ image_header image_pipeline::inspect(QImageReader& reader, const QString& path, 
         if (known && known->version == version && known->size == size && known->format == format) { return *known; }
     }
     image_header result{version, size, format, read_orientation(reader, path)};
-    result.untransformed = reader.transformation() == QImageIOHandler::TransformationNone && result.orientation.correction.isIdentity();
+    result.can_clip = format == "jpeg" && reader.transformation() == QImageIOHandler::TransformationNone &&
+                      reader.supportsOption(QImageIOHandler::ClipRect) && reader.supportsOption(QImageIOHandler::ScaledSize);
     if (format == "png" && reader.imageFormat() != QImage::Format_Invalid)
     {
         result.pixel_bytes = std::max(4, QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() / 8);

@@ -37,6 +37,7 @@ void waterfall_item::bind_model(const layout_model& model, int index, const QStr
     if (current_request_id_ != request_id || path_ != path)
     {
         setPixmap(get_placeholder());
+        clip_ = {};
         state_ = request_id == 0 ? load_state::empty : load_state::loading;
     }
 
@@ -69,6 +70,7 @@ void waterfall_item::reset()
     original_size_ = QSize();
     current_request_id_ = 0;
     requested_width_ = 0;
+    clip_ = {};
     is_hovered_ = false;
 
     setPixmap(get_placeholder());
@@ -80,22 +82,23 @@ void waterfall_item::reset()
 gallery_thumbnail waterfall_item::thumbnail(image_version version) const
 {
     if ((state_ != load_state::ready && state_ != load_state::refreshing) ||
-        version.bytes < 0 || !(version_ == version) || original_size_.isEmpty())
+        !clip_.isEmpty() || version.bytes < 0 || !(version_ == version) || original_size_.isEmpty())
     {
         return {};
     }
     return {pixmap(), original_size_};
 }
 
-void waterfall_item::set_pixmap_safe(const QPixmap& pixmap, image_version version)
+void waterfall_item::set_pixmap_safe(const QPixmap& pixmap, image_version version, QRect clip)
 {
-    state_ = pixmap.isNull() && state_ != load_state::refreshing ? load_state::failed : load_state::ready;
+    state_ = pixmap.isNull() && (state_ != load_state::refreshing || !clip_.isEmpty()) ? load_state::failed : load_state::ready;
     if (pixmap.isNull())
     {
         update();
         return;
     }
     version_ = version;
+    clip_ = clip;
     if (this->pixmap().cacheKey() == pixmap.cacheKey())
     {
         return;
@@ -154,7 +157,14 @@ void waterfall_item::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     painter->setRenderHint(QPainter::Antialiasing);
     painter->setRenderHint(QPainter::SmoothPixmapTransform, transformationMode() == Qt::SmoothTransformation);
     painter->setClipPath(clip);
-    if (state_ == load_state::ready || state_ == load_state::refreshing)
+    const bool loaded = state_ == load_state::ready || state_ == load_state::refreshing;
+    if (loaded && !clip_.isEmpty())
+    {
+        painter->fillRect(bounds, palette.alternateBase());
+        const qreal ratio = bounds.width() / original_size_.width();
+        painter->drawPixmap(QRectF(0, clip_.y() * ratio, bounds.width(), clip_.height() * ratio), pixmap(), pixmap().rect());
+    }
+    else if (loaded)
     {
         QRectF source(pixmap().rect());
         if (original_size_.height() > qint64{original_size_.width()} * kMaxCardAspect ||
@@ -201,6 +211,13 @@ void waterfall_item::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
         painter->drawRoundedRect(bounds.adjusted(4 * unit, 4 * unit, -4 * unit, -4 * unit), radius, radius);
     }
     painter->restore();
+}
+
+QPainterPath waterfall_item::shape() const
+{
+    QPainterPath path;
+    path.addRect(boundingRect());
+    return path;
 }
 
 QRectF waterfall_item::boundingRect() const

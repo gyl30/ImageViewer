@@ -16,13 +16,19 @@ qint64 bounded_decode_bytes(const QSize& size, qint64 bytes_per_pixel)
     const qint64 pixels = qint64{size.width()} * size.height();
     return pixels >= kExclusiveDecodeBytes / bytes_per_pixel ? kExclusiveDecodeBytes : pixels * bytes_per_pixel;
 }
+}
 
+bool supports_band(const load_task& task, const image_header& header)
+{
+    return header.can_clip && header.streaming.value_or(false) && header.size == task.original_size &&
+           task.clip.width() == header.size.width() && QRect(QPoint(), header.size).contains(task.clip) &&
+           qint64{header.size.width()} * header.size.height() <= kMaxImageAllocMB * 1024LL * 1024 / 4;
 }
 
 // 无法估算的图片独占大图解码通道。
 qint64 estimate_decode_bytes(const load_task& task, const image_header& header)
 {
-    const auto size = header.size;
+    const auto size = task.clip.isEmpty() ? header.size : task.clip.size();
     if (size.isEmpty()) { return kExclusiveDecodeBytes; }
     if (header.pixel_bytes > 0) { return bounded_decode_bytes(size, header.pixel_bytes); }
     if (header.format != "jpeg" || task.target_size.isEmpty()) { return kExclusiveDecodeBytes; }
@@ -40,12 +46,19 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
 {
     reader.setAutoTransform(true);
 
-    const QSize source_size = reader.size();
-    if (!fits_decode_budget(reader, source_size))
+    if (!fits_decode_budget(reader, reader.size()))
     {
         return {};
     }
-    const auto orientation = pipeline.inspect(reader, task.path, version).orientation;
+    const auto header = pipeline.inspect(reader, task.path, version);
+    const auto orientation = header.orientation;
+    QSize source_size = header.size;
+    if (!task.clip.isEmpty())
+    {
+        if (!header.can_clip || header.size != task.original_size) { return {}; }
+        source_size = task.clip.size();
+        reader.setClipRect(task.clip);
+    }
     const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
 
     if (source_size.isValid())

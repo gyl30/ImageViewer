@@ -140,13 +140,17 @@ QString image_loader::disk_cache_path(const load_task& task, image_version versi
 {
     const QString path = QFileInfo(task.path).absoluteFilePath();
     if (version.bytes < 0) { return {}; }
-    const QString seed = QString("thumb-v7|%1|%2|%3|%4|%5|%6")
-                             .arg(task.target_size.width())
-                             .arg(task.target_size.height())
-                             .arg(version.bytes)
-                             .arg(version.seconds)
-                             .arg(version.nanos)
-                             .arg(path);
+    QString seed = QString("thumb-v7|%1|%2|%3|%4|%5|%6")
+                       .arg(task.target_size.width())
+                       .arg(task.target_size.height())
+                       .arg(version.bytes)
+                       .arg(version.seconds)
+                       .arg(version.nanos)
+                       .arg(path);
+    if (!task.clip.isEmpty())
+    {
+        seed.prepend(QString("band-v1|%1|%2|").arg(task.clip.y()).arg(task.clip.height()));
+    }
     const QByteArray hash = QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex();
     return disk_cache_dir_ + "/" + QString::fromLatin1(hash) + ".thumb";
 }
@@ -277,7 +281,12 @@ void image_loader::load_next()
     for (int i = 0; i < count; ++i)
     {
         auto job = task_queue_.at(i);
-        if (!job.ready || job.cache_generation != cache_generation_) { return; }
+        if (!job.ready || job.cache_generation != cache_generation_)
+        {
+            // 短暂乱序不改变优先级。慢查询允许后续已就绪的任务先走，同样受越过次数限制。
+            if (i == 0 && job.waiting.elapsed() >= 8) { continue; }
+            return;
+        }
         const auto& task = job.task;
         locker.unlock();
         const auto version = image_version::read(task.path);
@@ -317,13 +326,15 @@ void image_loader::load_next()
         emit stage_sample(QStringLiteral("queue_wait"), job.queue_ns);
         emit thumbnail_started(task.id, task.session_id);
         if (decode) { start_decode(job); }
-        else { emit thumbnail_loaded(task.id, task.path, image, task.session_id, job.source, image.isNull() ? image_version{} : job.version); }
+        else { emit thumbnail_loaded(task.id, task.path, image, task.session_id, job.source, image.isNull() ? image_version{} : job.version, task.clip); }
         return;
     }
 }
 
 void image_loader::start_probe(decode_job& pending)
 {
+    pending.queue_ns += pending.waiting.nsecsElapsed();
+    pending.waiting.start();
     pending.probe = ++next_probe_;
     pending.cache_generation = cache_generation_;
     pending.ready = false;
@@ -332,6 +343,19 @@ void image_loader::start_probe(decode_job& pending)
     {
         job.queue_ns += job.waiting.nsecsElapsed();
         job.version = image_version::read(job.task.path);
+        std::optional<image_header> header;
+        const auto probe_header = [&]() -> const image_header&
+        {
+            if (!header)
+            {
+                QElapsedTimer timer;
+                timer.start();
+                header = pipeline_->header(job.task.path, job.version);
+                emit stage_sample(QStringLiteral("header_probe"), timer.nsecsElapsed());
+            }
+            return *header;
+        };
+        if (!job.task.clip.isEmpty() && !supports_band(job.task, probe_header())) { job.task.clip = {}; }
         job.cache_key = disk_cache_path(job.task, job.version);
         job.source = thumbnail_source::failed;
         QImage disk_image;
@@ -347,12 +371,7 @@ void image_loader::start_probe(decode_job& pending)
                 timer.start();
                 disk_image = read_thumbnail(job.cache_key, job.task.target_size);
                 emit stage_sample(QStringLiteral("disk_lookup"), timer.nsecsElapsed());
-                if (disk_image.isNull())
-                {
-                    timer.start();
-                    job.cost = estimate_decode_bytes(job.task, pipeline_->header(job.task.path, job.version));
-                    emit stage_sample(QStringLiteral("header_probe"), timer.nsecsElapsed());
-                }
+                if (disk_image.isNull()) { job.cost = estimate_decode_bytes(job.task, probe_header()); }
                 else { job.source = thumbnail_source::disk; }
             }
         }
@@ -435,7 +454,7 @@ void image_loader::finish_decode(const QString& cache_key, const QImage& image, 
         emit thumbnail_loaded(job.task.id, job.task.path, QImage(), job.task.session_id, thumbnail_source::failed);
         return;
     }
-    emit thumbnail_loaded(job.task.id, job.task.path, image, job.task.session_id, thumbnail_source::decoded, job.version);
+    emit thumbnail_loaded(job.task.id, job.task.path, image, job.task.session_id, thumbnail_source::decoded, job.version, job.task.clip);
     // 交付期间也可能清空缓存，写盘前重新确认。
     if (job.cache_generation == cache_generation_)
     {

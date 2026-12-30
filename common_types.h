@@ -45,6 +45,9 @@ struct load_task
     QString path;
     QSize target_size;
     int session_id;
+    QSize original_size;
+    // 源图坐标。为空时请求完整缩略图。
+    QRect clip;
 };
 
 struct layout_result

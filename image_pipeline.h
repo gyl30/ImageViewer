@@ -20,7 +20,7 @@ struct image_header
     QByteArray format;
     image_orientation orientation{};
     int pixel_bytes = 0;
-    bool untransformed = false;
+    bool can_clip = false;
     std::optional<bool> streaming;
 };
 

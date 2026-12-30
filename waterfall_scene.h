@@ -64,7 +64,7 @@ class waterfall_scene : public QGraphicsScene
    public slots:
     void on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id,
                          image_loader::thumbnail_source source = image_loader::thumbnail_source::decoded,
-                         image_version version = {});
+                         image_version version = {}, QRect clip = {});
 
    private slots:
     void on_layout_finished();

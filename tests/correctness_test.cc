@@ -174,6 +174,8 @@ class correctness_test : public QObject
     void clear_cache_during_decode();
     void stop_discards_unfinished_decode();
     void scanner_cancel_during_batch();
+    void gallery_bands_data();
+    void gallery_bands();
     void panorama_is_requested_data();
     void panorama_is_requested();
     void loader_failure_finishes();
@@ -1149,6 +1151,90 @@ void correctness_test::scanner_cancel_during_batch()
     QCOMPARE(batches.size(), 1);
     QCOMPARE(qvariant_cast<QList<image_meta>>(batches.first().first()).size(), 500);
     QVERIFY(finished.isEmpty());
+}
+
+void correctness_test::gallery_bands_data()
+{
+    QTest::addColumn<QString>("kind");
+    for (const char* kind : {"baseline", "progressive", "rotated", "png"}) { QTest::newRow(kind) << kind; }
+}
+
+void correctness_test::gallery_bands()
+{
+    QFETCH(QString, kind);
+    QTemporaryDir dir;
+    const bool partial = kind == "baseline";
+    const auto path = dir.filePath(kind == "png" ? "tall.png" : "tall.jpg");
+    QImage source(384, 12288, QImage::Format_RGB32);
+    const QColor colors[] = {Qt::red, Qt::green, Qt::blue};
+    QPainter paint(&source);
+    for (int i = 0; i < 3; ++i) { paint.fillRect(0, 4096 * i, 384, 4096, colors[i]); }
+    paint.end();
+    {
+        QImageWriter writer(path);
+        writer.setProgressiveScanWrite(kind == "progressive");
+        QVERIFY(writer.write(source));
+    }
+    if (kind == "rotated")
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        auto jpeg = file.readAll();
+        jpeg.insert(2, QByteArray::fromHex("ffe1002245786966000049492a0008000000010012010300010000000300000000000000"));
+        QVERIFY(file.seek(0));
+        QCOMPARE(file.write(jpeg), jpeg.size());
+        file.close();
+        QCOMPARE(QImageReader(path).transformation(), QImageIOHandler::TransformationRotate180);
+    }
+    const auto version = image_version::read(path);
+    waterfall_scene scene;
+    image_loader loader;
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    connect(&scene, &waterfall_scene::request_load_batch, &loader, &image_loader::request_thumbnails);
+    connect(&loader, &image_loader::thumbnail_loaded, &scene, &waterfall_scene::on_image_loaded);
+    scene.add_images({{path, source.size()}});
+    scene.layout_models(212);
+    QTRY_COMPARE(scene.sceneRect().width(), 212);
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const auto reference = reader.read();
+    int count = 0;
+    for (int row : {0, 1, 2, 0})
+    {
+        const QRectF viewport(0, 10 + row * 2922, 212, 300);
+        scene.update_viewport(viewport);
+        if (partial || !count) { ++count; }
+        QTRY_COMPARE(loaded.size(), count);
+        const auto& result = loaded.last();
+        const auto clip = result[6].toRect();
+        QCOMPARE(clip.isEmpty(), !partial);
+        const auto image = result[2].value<QImage>();
+        QCOMPARE(image.width(), 192);
+        if (partial)
+        {
+            QCOMPARE(image.height(), clip.height() / 2);
+            QVERIFY(image.height() <= 920);
+            const auto task = requests.last().first().value<QList<load_task>>().first();
+            auto whole = task;
+            whole.clip = {};
+            QVERIFY(loader.disk_cache_path(whole, version) != loader.disk_cache_path(task, version));
+        }
+        else { QCOMPARE(image.height(), 6144); }
+        QCOMPARE(scene.thumbnail_for(path, 0, version).pixmap.isNull(), partial);
+        auto* item = scene.itemAt(viewport.center(), QTransform());
+        QVERIFY(item);
+        QCOMPARE(item->sceneBoundingRect(), QRectF(10, 10, 192, 6144));
+        QImage shown(212, 300, QImage::Format_RGB32);
+        shown.fill(Qt::black);
+        QPainter painter(&shown);
+        scene.render(&painter, shown.rect(), viewport);
+        painter.end();
+        QCOMPARE(shown.pixelColor(106, 150), reference.pixelColor(192, (row * 2922 + 150) * 2));
+        scene.update_viewport(viewport);
+        QCOMPARE(requests.size(), count);
+    }
+    if (partial) { QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::memory); }
 }
 
 void correctness_test::panorama_is_requested_data()

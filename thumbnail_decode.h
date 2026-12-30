@@ -12,6 +12,7 @@ struct thumbnail_timing
     QElapsedTimer after_read;
 };
 
+bool supports_band(const load_task& task, const image_header& header);
 qint64 estimate_decode_bytes(const load_task& task, const image_header& header);
 QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_file& file, const load_task& task,
                         image_version version, const std::atomic_bool& interrupted, thumbnail_timing& timing);
