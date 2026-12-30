@@ -24,6 +24,12 @@ class jpeg_spectral_cache
     struct session;
     mutable QMutex mutex_;
     QCache<QString, session> entries_;
+    struct scan_map
+    {
+        image_version version;
+        QList<int> ends;
+    };
+    QCache<QString, scan_map> indexes_{256};
     quint64 generation_ = 0;
 };
 

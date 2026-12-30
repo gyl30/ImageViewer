@@ -1296,7 +1296,7 @@ void correctness_test::jpeg_band_retry()
     image_file file(path, [&] { return cancel && ++checks >= 4; });
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto layout = read_jpeg_layout(file);
-    QVERIFY(layout.progressive_height_offset >= 0);
+    QVERIFY(layout.progressive);
     const auto position = file.pos();
     jpeg_band_cache bands;
     cancel = true;
@@ -1395,7 +1395,7 @@ void correctness_test::large_sequential_band()
     QVERIFY(!supports_band(task, header));
     task.clip.setRect(0, 48000, 1242, 4096);
     header.jpeg->sequential = false;
-    header.jpeg->progressive_height_offset = 10;
+    header.jpeg->progressive = true;
     QVERIFY(!supports_band(task, header));
 }
 

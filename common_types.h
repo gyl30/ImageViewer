@@ -73,6 +73,13 @@ const int kMinColWidth = 200;
 const int kMaxCardAspect = 100;
 const int kMaxImageAllocMB = 256;
 const int kQtImageReaderAllocMB = 1024;
+inline int jpeg_divisor(int width, int target)
+{
+    int divisor = 1;
+    while (divisor < 8 && width / (divisor * 2) >= target) { divisor *= 2; }
+    return divisor;
+}
+
 inline bool use_band_reader(QSize size)
 {
 #ifdef IMAGEVIEWER_JPEG_BANDS

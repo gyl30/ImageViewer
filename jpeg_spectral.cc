@@ -1,4 +1,5 @@
 #include "jpeg_spectral.h"
+#include "jpeg_scan.h"
 #include "image_decode.h"
 #include <QColorSpace>
 #include <QScopeGuard>
@@ -17,35 +18,6 @@ namespace
 {
 constexpr int kHeaderLimit = 64 * 1024;
 constexpr int kMaxScans = 7;
-
-// 跳过字节填充和重启标记，定位扫描后第一个段。只顺序检查一次压缩数据。
-qint64 scan_end(image_file& file, qint64 limit)
-{
-    std::array<char, 32768> buffer;
-    bool ff = false;
-    while (file.pos() < limit && !file.cancelled())
-    {
-        const auto offset = file.pos();
-        const auto n = file.read(buffer.data(), std::min<qint64>(buffer.size(), limit - offset));
-        if (n <= 0) { break; }
-        for (int i = 0; i < n;)
-        {
-            if (ff)
-            {
-                const auto code = uchar(buffer[i]);
-                if (code && code != 255 && (code < 0xd0 || code > 0xd7)) { return offset + i - 1; }
-                ff = code == 255;
-                ++i;
-                continue;
-            }
-            const auto* next = static_cast<const char*>(std::memchr(buffer.data() + i, 255, n - i));
-            if (!next) { break; }
-            i = int(next - buffer.data()) + 1;
-            ff = true;
-        }
-    }
-    return -1;
-}
 
 struct block_rows
 {
@@ -183,7 +155,7 @@ struct jpeg_spectral_cache::session
     QColorSpace color;
     qsizetype cost = sizeof(session);
 
-    bool open(image_file& file, QSize size, int first_scan)
+    bool open(image_file& file, QSize size, int first_scan, QList<int>& ends)
     {
         if (first_scan < 2 || first_scan > kHeaderLimit || !file.seek(0)) { return false; }
         auto header = file.read(first_scan);
@@ -209,8 +181,9 @@ struct jpeg_spectral_cache::session
             s.position = file.pos();
             if (!s.open(header, size, divisor, count == 0, next)) { return false; }
             header.truncate(prefix);
-            const auto end = scan_end(file, version.bytes);
-            if (end <= s.position || !file.seek(end)) { return false; }
+            const auto end = count < ends.size() ? ends[count] : jpeg_scan_end(file, version.bytes);
+            if (end <= s.position || end > version.bytes - 2 || !file.seek(end)) { return false; }
+            if (count == ends.size()) { ends.append(int(end)); }
             s.end = end + 2;
             ++count;
         }
@@ -290,6 +263,7 @@ void jpeg_spectral_cache::clear()
     QMutexLocker lock(&mutex_);
     ++generation_;
     entries_.clear();
+    indexes_.clear();
 }
 
 qsizetype jpeg_spectral_cache::bytes() const
@@ -306,13 +280,14 @@ QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_
     if (size.isEmpty() || size.width() > 2048 || task.target_size.isEmpty() || clip.isEmpty() ||
         !QRect(QPoint(), size).contains(clip) || clip.width() != size.width() || version.bytes <= 0 ||
         version.bytes > 16 * 1024 * 1024 || file.size() != version.bytes || file.cancelled()) { return {}; }
-    int divisor = 1;
-    while (divisor < 8 && size.width() / (divisor * 2) >= task.target_size.width()) { divisor *= 2; }
+    const int divisor = jpeg_divisor(size.width(), task.target_size.width());
     const int top = clip.top() / divisor;
     const int end = clip.bottom() / divisor + 1;
     QMutexLocker lock(&mutex_);
     const auto generation = generation_;
     std::unique_ptr<session> d(entries_.take(task.path));
+    const auto* index = indexes_.object(task.path);
+    auto ends = index && index->version == version ? index->ends : QList<int>{};
     lock.unlock();
     const auto position = file.pos();
     const auto restore = qScopeGuard([&]() { file.seek(position); });
@@ -321,7 +296,14 @@ QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_
         d = std::make_unique<session>();
         d->version = version;
         d->divisor = divisor;
-        if (!d->open(file, size, first_scan)) { return {}; }
+        const bool build = ends.isEmpty();
+        if (!d->open(file, size, first_scan, ends)) { return {}; }
+        if (build)
+        {
+            lock.relock();
+            if (generation == generation_) { indexes_.insert(task.path, new scan_map{version, ends}); }
+            lock.unlock();
+        }
         if (preview && clip.top() >= 8 * size.width())
         {
             const auto draft = d->overview(file, size, clip);

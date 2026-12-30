@@ -19,6 +19,12 @@ class jpeg_band_cache
 
    private:
     struct decoder;
+    struct restart_index
+    {
+        image_version version;
+        QList<int> offsets;
+    };
+    QCache<QString, restart_index> indexes_{256 * 1024};
     QMutex mutex_;
     QCache<QString, decoder> entries_;
     quint64 generation_ = 0;

@@ -19,7 +19,7 @@ qint64 bounded_decode_bytes(const QSize& size, qint64 bytes_per_pixel)
 bool supports_band(const load_task& task, const image_header& header)
 {
     if (!header.jpeg || task.target_size.isEmpty() || task.clip.top() % 16 != 0) { return false; }
-    const bool progressive = use_band_reader(header.size) && header.jpeg->progressive_height_offset >= 0 &&
+    const bool progressive = use_band_reader(header.size) && header.jpeg->progressive &&
                              header.version.bytes <= 16 * 1024 * 1024;
     // 顺序 JPEG 只为请求的行分配像素，渐进图还需限制整幅系数的规模。
     const auto extent = header.jpeg->sequential ? task.clip.size() : header.size;
@@ -138,7 +138,7 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
     if (!task.clip.isEmpty() && use_band_reader(header.size) && version.bytes <= 16 * 1024 * 1024)
     {
         const auto layout = header.jpeg ? header.jpeg : pipeline.header(task.path, version).jpeg;
-        if (layout && (layout->sequential || layout->progressive_height_offset >= 0))
+        if (layout && (layout->sequential || layout->progressive))
         {
             image = pass == thumbnail_pass::stream
                         ? pipeline.spectral.read(file, task, version, layout->spectral_scan, preview)

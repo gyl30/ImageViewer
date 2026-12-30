@@ -269,11 +269,18 @@ jpeg_layout read_jpeg_layout(QIODevice& device)
                 result.block_width = std::max(result.block_width, 8 * x);
                 result.block_height = std::max(result.block_height, 8 * y);
             }
-            if (!baseline) { result.progressive_height_offset = offset + 1; }
+            result.height_offset = offset + 1;
+            result.progressive = !baseline;
+        }
+        else if (code == 0xdd && length == 2)
+        {
+            const auto interval = device.read(2);
+            if (interval.size() == 2) { result.restart_interval = qFromBigEndian<quint16>(interval.constData()); }
         }
         else if (code == 0xDA && length >= 1 && components > 0)
         {
             const auto start = device.pos() - 4;
+            result.entropy_start = device.pos() + length;
             const auto scan = device.read(std::min<qint64>(length, 10));
             result.sequential = baseline && !scan.isEmpty() && uchar(scan[0]) == components;
             if (!baseline && components == 3 && start <= 65536 && length == 10 && scan.size() == 10 &&

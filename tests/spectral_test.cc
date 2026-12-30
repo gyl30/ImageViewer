@@ -1,6 +1,7 @@
 #include "image_decode.h"
 #include "image_loader.h"
 #include "jpeg_spectral.h"
+#include "jpeg_scan.h"
 #include <QColorSpace>
 #include <QImageReader>
 #include <QTemporaryDir>
@@ -11,7 +12,9 @@
 
 namespace
 {
-QByteArray make_spectral(QSize size, int sampling, bool extra_scans = false)
+enum class encoding { spectral, extended, restart };
+
+QByteArray make_jpeg(QSize size, int sampling, encoding mode = encoding::spectral)
 {
     jpeg_compress_struct c{};
     jpeg_error_mgr error{};
@@ -36,8 +39,12 @@ QByteArray make_spectral(QSize size, int sampling, bool extra_scans = false)
         {1, {1}, 6, 25, 0, 0}, {1, {2}, 6, 25, 0, 0}, {1, {0}, 6, 25, 0, 0},
         {1, {1}, 26, 63, 0, 0}, {1, {2}, 26, 63, 0, 0}, {1, {0}, 26, 63, 0, 0},
     };
-    c.scan_info = extra_scans ? extended : scans;
-    c.num_scans = extra_scans ? 10 : 7;
+    if (mode == encoding::restart) { c.restart_in_rows = 1; }
+    else
+    {
+        c.scan_info = mode == encoding::extended ? extended : scans;
+        c.num_scans = mode == encoding::extended ? 10 : 7;
+    }
     jpeg_start_compress(&c, TRUE);
     const auto profile = QColorSpace(QColorSpace::SRgb).iccProfile();
     jpeg_write_icc_profile(&c, reinterpret_cast<const uchar*>(profile.constData()), profile.size());
@@ -69,7 +76,7 @@ class spectral_test : public QObject
         const QSize size(512, 12288);
         QFile out(path);
         QVERIFY(out.open(QIODevice::WriteOnly));
-        const auto bytes = make_spectral(size, 2, true);
+        const auto bytes = make_jpeg(size, 2, encoding::extended);
         QCOMPARE(out.write(bytes), bytes.size());
         out.close();
         const load_task task{42, path, size / 2, 1, size, {0, 6144, 512, 2048}};
@@ -98,6 +105,60 @@ class spectral_test : public QObject
         }
     }
 
+    void restart_bands_data() { bands_data(); }
+
+    void restart_bands()
+    {
+        QFETCH(int, sampling);
+        QFETCH(int, scale);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("restart.jpg");
+        const QSize size(520, 8008);
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        const auto bytes = make_jpeg(size, sampling, encoding::restart);
+        QCOMPARE(out.write(bytes), bytes.size());
+        out.close();
+        QImageReader reader(path);
+        reader.setScaledSize(size / scale);
+        const auto reference = reader.read();
+        QVERIFY(!reference.isNull());
+        image_file file(path, {});
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto layout = read_jpeg_layout(file);
+        const auto version = image_version::read(path);
+        QCOMPARE(layout.restart_interval, (size.width() + layout.block_width - 1) / layout.block_width);
+        const auto position = file.pos();
+        jpeg_band_cache cache;
+        for (int y : {5632, 6144, 512, 7680, 0, 2048})
+        {
+            const QRect rows(0, y, size.width(), std::min(512, size.height() - y));
+            const load_task task{1, path, size / scale, 1, size, rows};
+            const auto result = cache.read(file, task, version, layout);
+            QCOMPARE(file.pos(), position);
+            QCOMPARE(result, reference.copy(0, y / scale, reference.width(), rows.height() / scale));
+            QCOMPARE(result.colorSpace(), reference.colorSpace());
+        }
+    }
+
+    void restart_markers()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("markers");
+        for (const auto& tail : {"d0ff00ffd1ffd9", "d1ff00ffd1ffd9", "d0ff00ffd9", "d0ff00ffd1ff"})
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(QByteArray(65535, 'x') + '\xff' + QByteArray::fromHex(tail));
+            out.close();
+            image_file file(path, {});
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QList<int> offsets;
+            QCOMPARE(jpeg_scan_end(file, file.size(), 3, &offsets),
+                     QByteArray(tail) == "d0ff00ffd1ffd9" ? file.size() - 2 : -1);
+        }
+    }
+
     void bands()
     {
         QFETCH(int, sampling);
@@ -107,7 +168,7 @@ class spectral_test : public QObject
         const QSize size(264, 3608);
         QFile out(path);
         QVERIFY(out.open(QIODevice::WriteOnly));
-        const auto bytes = make_spectral(size, sampling);
+        const auto bytes = make_jpeg(size, sampling);
         QCOMPARE(out.write(bytes), bytes.size());
         out.close();
         QImageReader reader(path);

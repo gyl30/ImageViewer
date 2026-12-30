@@ -1,4 +1,5 @@
 #include "jpeg_band.h"
+#include "jpeg_scan.h"
 #include "image_decode.h"
 #include <QColorSpace>
 #include <QScopeGuard>
@@ -108,6 +109,8 @@ struct jpeg_band_cache::decoder
     qint64 offset = 0;
     qint64 height_offset = -1;
     int height = 0;
+    int base_row = 0;
+    int entropy_offset = 0;
     int divisor = 1;
     image_version version;
     QColorSpace color;
@@ -160,8 +163,7 @@ struct jpeg_band_cache::decoder
         auto& d = *static_cast<decoder*>(jpeg->client_data);
         const auto count = d.input->read(reinterpret_cast<char*>(d.buffer.data()), d.buffer.size());
         if (count <= 0 || d.input->cancelled()) { longjmp(d.failure, 1); }
-        // 渐进图只为前缀分配系数。只改解码器私有输入缓冲中的 SOF2 高度，
-        // 各扫描剩余的熵编码数据由 libjpeg 在查找下一标记时跳过。
+        // 仅调整解码器私有缓冲中的帧高度。顺序图从重启行开始，渐进图截取前缀。
         if (d.height_offset >= 0)
         {
             for (int i = 0; i < 2; ++i)
@@ -198,7 +200,7 @@ struct jpeg_band_cache::decoder
         errors.emit_message = [](j_common_ptr c, int level)
         {
             auto* d = static_cast<decoder*>(c->client_data);
-            if (level < 0 && !(d->height_offset >= 0 && c->err->msg_code == JWRN_EXTRANEOUS_DATA)) { longjmp(d->failure, 1); }
+            if (level < 0 && !(d->height_offset >= 0 && !d->entropy_offset && c->err->msg_code == JWRN_EXTRANEOUS_DATA)) { longjmp(d->failure, 1); }
         };
         if (setjmp(failure)) { return false; }
         jpeg_create_decompress(&info);
@@ -211,6 +213,14 @@ struct jpeg_band_cache::decoder
         if (jpeg_read_header(&info, TRUE) != JPEG_HEADER_OK || int(info.image_width) != original.width() ||
             int(info.image_height) != height || (info.num_components != 1 && info.num_components != 3) ||
             bool(jpeg_has_multiple_scans(&info)) == layout.sequential || info.arith_code) { return false; }
+        if (entropy_offset)
+        {
+            if (info.restart_interval != unsigned(layout.restart_interval) ||
+                info.max_v_samp_factor * 8 != layout.block_height || info.max_h_samp_factor * 8 != layout.block_width ||
+                offset - qint64(source.bytes_in_buffer) != layout.entropy_start || !input->seek(entropy_offset)) { return false; }
+            source.bytes_in_buffer = 0;
+            offset = entropy_offset;
+        }
         unsigned int length = 0;
         if (jpeg_read_icc_profile(&info, &profile, &length))
         {
@@ -256,26 +266,53 @@ void jpeg_band_cache::clear()
     QMutexLocker lock(&mutex_);
     ++generation_;
     entries_.clear();
+    indexes_.clear();
 }
 
 QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_version version, const jpeg_layout& layout)
 {
     const auto size = task.original_size;
     const auto clip = task.clip;
-    if (!layout.blocks || (!layout.sequential && layout.progressive_height_offset < 0) ||
+    if (size.width() > 65535 || size.height() > 65535 || !layout.blocks || (!layout.sequential && !layout.progressive) ||
         clip.isEmpty() || !QRect(QPoint(), size).contains(clip) || clip.width() != size.width() ||
         task.target_size.isEmpty() || version.bytes < 0 || file.cancelled()) { return {}; }
-    int divisor = 1;
-    while (divisor < 8 && size.width() / (divisor * 2) >= task.target_size.width()) { divisor *= 2; }
+    const int divisor = jpeg_divisor(size.width(), task.target_size.width());
     const int top = clip.top() / divisor;
     const int end = clip.bottom() / divisor + 1;
     QMutexLocker lock(&mutex_);
     const auto generation = generation_;
     std::unique_ptr<decoder> d(entries_.take(task.path));
+    if (d && (!(d->version == version) || d->divisor != divisor || !layout.sequential ||
+              top < d->base_row + int(d->info.output_scanline))) { d.reset(); }
+    const auto cursor = d ? (d->base_row + int(d->info.output_scanline)) * divisor : 0;
+    const bool jump = layout.sequential && layout.restart_interval > 0 && layout.block_height > 0 &&
+                      layout.block_width > 0 && layout.height_offset >= 0 && version.bytes <= 16 * 1024 * 1024 &&
+                      layout.restart_interval == (size.width() + layout.block_width - 1) / layout.block_width &&
+                      clip.top() - cursor > size.width();
+    const auto* cached = jump ? indexes_.object(task.path) : nullptr;
+    const bool known = cached && cached->version == version;
+    auto offsets = known ? cached->offsets : QList<int>{};
     lock.unlock();
     const auto position = file.pos();
     const auto restore = qScopeGuard([&]() { file.seek(position); });
-    if (!d || !(d->version == version) || d->divisor != divisor || top < int(d->info.output_scanline) || !layout.sequential)
+    if (jump && !known)
+    {
+        const auto rows = (size.height() + layout.block_height - 1) / layout.block_height;
+        if (layout.entropy_start <= 0 || !file.seek(layout.entropy_start) ||
+            jpeg_scan_end(file, version.bytes, rows, &offsets) < 0) { offsets.clear(); }
+        if (file.cancelled()) { return {}; }
+        lock.relock();
+        if (generation == generation_)
+        {
+            indexes_.insert(task.path, new restart_index{version, offsets}, sizeof(restart_index) + offsets.capacity() * sizeof(int));
+        }
+        lock.unlock();
+    }
+    // 保留前一行 MCU，保证色度上采样与整幅解码一致。
+    const int cycle = offsets.isEmpty() ? 0 : (clip.top() / layout.block_height - 1) / kRestartCycle;
+    const bool indexed = cycle > 0 && cycle <= offsets.size();
+    if (indexed) { d.reset(); }
+    if (!d)
     {
         d = std::make_unique<decoder>();
         d->top = clip.top();
@@ -284,7 +321,14 @@ QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_vers
         d->input = &file;
         // 多留一行 MCU，避免截断处的色度上采样影响可见像素。
         d->height = layout.sequential ? size.height() : std::min(size.height(), clip.bottom() + 1 + 16);
-        if (d->height < size.height()) { d->height_offset = layout.progressive_height_offset; }
+        if (indexed)
+        {
+            const int base = cycle * kRestartCycle * layout.block_height;
+            d->base_row = base / divisor;
+            d->height -= base;
+            d->entropy_offset = offsets[cycle - 1];
+        }
+        if (d->height < size.height()) { d->height_offset = layout.height_offset; }
         if (!file.seek(0) || !d->open(size, layout)) { return {}; }
     }
     else
@@ -293,11 +337,11 @@ QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_vers
         if (!file.seek(d->offset)) { return {}; }
     }
     QImage output(d->info.output_width, end - top, QImage::Format_RGB32);
-    if (output.isNull() || end > int(d->info.output_height)) { return {}; }
-    if (!d->consume(output, top)) { return {}; }
+    if (output.isNull() || end - d->base_row > int(d->info.output_height)) { return {}; }
+    if (!d->consume(output, top - d->base_row)) { return {}; }
     output.setColorSpace(d->color);
     d->input = nullptr;
-    if (layout.sequential && end < int(d->info.output_height))
+    if (layout.sequential && end - d->base_row < int(d->info.output_height))
     {
         const auto cost = d->cache_cost();
         lock.relock();

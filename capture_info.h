@@ -27,8 +27,11 @@ image_orientation read_orientation(QImageReader& reader, const QString& path);
 struct jpeg_layout
 {
     bool sequential = false;
-    qint64 progressive_height_offset = -1;
+    bool progressive = false;
     int spectral_scan = 0;
+    qint64 height_offset = -1;
+    qint64 entropy_start = -1;
+    int restart_interval = 0;
     int blocks = 0;
     int block_width = 0;
     int block_height = 0;
