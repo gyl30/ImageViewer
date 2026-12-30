@@ -147,14 +147,27 @@ fn prefetch_tracks_the_nearest_offscreen_card_in_the_scroll_direction() {
     layout.update(&photos(&sizes), 440.);
     let viewport = |top| Rect::from_min_size(pos2(0., top), vec2(440., 200.));
 
-    assert_eq!(layout.prefetch(viewport(0.)), None);
-    assert_eq!(layout.prefetch(viewport(20.)), Some(2));
-    assert_eq!(layout.prefetch(viewport(20.)), Some(2));
+    assert!(layout.prefetch(viewport(0.)).is_empty());
+    assert_eq!(layout.prefetch(viewport(20.)), &[2]);
+    assert_eq!(layout.prefetch(viewport(20.)), &[2]);
     assert_eq!(layout.visible(viewport(20.)).collect::<Vec<_>>(), [0, 1]);
-    assert_eq!(layout.prefetch(viewport(40.)), None);
-    assert_eq!(layout.prefetch(viewport(240.)), None);
-    assert_eq!(layout.prefetch(viewport(220.)), Some(1));
-    assert_eq!(layout.prefetch(viewport(660.)), None);
+    assert!(layout.prefetch(viewport(40.)).is_empty());
+    assert_eq!(layout.prefetch(viewport(240.)), &[3]);
+    assert_eq!(layout.prefetch(viewport(220.)), &[1]);
+    assert!(layout.prefetch(viewport(660.)).is_empty());
     layout.update(&photos(&sizes[..2]), 440.);
-    assert_eq!(layout.prefetch(viewport(220.)), None);
+    assert!(layout.prefetch(viewport(220.)).is_empty());
+}
+
+#[test]
+fn paging_prefetches_only_new_cards_in_the_next_viewport() {
+    let mut layout = Layout::default();
+    layout.update(&photos(&[(1, 1); 16]), 440.);
+    let viewport = |top| Rect::from_min_size(pos2(0., top), vec2(440., 200.));
+    assert!(layout.prefetch(viewport(20.)).is_empty());
+    assert_eq!(layout.prefetch(viewport(220.)), &[4, 5]);
+    assert_eq!(layout.prefetch(viewport(220.)), &[4, 5]);
+    assert!(layout.prefetch(viewport(820.)).is_empty());
+    assert!(layout.prefetch(viewport(420.)).is_empty());
+    assert_eq!(layout.prefetch(viewport(220.)), &[0, 1]);
 }

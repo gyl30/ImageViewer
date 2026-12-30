@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender},
     },
     thread,
@@ -24,7 +25,7 @@ const MEMORY_LIMIT: usize = 64 << 20;
 const DISK_LIMIT: u64 = 128 << 20;
 const FILE_LIMIT: usize = 1000;
 const IN_FLIGHT: usize = 4;
-const PREFETCH_LIMIT: u64 = 4 << 20;
+const PREFETCH_LIMIT: u64 = MEMORY_LIMIT as u64 / 4;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Request {
@@ -140,7 +141,7 @@ impl DiskCache {
         }
     }
 
-    fn load(&mut self, request: &Request) -> Option<DecodedTile> {
+    fn load(&mut self, request: &Request, cancelled: &Arc<AtomicBool>) -> Option<DecodedTile> {
         for _ in 0..2 {
             let version = media::FileVersion::read(&request.path)?;
             let cache = self
@@ -149,8 +150,18 @@ impl DiskCache {
                 .map(|dir| request.cache_path(dir, version));
             let cached = cache.as_ref().and_then(|p| request.read_cached(p));
             let hit = cached.is_some();
-            let image =
-                cached.or_else(|| media::thumbnail(&request.path, request.width, request.height));
+            let image = cached.or_else(|| {
+                let stop = cancelled.clone();
+                media::thumbnail_cancellable(
+                    &request.path,
+                    request.width,
+                    request.height,
+                    move || stop.load(Ordering::Relaxed),
+                )
+            });
+            if cancelled.load(Ordering::Relaxed) {
+                return None;
+            }
             if media::FileVersion::read(&request.path)? != version {
                 continue;
             }
@@ -212,13 +223,36 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Queue {
     pending: Vec<Request>,
+    running: Option<(Request, Arc<AtomicBool>)>,
     ready: Vec<(Request, Option<DecodedTile>)>,
     wake: Option<Wake>,
     clear: bool,
 }
 
 impl Queue {
+    fn replace(&mut self, requests: Vec<Request>) {
+        if let Some((request, cancel)) = &self.running
+            && !requests.contains(request)
+        {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.pending = requests;
+    }
+
+    fn start(&mut self) -> Option<(Request, Arc<AtomicBool>)> {
+        let job = (
+            self.pending.first()?.clone(),
+            Arc::new(AtomicBool::new(false)),
+        );
+        self.running = Some(job.clone());
+        Some(job)
+    }
+
     fn finish(&mut self, request: Request, image: Option<DecodedTile>) -> Option<Wake> {
+        let (_, cancelled) = self.running.take()?;
+        if cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         let index = self.pending.iter().position(|job| *job == request)?;
         self.pending.remove(index);
         self.ready.push((request, image));
@@ -256,11 +290,11 @@ impl<T> Thumbnails<T> {
                             disk.prune(true);
                             continue;
                         }
-                        let Some(request) = jobs.pending.first().cloned() else {
+                        let Some((request, cancelled)) = jobs.start() else {
                             break;
                         };
                         drop(jobs);
-                        let image = disk.load(&request);
+                        let image = disk.load(&request, &cancelled);
                         let wake = worker.lock().unwrap().finish(request, image);
                         if let Some(wake) = wake {
                             wake();
@@ -283,7 +317,7 @@ impl<T> Thumbnails<T> {
         self.bytes = 0;
         self.cache.clear();
         let mut queue = self.queue.lock().unwrap();
-        queue.pending.clear();
+        queue.replace(Vec::new());
         queue.ready.clear();
         queue.wake = None;
     }
@@ -293,7 +327,7 @@ impl<T> Thumbnails<T> {
         let mut queue = self.queue.lock().unwrap();
         queue.clear = true;
         if queue.wake.is_none() {
-            queue.pending.clear();
+            queue.replace(Vec::new());
             queue.ready.clear();
         }
         let _ = self.signal.try_send(());
@@ -344,7 +378,7 @@ impl<T> Thumbnails<T> {
         &mut self,
         photos: &[Photo],
         visible: &[usize],
-        prefetch: Option<usize>,
+        prefetch: &[usize],
         width: f32,
         side: u32,
         wake: impl Fn() + Send + Sync + 'static,
@@ -366,19 +400,25 @@ impl<T> Thumbnails<T> {
         self.trim(false);
 
         let wake = if requests.is_empty() {
-            if let Some(i) = prefetch
-                && visible.len() < FILE_LIMIT
-                && let Some(request) = Request::missing(
+            let mut budget =
+                (MEMORY_LIMIT.saturating_sub(visible_bytes) as u64).min(PREFETCH_LIMIT);
+            for &i in prefetch
+                .iter()
+                .take(FILE_LIMIT.saturating_sub(visible.len()))
+            {
+                if let Some(request) = Request::missing(
                     &photos[i],
                     target,
                     side,
                     self.generation,
                     self.tile(&photos[i]),
-                )
-                && u64::from(request.width) * u64::from(request.height) * 4
-                    <= (MEMORY_LIMIT.saturating_sub(visible_bytes) as u64).min(PREFETCH_LIMIT)
-            {
-                requests.push(request);
+                ) {
+                    let bytes = u64::from(request.width) * u64::from(request.height) * 4;
+                    if bytes <= budget {
+                        budget -= bytes;
+                        requests.push(request);
+                    }
+                }
             }
             None
         } else {
@@ -391,7 +431,7 @@ impl<T> Thumbnails<T> {
         let ready_without_wake = queue.wake.is_none() && !queue.ready.is_empty();
         queue.wake = wake.clone();
         if queue.pending != requests {
-            queue.pending = requests;
+            queue.replace(requests);
             if !queue.pending.is_empty() {
                 let _ = self.signal.try_send(());
             }
@@ -458,6 +498,31 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_a_cancelled_thumbnail_still_delivers_the_new_request() {
+        let mut queue = Queue::default();
+        let request = Request {
+            generation: 1,
+            path: "photo.jpg".into(),
+            width: 160,
+            height: 8000,
+        };
+        queue.replace(vec![request.clone()]);
+        let (first, stop) = queue.start().unwrap();
+        queue.replace(vec![]);
+        queue.replace(vec![request.clone()]);
+        assert!(stop.load(Ordering::Relaxed));
+        queue.finish(first, None);
+        assert!(queue.ready.is_empty());
+
+        let (retry, stop) = queue.start().unwrap();
+        queue.replace(vec![request]);
+        assert!(!stop.load(Ordering::Relaxed));
+        queue.finish(retry, None);
+        assert_eq!(queue.ready.len(), 1);
+        assert!(queue.pending.is_empty());
+    }
+
+    #[test]
     fn jumping_replaces_queued_decodes_before_the_worker_resumes() {
         use std::{sync::Mutex, time::Duration};
 
@@ -469,7 +534,7 @@ mod tests {
         let paused = Mutex::new(Some(paused));
         let first = tx.clone();
         let timeout = Duration::from_secs(5);
-        thumbs.request(&photos, &[0, 1, 2, 3], None, 16., 1024, move || {
+        thumbs.request(&photos, &[0, 1, 2, 3], &[], 16., 1024, move || {
             let _ = first.send("old");
             if let Some(pause) = paused.lock().unwrap().take() {
                 let _ = pause.recv_timeout(timeout);
@@ -477,7 +542,7 @@ mod tests {
         });
         assert_eq!(rx.recv_timeout(timeout), Ok("old"));
         assert!(thumbs.receive(|image| image));
-        thumbs.request(&photos, &[4], None, 16., 1024, move || {
+        thumbs.request(&photos, &[4], &[], 16., 1024, move || {
             let _ = tx.send("new");
         });
         resume.send(()).unwrap();
@@ -509,13 +574,13 @@ mod tests {
             let _ = tx.send(());
         };
         let timeout = Duration::from_secs(5);
-        thumbs.request(&photos, &[0], Some(1), 16., 1024, wake.clone());
+        thumbs.request(&photos, &[0], &[1], 16., 1024, wake.clone());
         assert_eq!(rx.recv_timeout(timeout), Ok(()));
         assert!(thumbs.receive(|image| image));
         assert!(thumbs.tile(&photos[0]).unwrap().texture.is_some());
         assert!(thumbs.tile(&photos[1]).is_none());
 
-        thumbs.request(&photos, &[0], Some(1), 16., 1024, wake.clone());
+        thumbs.request(&photos, &[0], &[1], 16., 1024, wake.clone());
         assert!(!thumbs.busy());
         let start = Instant::now();
         while thumbs.tile(&photos[1]).is_none() {
@@ -523,7 +588,7 @@ mod tests {
             assert!(start.elapsed() < timeout);
             thread::sleep(Duration::from_millis(1));
         }
-        thumbs.request(&photos, &[1], None, 16., 1024, wake);
+        thumbs.request(&photos, &[1], &[], 16., 1024, wake);
         let image = thumbs.tile(&photos[1]).unwrap().texture.as_ref().unwrap();
         assert_eq!(image.get_pixel(0, 0)[0], 1);
         assert!(!thumbs.busy());
@@ -595,7 +660,7 @@ mod tests {
             dir: Some(dir.path().to_owned()),
             ..Default::default()
         };
-        let image = disk.load(&request).unwrap().pixels;
+        let image = disk.load(&request, &Arc::default()).unwrap().pixels;
         assert_eq!(image.dimensions(), (128, 96));
         request.width = 64;
         assert!(request.read_cached(&cache).is_none());
@@ -625,13 +690,13 @@ mod tests {
         fs::write(&cached, b"invalid").unwrap();
         let unrelated = dir.path().join("other.thumb");
         fs::write(&unrelated, b"leave alone").unwrap();
-        let decoded = disk.load(&request).unwrap().pixels;
+        let decoded = disk.load(&request, &Arc::default()).unwrap().pixels;
         assert_eq!(decoded.dimensions(), (64, 48));
         assert_eq!(request.read_cached(&cached).unwrap(), decoded);
         image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 0, 0, 255]))
             .save(&request.path)
             .unwrap();
-        let replacement = disk.load(&request).unwrap().pixels;
+        let replacement = disk.load(&request, &Arc::default()).unwrap().pixels;
         assert_eq!(replacement.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_ne!(replacement, decoded);
         disk.prune(true);

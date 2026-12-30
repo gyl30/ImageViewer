@@ -1,5 +1,5 @@
 use crate::catalog::Photo;
-use emath::{Rect, Vec2, pos2};
+use emath::{Rect, Vec2, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -89,7 +89,8 @@ pub struct Layout {
     pub cards: Vec<Rect>,
     columns: Vec<Vec<usize>>,
     pending_anchor: Option<Anchor>,
-    last_scroll: Option<(Rect, Option<usize>)>,
+    last_scroll: Option<Rect>,
+    prefetch: Vec<usize>,
     pub(crate) width: f32,
     pub height: f32,
 }
@@ -180,40 +181,54 @@ impl Layout {
             })
     }
 
-    /// 只有连续滚动才预取，保留同一视口的候选，等可见图片全部加载完再提交。
-    pub fn prefetch(&mut self, viewport: Rect) -> Option<usize> {
-        let next = self.last_scroll.and_then(|(previous, candidate)| {
-            if previous == viewport {
-                return candidate;
-            }
-            if previous.size() != viewport.size() || !previous.intersect(viewport).is_positive() {
-                return None;
-            }
-            let down = viewport.top() > previous.top();
-            let mut strip = viewport;
-            let distance = viewport.height() * 0.25;
-            if down {
-                strip.min.y = viewport.bottom();
-                strip.max.y += distance;
-            } else {
-                strip.max.y = viewport.top();
-                strip.min.y -= distance;
-            }
-            self.visible(strip)
-                .filter_map(|i| {
-                    let card = self.cards[i];
-                    let gap = if down {
-                        card.top() - viewport.bottom()
-                    } else {
-                        viewport.top() - card.bottom()
-                    };
-                    (gap >= 0.).then_some((i, gap))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(i, _)| i)
-        });
-        self.last_scroll = Some((viewport, next));
-        next
+    pub fn prefetch(&mut self, viewport: Rect) -> &[usize] {
+        if self.last_scroll != Some(viewport) {
+            self.prefetch = self
+                .last_scroll
+                .filter(|previous| previous.size() == viewport.size())
+                .map(|previous| self.ahead(previous, viewport))
+                .unwrap_or_default();
+            self.last_scroll = Some(viewport);
+        }
+        &self.prefetch
+    }
+
+    fn ahead(&self, previous: Rect, viewport: Rect) -> Vec<usize> {
+        let delta = viewport.top() - previous.top();
+        if delta.abs() == viewport.height() {
+            return self
+                .visible(viewport.translate(vec2(0., delta)))
+                .filter(|&i| !self.cards[i].intersect(viewport).is_positive())
+                .take(2)
+                .collect();
+        }
+        if !previous.intersect(viewport).is_positive() {
+            return Vec::new();
+        }
+        let down = delta > 0.;
+        let mut strip = viewport;
+        let distance = viewport.height() * 0.25;
+        if down {
+            strip.min.y = viewport.bottom();
+            strip.max.y += distance;
+        } else {
+            strip.max.y = viewport.top();
+            strip.min.y -= distance;
+        }
+        self.visible(strip)
+            .filter_map(|i| {
+                let card = self.cards[i];
+                let gap = if down {
+                    card.top() - viewport.bottom()
+                } else {
+                    viewport.top() - card.bottom()
+                };
+                (gap >= 0.).then_some((i, gap))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+            .into_iter()
+            .collect()
     }
 
     pub fn neighbor(&self, current: Option<usize>, key: Key, viewport: Rect) -> Option<usize> {

@@ -483,13 +483,15 @@ impl Viewer {
         }
         let photos = self.catalog.photos();
         let visible: Vec<_> = self.layout.visible(self.viewport).collect();
+        let wake = self.wake_gallery_once();
+        let tile_width = self.layout.width;
         self.thumbs.request(
             photos,
             &visible,
             self.layout.prefetch(self.viewport),
-            self.layout.width,
+            tile_width,
             8192,
-            self.wake_gallery_once(),
+            wake,
         );
         visible
             .into_iter()

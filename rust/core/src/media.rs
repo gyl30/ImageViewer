@@ -347,8 +347,17 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 }
 
 pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<RgbaImage> {
-    let source = Source::open(path, || false).ok()?;
-    let mut frames = source.frames((width, height), || false).ok()?;
+    thumbnail_cancellable(path, width, height, || false)
+}
+
+pub(crate) fn thumbnail_cancellable(
+    path: &Path,
+    width: u32,
+    height: u32,
+    cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
+) -> Option<RgbaImage> {
+    let source = Source::open(path, cancelled.clone()).ok()?;
+    let mut frames = source.frames((width, height), cancelled).ok()?;
     Some(frames.next()?.ok()?.into_buffer())
 }
 
