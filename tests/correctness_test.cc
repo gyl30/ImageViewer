@@ -177,6 +177,7 @@ class correctness_test : public QObject
 #ifdef IMAGEVIEWER_JPEG_BANDS
     void jpeg_band_pixels_data();
     void jpeg_band_pixels();
+    void jpeg_band_retry();
 #endif
     void jump_replaces_pending_band();
     void gallery_bands_data();
@@ -1170,6 +1171,8 @@ void correctness_test::jpeg_band_pixels_data()
     QTest::newRow("progressive") << true << 1;
     QTest::newRow("sequential-half") << false << 2;
     QTest::newRow("progressive-half") << true << 2;
+    QTest::newRow("sequential-quarter") << false << 4;
+    QTest::newRow("progressive-eighth") << true << 8;
 }
 
 void correctness_test::jpeg_band_pixels()
@@ -1216,6 +1219,47 @@ void correctness_test::jpeg_band_pixels()
         const auto image = result[2].value<QImage>();
         QCOMPARE(image, full.copy(0, top / divisor, target.width(), rows.height() / divisor));
     }
+}
+
+void correctness_test::jpeg_band_retry()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("gray.jpg");
+    QImage image(509, 3073, QImage::Format_Grayscale8);
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto* row = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x) { row[x] = uchar((x * 7 + y * 3) % 256); }
+    }
+    {
+        QImageWriter writer(path);
+        writer.setProgressiveScanWrite(true);
+        QVERIFY(writer.write(image));
+    }
+    const load_task task{1, path, image.size(), 1, image.size(), QRect(0, 2016, image.width(), 1057)};
+    const auto expected = QImage(path).copy(task.clip).convertToFormat(QImage::Format_RGB32);
+    const auto version = image_version::read(path);
+    int checks = 0;
+    bool cancel = false;
+    image_file file(path, [&] { return cancel && ++checks >= 4; });
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto layout = read_jpeg_layout(file);
+    QVERIFY(layout.progressive_height_offset >= 0);
+    const auto position = file.pos();
+    jpeg_band_cache bands;
+    cancel = true;
+    QVERIFY(bands.read(file, task, version, layout).isNull());
+    QCOMPARE(file.pos(), position);
+    cancel = false;
+    QCOMPARE(bands.read(file, task, version, layout), expected);
+    QCOMPARE(file.pos(), position);
+    file.close();
+
+    QFile truncated(path);
+    QVERIFY(truncated.resize(version.bytes / 2));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QVERIFY(bands.read(file, task, image_version::read(path), layout).isNull());
+    QCOMPARE(file.pos(), 0);
 }
 #endif
 
