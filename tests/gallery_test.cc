@@ -129,6 +129,7 @@ class gallery_test : public QObject
     void saved_sizes_merge_small_changes();
     void scroll_burst_loads_only_final_viewport();
     void page_prefetch_waits_for_visible_cards();
+    void first_page_waits_for_all_columns_before_extending_bands();
     void page_bands_cover_the_reading_direction();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
@@ -871,6 +872,43 @@ void gallery_test::page_prefetch_waits_for_visible_cards()
     const auto jumped = all_tasks(requests);
     requests.clear();
     for (const auto& task : jumped) { finish_task(scene, task, task.target_size); }
+    QVERIFY(requests.isEmpty());
+}
+
+void gallery_test::first_page_waits_for_all_columns_before_extending_bands()
+{
+    const QSize size(384, 18432);
+    if (!use_band_reader(size)) { QSKIP("当前构建未启用 JPEG 分段读取"); }
+    waterfall_scene scene;
+    scene.add_images({{"a.jpg", size}, {"b.jpg", size}});
+    scene.layout_models(440);
+    QTRY_COMPARE(scene.sceneRect().width(), 440);
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    const QRectF viewport(0, 0, 440, 400);
+    scene.update_viewport(viewport);
+    const auto first = all_tasks(requests);
+    QCOMPARE(first.size(), 2);
+    requests.clear();
+    const auto deliver = [&](const load_task& task)
+    {
+        QImage band(task.target_size.width(), task.clip.height() / 2, QImage::Format_RGB32);
+        band.fill(Qt::green);
+        scene.on_image_loaded(task.id, task.path, band, task.session_id,
+                              image_loader::thumbnail_source::decoded, {1, 0, 0}, task.clip);
+        scene.update_viewport(viewport);
+    };
+    deliver(first.first());
+    QVERIFY(requests.isEmpty());
+    deliver(first.last());
+    const auto ahead = all_tasks(requests);
+    QCOMPARE(ahead.size(), 2);
+    requests.clear();
+    for (const auto& task : ahead)
+    {
+        QCOMPARE(task.clip.top(), first.first().clip.bottom() + 1);
+        QVERIFY(task.clip.bottom() >= 800 * size.width() / task.target_size.width());
+        deliver(task);
+    }
     QVERIFY(requests.isEmpty());
 }
 

@@ -1271,7 +1271,15 @@ void correctness_test::scrolling_retains_adjacent_rows()
     ++version.seconds;
     deliver(rows(3072, 1024), Qt::blue);
     QCOMPARE(item.displayed_region(), rows(3072, 1024));
-    QCOMPARE(item.start_request(6, width * 2, rows(2048, 2048)), rows(2048, 2048));
+    QCOMPARE(item.start_request(6, width, rows(2048, 2048)), rows(2048, 1024));
+    deliver(rows(2048, 1024), Qt::green);
+    QCOMPARE(item.displayed_region(), rows(2048, 2048));
+    QCOMPARE(item.start_request(7, width, rows(2048, 3072)), rows(4096, 1024));
+    deliver(rows(4096, 1024), Qt::blue);
+    QCOMPARE(item.displayed_region(), rows(2048, 3072));
+    QCOMPARE(item.start_request(8, width, rows(1024, 5120)), rows(1024, 5120));
+    deliver(rows(1024, 5120), Qt::green);
+    QCOMPARE(item.start_request(9, width * 2, rows(2048, 2048)), rows(2048, 2048));
 }
 
 void correctness_test::jpeg_cached_ranges()

@@ -76,10 +76,10 @@ QRect waterfall_item::start_request(quint64 id, int width, QRect region)
     requested_region_ = region;
     request_time_.start();
     if (state_ == load_state::ready && width == requested_width_ && version_.bytes >= 0 &&
-        use_band_reader(original_size_) && clip_.intersects(region) && !region.contains(clip_))
+        use_band_reader(original_size_) && clip_.intersects(region))
     {
-        if (region.bottom() > clip_.bottom()) { region.setTop(clip_.bottom() + 1); }
-        else if (region.top() < clip_.top()) { region.setBottom(clip_.top() - 1); }
+        if (region.bottom() > clip_.bottom() && region.top() >= clip_.top()) { region.setTop(clip_.bottom() + 1); }
+        else if (region.top() < clip_.top() && region.bottom() <= clip_.bottom()) { region.setBottom(clip_.top() - 1); }
     }
     current_request_id_ = id;
     requested_width_ = width;

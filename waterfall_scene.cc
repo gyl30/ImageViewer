@@ -708,6 +708,7 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
     int available = kMaxThumbnailTasks;
     const qreal dpr = views().isEmpty() ? 1.0 : views().first()->devicePixelRatioF();
     std::vector<int> pending;
+    std::vector<int> ahead;
     for (auto it = active_items_.begin(); it != active_items_.end(); ++it)
     {
         const auto* item = it.value();
@@ -735,6 +736,19 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         {
             pending.push_back(it.key());
         }
+        else if (incremental && !region.isEmpty() && visible_rect.top() == 0 &&
+                 model.layout_rect.height() >= 4 * visible_rect.height() &&
+                 !region.contains(source_rows(model, visible_rect, 0, 1)))
+        {
+            ahead.push_back(it.key());
+        }
+    }
+    qreal lead = page_direction_ ? page_direction_ : screens_per_ms_;
+    if (pending.empty() && available == kMaxThumbnailTasks && !ahead.empty() && visible_rect == previous_viewport_)
+    {
+        // 首屏各列到齐后，按第一次翻页的目标边界续读，保持首屏的采样不变。
+        pending.swap(ahead);
+        lead = 2;
     }
     if (pending.empty())
     {
@@ -787,8 +801,7 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const quint64 id = ++request_counter_;
         const int column = thumbnail_width(model, dpr);
         const auto size = thumbnail_size(model, column);
-        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region(),
-                                           page_direction_ ? page_direction_ : screens_per_ms_);
+        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region(), lead);
         const auto missing = item->start_request(id, column, region);
         tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size, missing});
         priority.append(id);
