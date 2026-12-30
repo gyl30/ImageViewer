@@ -20,7 +20,7 @@
 namespace
 {
 constexpr int kMaxParallelDecodes = 4;
-// 超大图最多同时解码一张，为它在共享预算中预留一份。
+// 普通任务合计最多 96 MiB，另允许一张超大图。可用内存不足时两者共用缩减后的额度。
 constexpr qint64 kExclusiveDecodeBytes = 64 * 1024 * 1024;
 constexpr qint64 kDecodeBudgetBytes = 96 * 1024 * 1024;
 constexpr quint64 kPngThumbnailBytes = 32 * 1024 * 1024;
@@ -35,7 +35,7 @@ qint64 decode_budget()
         {
             if (!line.startsWith("MemAvailable:")) { continue; }
             const auto kib = line.simplified().split(' ').value(1).toLongLong();
-            if (kib > 0) { return std::min(kDecodeBudgetBytes, kib * 1024 / 8); }
+            if (kib > 0) { return std::min(kDecodeBudgetBytes + kExclusiveDecodeBytes, kib * 1024 / 8); }
         }
     }
 #endif
@@ -325,9 +325,15 @@ bool image_loader::has_decode_budget(qint64 cost) const
 {
     if (decoding_.size() >= decode_pool_.maxThreadCount()) { return false; }
     if (decoding_.isEmpty()) { return true; }
-    qint64 used = 0;
-    for (const auto& job : decoding_) { used += std::min(job.cost, kExclusiveDecodeBytes); }
-    return used + cost <= decode_budget_;
+    qint64 regular = cost < kExclusiveDecodeBytes ? cost : 0;
+    int oversized = cost >= kExclusiveDecodeBytes;
+    for (const auto& job : decoding_)
+    {
+        if (job.cost >= kExclusiveDecodeBytes) { ++oversized; }
+        else { regular += job.cost; }
+    }
+    return oversized <= 1 && regular <= kDecodeBudgetBytes &&
+           regular + oversized * kExclusiveDecodeBytes <= decode_budget_;
 }
 
 void image_loader::load_next()

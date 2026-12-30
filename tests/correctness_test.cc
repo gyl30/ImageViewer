@@ -164,6 +164,7 @@ class correctness_test : public QObject
     void bounded_queue_bypass();
     void cancelled_decode_is_reused();
     void decode_budget_is_bounded();
+    void decode_budget_tracks_available_memory();
     void cancelled_batch_does_not_publish_partial_images();
     void reordering_wakes_blocked_queue_data();
     void reordering_wakes_blocked_queue();
@@ -1435,6 +1436,31 @@ void correctness_test::cancelled_decode_is_reused()
     QVERIFY(!QFileInfo::exists(key));
 }
 
+void correctness_test::decode_budget_tracks_available_memory()
+{
+    constexpr qint64 kMiB = 1024 * 1024;
+    image_loader loader;
+    loader.decode_pool_.setMaxThreadCount(4);
+    loader.decode_budget_ = 16 * kMiB;
+    // 即使预算缩小，队首仍能单独完成，不能永久卡住队列。
+    QVERIFY(loader.has_decode_budget(64 * kMiB));
+    loader.decoding_.insert("large", {{1, "large.jpg", {80, 80}, 1}, {}, "large", 64 * kMiB});
+    QVERIFY(!loader.has_decode_budget(kMiB));
+
+    loader.decode_budget_ = 96 * kMiB;
+    QVERIFY(loader.has_decode_budget(32 * kMiB));
+    QVERIFY(!loader.has_decode_budget(32 * kMiB + 1));
+    loader.decode_budget_ = 160 * kMiB;
+    QVERIFY(loader.has_decode_budget(48 * kMiB));
+    QVERIFY(!loader.has_decode_budget(64 * kMiB));
+
+    // 内存充足也不能让普通任务合计超过 96 MiB。
+    loader.decoding_.clear();
+    loader.decoding_.insert("regular", {{2, "regular.png", {80, 80}, 1}, {}, "regular", 48 * kMiB});
+    QVERIFY(loader.has_decode_budget(48 * kMiB));
+    QVERIFY(!loader.has_decode_budget(48 * kMiB + 1));
+}
+
 void correctness_test::decode_budget_is_bounded()
 {
     constexpr qint64 kExclusive = 64 * 1024 * 1024;
@@ -1474,7 +1500,8 @@ void correctness_test::decode_budget_is_bounded()
             else { used += job.cost; }
             if (job.task.id == id) { QCOMPARE(job.cost >= kExclusive, job.task.path.contains("progressive")); }
         }
-        QVERIFY(used + oversized * kExclusive <= kBudget);
+        QVERIFY(used <= kBudget);
+        QVERIFY(loader.decoding_.size() == 1 || used + oversized * kExclusive <= loader.decode_budget_);
         QVERIFY(oversized <= 1);
         most = std::max(most, loader.decoding_.size());
     });
