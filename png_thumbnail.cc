@@ -202,7 +202,7 @@ bool can_stream(QSize size, QSize target)
     return batch_rows(size) * (stride + 1) + stride + row_scaler::scratch_bytes(target) <= kMaxScratchBytes;
 }
 
-QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target)
+QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target, const std::atomic_bool& interrupted)
 {
     constexpr qsizetype kHeaderBytes = 2;
     constexpr qsizetype kTrailerBytes = 4;
@@ -227,6 +227,7 @@ QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target)
     int status = Z_OK;
     for (int y = 0; y < size.height();)
     {
+        if (interrupted) { return {}; }
         const int count = std::min(max_rows, size.height() - y);
         stream.next_out = batch.data();
         stream.avail_out = static_cast<uInt>(count * (stride + 1));
@@ -304,7 +305,7 @@ QImage read_pixels(QByteArrayView compressed, QSize size)
 }
 }
 
-QImage read_png_thumbnail(QImageReader& reader, const QSize& target, qsizetype pixel_budget)
+QImage read_png_thumbnail(QImageReader& reader, const QSize& target, qsizetype pixel_budget, const std::atomic_bool& interrupted)
 {
     const auto size = reader.size();
     auto* device = reader.device();
@@ -359,7 +360,7 @@ QImage read_png_thumbnail(QImageReader& reader, const QSize& target, qsizetype p
     if (compressed_size == 0 || end.isNull() || !end.isEmpty()) { return {}; }
 
     const auto scaled = target.isEmpty() ? size : size.scaled(target, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
-    auto image = can_stream(size, scaled) ? read_scaled_pixels({compressed, compressed_size}, size, scaled)
+    auto image = can_stream(size, scaled) ? read_scaled_pixels({compressed, compressed_size}, size, scaled, interrupted)
                                           : read_pixels({compressed, compressed_size}, size);
     if (!image.isNull())
     {

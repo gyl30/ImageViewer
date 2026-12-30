@@ -163,6 +163,7 @@ class correctness_test : public QObject
     void oversized_decode_does_not_block();
     void cancelled_decode_is_reused();
     void decode_budget_is_bounded();
+    void cancelled_batch_does_not_publish_partial_images();
     void reordering_wakes_blocked_queue_data();
     void reordering_wakes_blocked_queue();
     void clear_cache_during_decode_data();
@@ -1443,7 +1444,7 @@ void correctness_test::decode_budget_is_bounded()
             else { used += job.cost; }
             if (job.task.id == id) { QCOMPARE(job.cost >= kExclusive, job.task.path.contains("progressive")); }
         }
-        QVERIFY(used <= kBudget);
+        QVERIFY(used + oversized * kExclusive <= kBudget);
         QVERIFY(oversized <= 1);
         most = std::max(most, loader.decoding_.size());
     });
@@ -1467,6 +1468,27 @@ static QImage noise_image(const QSize& size)
         for (int x = 0; x < size.width(); ++x) { image.setPixel(x, y, 0xff000000u | random.generate()); }
     }
     return image;
+}
+
+void correctness_test::cancelled_batch_does_not_publish_partial_images()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("next.png");
+    const auto source = noise_image({320, 160});
+    QVERIFY(source.save(path));
+    image_loader loader;
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    connect(&loader, &image_loader::thumbnail_started, &loader, [&](quint64 id)
+    {
+        if (id != 1) { return; }
+        loader.clear_all();
+        loader.request_thumbnails({{2, path, source.size(), 2}});
+    });
+    loader.request_thumbnails({{1, path, source.size(), 1}});
+    QTRY_COMPARE(loaded.size(), 1);
+    QCOMPARE(loaded.first()[0].toULongLong(), 2);
+    QCOMPARE(loaded.first()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::decoded);
+    QCOMPARE(loaded.first()[2].value<QImage>(), source);
 }
 
 void correctness_test::reordering_wakes_blocked_queue_data()

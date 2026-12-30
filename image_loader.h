@@ -11,6 +11,8 @@
 #include <QMutex>
 #include <QString>
 #include <atomic>
+#include <memory>
+#include <QElapsedTimer>
 #include "common_types.h"
 #include "thumbnail_disk_cache.h"
 
@@ -48,6 +50,7 @@ class image_loader : public QObject
         quint64 cache_generation = 0;
         bool cancelled = false;
         int bypasses = 0;
+        std::shared_ptr<std::atomic_bool> interrupted;
     };
 
     // 须持有 mutex_ 时调用。
@@ -60,6 +63,8 @@ class image_loader : public QObject
     void finish_decode(const QString& cache_key, const QImage& image, bool jpeg);
 
    private:
+    QElapsedTimer budget_age_;
+    qint64 decode_budget_ = 0;
     QThreadPool decode_pool_;
     QHash<QString, decode_job> decoding_;
     QCache<QString, QImage> cache_;

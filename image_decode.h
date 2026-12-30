@@ -2,6 +2,7 @@
 #define IMAGE_DECODE_H
 
 #include <QCache>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QPixmap>
@@ -13,6 +14,20 @@
 #include "common_types.h"
 
 class QImageReader;
+
+class image_file final : public QFile
+{
+   public:
+    image_file(const QString& path, std::function<bool()> cancelled) : QFile(path), cancelled_(std::move(cancelled)) {}
+
+    bool cancelled() const { return cancelled_ && cancelled_(); }
+
+   protected:
+    qint64 readData(char* data, qint64 size) override;
+
+   private:
+    std::function<bool()> cancelled_;
+};
 
 struct preview_result
 {

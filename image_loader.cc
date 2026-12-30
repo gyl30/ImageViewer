@@ -20,10 +20,27 @@
 namespace
 {
 constexpr int kMaxParallelDecodes = 4;
-// 单张达到独占门槛的图片同时只解码一张，其余图片共用总预算。
+// 超大图最多同时解码一张，为它在共享预算中预留一份。
 constexpr qint64 kExclusiveDecodeBytes = 64 * 1024 * 1024;
 constexpr qint64 kDecodeBudgetBytes = 96 * 1024 * 1024;
 constexpr quint64 kPngThumbnailBytes = 32 * 1024 * 1024;
+
+qint64 decode_budget()
+{
+#ifdef Q_OS_LINUX
+    QFile info("/proc/meminfo");
+    if (info.open(QIODevice::ReadOnly))
+    {
+        for (const auto& line : info.read(4096).split('\n'))
+        {
+            if (!line.startsWith("MemAvailable:")) { continue; }
+            const auto kib = line.simplified().split(' ').value(1).toLongLong();
+            if (kib > 0) { return std::min(kDecodeBudgetBytes, kib * 1024 / 8); }
+        }
+    }
+#endif
+    return kDecodeBudgetBytes;
+}
 
 // 固定 mmap 阈值，避免各解码线程的 arena 滞留大块像素内存。
 // 该设置对整个进程生效，因此只执行一次，并以用户通过环境变量指定的阈值为准。
@@ -117,7 +134,7 @@ qint64 estimate_decode_bytes(const load_task& task)
     return std::min(kExclusiveDecodeBytes, output + bounded_decode_bytes(size, 6));
 }
 
-QImage decode_thumbnail(QImageReader& reader, const load_task& task)
+QImage decode_thumbnail(QImageReader& reader, const load_task& task, const std::atomic_bool& interrupted)
 {
     reader.setAutoTransform(true);
 
@@ -163,9 +180,11 @@ QImage decode_thumbnail(QImageReader& reader, const load_task& task)
     QImage image;
 #ifdef IMAGEVIEWER_USE_LIBDEFLATE
     // 需要旋转时先还原整图，保持先旋转后缩放的取样顺序。
-    if (png) { image = read_png_thumbnail(reader, orientation.correction.isIdentity() ? task.target_size : QSize(), kPngThumbnailBytes); }
+    if (png) { image = read_png_thumbnail(reader, orientation.correction.isIdentity() ? task.target_size : QSize(), kPngThumbnailBytes, interrupted); }
 #endif
+    if (interrupted) { return {}; }
     if (image.isNull()) { image = reader.read(); }
+    if (interrupted) { return {}; }
     image = image.transformed(orientation.correction);
     if (!image.isNull() && !task.target_size.isEmpty() &&
         (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
@@ -204,6 +223,7 @@ image_loader::~image_loader()
 void image_loader::stop()
 {
     abort_ = true;
+    clear_all();
 }
 
 QString image_loader::disk_cache_path(const load_task& task, image_version version) const
@@ -240,8 +260,16 @@ void image_loader::cancel_thumbnails(const QList<QString>& paths)
 {
     QMutexLocker locker(&mutex_);
     task_queue_.removeIf([&paths](const decode_job& job) { return paths.contains(job.task.path); });
-    // 已开始的解码无法中断，完成后只留在内存缓存，供滚回时使用。
-    for (auto& job : decoding_) { job.cancelled = job.cancelled || paths.contains(job.task.path); }
+    // 短距离回滚仍可复用小图。整批移出视口或遇到超大图时，提前停止读取。
+    for (auto& job : decoding_)
+    {
+        if (!paths.contains(job.task.path)) { continue; }
+        job.cancelled = true;
+        if (job.interrupted && (paths.size() >= kMaxParallelDecodes || job.cost >= kExclusiveDecodeBytes))
+        {
+            *job.interrupted = true;
+        }
+    }
     // 队首可能正在等待预算，换成新的队首后需要重新尝试。
     if (!task_queue_.isEmpty() && !abort_) { schedule_load(); }
 }
@@ -265,7 +293,11 @@ void image_loader::clear_all()
 {
     QMutexLocker locker(&mutex_);
     task_queue_.clear();
-    for (auto& job : decoding_) { job.cancelled = true; }
+    for (auto& job : decoding_)
+    {
+        job.cancelled = true;
+        if (job.interrupted) { *job.interrupted = true; }
+    }
 }
 
 void image_loader::clear_cache()
@@ -292,19 +324,19 @@ void image_loader::schedule_load()
 bool image_loader::has_decode_budget(qint64 cost) const
 {
     if (decoding_.size() >= decode_pool_.maxThreadCount()) { return false; }
+    if (decoding_.isEmpty()) { return true; }
     qint64 used = 0;
-    bool oversized = false;
-    for (const auto& job : decoding_)
-    {
-        if (job.cost < kExclusiveDecodeBytes) { used += job.cost; }
-        else { oversized = true; }
-    }
-    // 超大图片一次只解码一张，但不阻止其余图片使用常规预算。
-    return cost < kExclusiveDecodeBytes ? used + cost <= kDecodeBudgetBytes : !oversized;
+    for (const auto& job : decoding_) { used += std::min(job.cost, kExclusiveDecodeBytes); }
+    return used + cost <= decode_budget_;
 }
 
 void image_loader::load_next()
 {
+    if (!budget_age_.isValid() || budget_age_.elapsed() >= 1000)
+    {
+        decode_budget_ = decode_budget();
+        budget_age_.start();
+    }
     QMutexLocker locker(&mutex_);
     load_scheduled_ = false;
     if (abort_ || task_queue_.isEmpty())
@@ -323,7 +355,7 @@ void image_loader::load_next()
         const QImage image = prepare(job, source);
         locker.relock();
         const auto& task = job.task;
-        if (abort_) { return; }
+        if (abort_) { is_loading_ = !decoding_.isEmpty(); return; }
         if (i >= task_queue_.size() || task_queue_.at(i).task.id != task.id ||
             task_queue_.at(i).task.session_id != task.session_id)
         {
@@ -342,6 +374,7 @@ void image_loader::load_next()
         if (decode)
         {
             job.cache_generation = cache_generation_;
+            job.interrupted = std::make_shared<std::atomic_bool>(false);
             decoding_.insert(job.cache_key, job);
         }
         schedule_load();
@@ -387,17 +420,18 @@ QImage image_loader::prepare(decode_job& job, thumbnail_source& source)
 
 void image_loader::start_decode(const decode_job& job)
 {
-    decode_pool_.start([this, task = job.task, key = job.cache_key]()
+    decode_pool_.start([this, task = job.task, key = job.cache_key, interrupted = job.interrupted]()
     {
         QImage image;
         bool jpeg = false;
-        if (!abort_)
+        image_file file(task.path, [&interrupted]() { return interrupted->load(); });
+        if (!*interrupted && file.open(QIODevice::ReadOnly))
         {
-            QImageReader reader(task.path);
+            QImageReader reader(&file);
             const auto format = reader.format();
             jpeg = format == "jpeg" || format == "jpg";
             // 16 位结果在交付前转换，减少等待期间占用的内存。
-            image = to_display_format(decode_thumbnail(reader, task));
+            image = to_display_format(decode_thumbnail(reader, task, *interrupted));
         }
         QMetaObject::invokeMethod(this, [this, key, image, jpeg]() { finish_decode(key, image, jpeg); }, Qt::QueuedConnection);
     });
@@ -410,6 +444,7 @@ void image_loader::finish_decode(const QString& cache_key, const QImage& image, 
     schedule_load();
     locker.unlock();
 
+    if (job.interrupted && *job.interrupted) { return; }
     const bool valid = !image.isNull() && image_version::read(job.task.path) == job.version;
     if (valid && job.cache_generation == cache_generation_)
     {
