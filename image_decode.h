@@ -6,7 +6,9 @@
 #include <QImage>
 #include <QPixmap>
 #include <QString>
+#include <QTransform>
 #include <functional>
+#include <optional>
 #include <utility>
 #include "common_types.h"
 
@@ -15,13 +17,16 @@ class QImageReader;
 struct preview_result
 {
     explicit preview_result(const QString& path) : source(path), version(image_version::read(path)) {}
-    void decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled);
+    // overview 非空时，可分块读取的大幅 JPEG 只按它解码底图，不受 viewport 影响。
+    void decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview = {});
     [[nodiscard]] bool is_current() const;
 
     QFileInfo source;
     image_version version;
     QImage image;
     QSize original_size;
+    // 有值时图像是底图，细节可按区域读取，内容是显示前要做的方向校正。
+    std::optional<QTransform> tile_correction;
     QString status;
     QString error;
 };
@@ -34,6 +39,7 @@ struct preview_frame
     image_version version;
     QString status;
     QSize original_size;
+    std::optional<QTransform> tile_correction;
     qsizetype decoded_bytes;
     QPixmap pixmap;
 };
@@ -45,6 +51,8 @@ class preview_cache
     [[nodiscard]] const preview_frame* find(const QString& path);
     [[nodiscard]] bool contains(const QString& path) const { return entries_.contains(path); }
     void insert_decoded(const preview_frame& frame);
+    // 为即将进行的解码让出空间，淘汰最久未用的图片，之后仍可用满总额。
+    void make_room(qsizetype bytes);
     void clear() { entries_.clear(); }
 
    private:
@@ -61,6 +69,10 @@ class preview_cache
 #ifdef Q_OS_LINUX
 void discard_decoded_pixels(QImage image);
 #endif
+// 把分配器留存的空闲页还给系统，只适合在空闲时调用。
+void release_free_memory();
+// 返回不小于所需尺寸的最小 JPEG 解码档位，没有合适档位时返回原尺寸。
+QSize reduced_jpeg_size(QSize original, QSizeF required);
 bool is_animated_image(const QString& path);
 std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget = 0, const std::function<bool()>& cancelled = {});
 bool fits_decode_budget(QImageReader& reader, QSize size);

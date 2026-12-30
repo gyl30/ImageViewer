@@ -4,12 +4,17 @@
 #include <QColorSpace>
 #include <QImageReader>
 #include <QIODevice>
+#include <QRgba64>
 #include <QScopeGuard>
 #include <QtEndian>
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <libdeflate.h>
 #include <memory>
 #include <new>
+#include <utility>
+#include <vector>
 #include <zlib.h>
 
 namespace
@@ -51,6 +56,202 @@ QColorSpace read_profile(QByteArrayView data)
     if (size < 132 || qFromBigEndian<quint32>(profile.constData()) != size ||
         profile.mid(16, 4) != "RGB " || profile.mid(36, 4) != "acsp") { return {}; }
     return QColorSpace::fromIccProfile(profile);
+}
+
+// 与 Qt 平滑缩小 64 位图像的定点权重一致：每个目标像素的权重和为 1 << 14。
+struct scale_span
+{
+    int first;
+    int count;
+    quint32 head;
+    quint32 body;
+    quint32 tail;
+
+    [[nodiscard]] quint32 weight(int index) const
+    {
+        return index == 0 ? head : (index == count - 1 ? tail : body);
+    }
+};
+
+std::vector<scale_span> scale_spans(int source, int target)
+{
+    constexpr int kOne = 1 << 14;
+    const qint64 step = (qint64{source} << 16) / target;
+    const int body = static_cast<int>(((qint64{target} << 14) + source - 1) / source);
+    std::vector<scale_span> spans(target);
+    qint64 position = 0;
+    for (auto& span : spans)
+    {
+        const int head = static_cast<int>(((0x10000 - (position & 0xffff)) * body) >> 16);
+        const int rest = kOne - head;
+        const int following = (rest + body - 1) / body;
+        span = {static_cast<int>(position >> 16), 1 + following, quint32(head), quint32(body), quint32(rest - (following - 1) * body)};
+        if (span.first + span.count > source) { return {}; }
+        position += step;
+    }
+    return spans;
+}
+
+// 按顺序接收预乘后的原图行，只保留尚未完成的目标行。
+class row_scaler
+{
+   public:
+    // 权重表与各行累加缓冲的字节数，不含输出图像。
+    [[nodiscard]] static qint64 scratch_bytes(QSize target)
+    {
+        return target.width() * qint64{sizeof(scale_span) + 4 * sizeof(quint32) + 8 * sizeof(quint64)} +
+               target.height() * qint64{sizeof(scale_span)};
+    }
+
+    row_scaler(QSize source, QSize target)
+        : columns_(scale_spans(source.width(), target.width())), rows_(scale_spans(source.height(), target.height())),
+          line_(4 * target.width()), sums_(4 * target.width()), next_sums_(4 * target.width()),
+          image_(target, QImage::Format_RGBA64_Premultiplied)
+    {
+    }
+
+    [[nodiscard]] bool is_valid() const { return !columns_.empty() && !rows_.empty() && !image_.isNull(); }
+
+    void add(const QRgba64* pixels)
+    {
+        const int y = source_y_++;
+        if (target_y_ == image_.height() || y < rows_[target_y_].first) { return; }
+        shrink(pixels);
+        accumulate(rows_[target_y_], y, sums_);
+        // 缩小超过一半时，一行原图最多跨两个目标行。
+        const int next = target_y_ + 1;
+        if (next < image_.height() && y >= rows_[next].first) { accumulate(rows_[next], y, next_sums_); }
+        if (y == rows_[target_y_].first + rows_[target_y_].count - 1) { finish_row(); }
+    }
+
+    [[nodiscard]] QImage take() { return target_y_ == image_.height() ? std::move(image_) : QImage(); }
+
+   private:
+    void shrink(const QRgba64* pixels)
+    {
+        auto* output = line_.data();
+        for (const auto& span : columns_)
+        {
+            std::array<quint32, 4> sum{};
+            for (int index = 1; index < span.count - 1; ++index) { add_pixel(sum, pixels[span.first + index], 1); }
+            for (auto& channel : sum) { channel *= span.body; }
+            add_pixel(sum, pixels[span.first], span.head);
+            if (span.count > 1) { add_pixel(sum, pixels[span.first + span.count - 1], span.tail); }
+            output = std::copy(sum.cbegin(), sum.cend(), output);
+        }
+    }
+
+    static void add_pixel(std::array<quint32, 4>& sum, QRgba64 pixel, quint32 weight)
+    {
+        sum[0] += pixel.red() * weight;
+        sum[1] += pixel.green() * weight;
+        sum[2] += pixel.blue() * weight;
+        sum[3] += pixel.alpha() * weight;
+    }
+
+    void accumulate(const scale_span& span, int y, std::vector<quint64>& sums)
+    {
+        const quint64 weight = span.weight(y - span.first);
+        for (size_t i = 0; i < line_.size(); ++i) { sums[i] += line_[i] * weight; }
+    }
+
+    void finish_row()
+    {
+        auto* output = image_.scanLine(target_y_++);
+        const auto channel = [](quint64 sum) { return static_cast<quint16>(sum >> 28); };
+        for (size_t i = 0; i < sums_.size(); i += 4, output += sizeof(QRgba64))
+        {
+            const auto pixel = qRgba64(channel(sums_[i]), channel(sums_[i + 1]), channel(sums_[i + 2]), channel(sums_[i + 3]));
+            std::memcpy(output, &pixel, sizeof(pixel));
+        }
+        sums_.swap(next_sums_);
+        std::fill(next_sums_.begin(), next_sums_.end(), 0);
+    }
+
+    const std::vector<scale_span> columns_;
+    const std::vector<scale_span> rows_;
+    std::vector<quint32> line_;
+    std::vector<quint64> sums_;
+    std::vector<quint64> next_sums_;
+    QImage image_;
+    int source_y_ = 0;
+    int target_y_ = 0;
+};
+
+// 全不透明的行无需预乘，直接返回。
+void premultiply_row(std::vector<QRgba64>& row)
+{
+    quint16 alpha_mask = 0xffff;
+    for (const auto pixel : row) { alpha_mask &= pixel.alpha(); }
+    if (alpha_mask == 0xffff) { return; }
+    for (auto& pixel : row) { pixel = pixel.premultiplied(); }
+}
+
+qsizetype batch_rows(QSize size)
+{
+    constexpr qsizetype kBatchBytes = 128 * 1024;
+    return std::clamp<qsizetype>(kBatchBytes / (qsizetype{size.width()} * 8 + 1), 1, size.height());
+}
+
+// 极端狭长的图可能一行就占去大量内存，临时空间超限时改用整图解码。
+bool can_stream(QSize size, QSize target)
+{
+    constexpr qint64 kMaxScratchBytes = 1024 * 1024;
+    if (2LL * target.width() >= size.width() || 2LL * target.height() >= size.height()) { return false; }
+    const qint64 stride = qint64{size.width()} * 8;
+    return batch_rows(size) * (stride + 1) + stride + row_scaler::scratch_bytes(target) <= kMaxScratchBytes;
+}
+
+QImage read_scaled_pixels(QByteArrayView compressed, QSize size, QSize target)
+{
+    constexpr qsizetype kHeaderBytes = 2;
+    constexpr qsizetype kTrailerBytes = 4;
+    if (compressed.size() <= kHeaderBytes + kTrailerBytes) { return {}; }
+    const auto header = qFromBigEndian<quint16>(compressed.data());
+    // deflate、窗口不超过 32 KiB、无预置字典，且头部校验正确。
+    if ((header & 0x0f00) != 0x0800 || header >> 12 > 7 || (header & 0x20) != 0 || header % 31 != 0) { return {}; }
+    const qsizetype stride = qsizetype{size.width()} * 8;
+    const int max_rows = static_cast<int>(batch_rows(size));
+    std::vector<uchar> batch(max_rows * (stride + 1));
+    std::vector<QRgba64> row(size.width());
+    row_scaler scaler(size, target);
+    if (!scaler.is_valid()) { return {}; }
+
+    z_stream stream{};
+    // 自行处理 zlib 外壳，Adler-32 交给 libdeflate 的向量实现。
+    if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) { return {}; }
+    const auto close = qScopeGuard([&] { inflateEnd(&stream); });
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(compressed.data() + kHeaderBytes));
+    stream.avail_in = static_cast<uInt>(compressed.size() - kHeaderBytes - kTrailerBytes);
+    quint32 checksum = 1;
+    int status = Z_OK;
+    for (int y = 0; y < size.height();)
+    {
+        const int count = std::min(max_rows, size.height() - y);
+        stream.next_out = batch.data();
+        stream.avail_out = static_cast<uInt>(count * (stride + 1));
+        status = inflate(&stream, Z_NO_FLUSH);
+        if (stream.avail_out != 0 || (status != Z_OK && status != Z_STREAM_END)) { return {}; }
+        checksum = libdeflate_adler32(checksum, batch.data(), count * (stride + 1));
+        for (int index = 0; index < count; ++index, ++y)
+        {
+            const auto* input = batch.data() + index * (stride + 1);
+            if (*input != 0) { return {}; }
+            qFromBigEndian<quint16>(input + 1, stride / 2, row.data());
+            premultiply_row(row);
+            scaler.add(row.data());
+        }
+    }
+    // 确认压缩流恰好结束，没有多余像素或尾随数据。
+    if (status != Z_STREAM_END)
+    {
+        Bytef extra = 0;
+        stream.next_out = &extra;
+        stream.avail_out = 1;
+        if (inflate(&stream, Z_FINISH) != Z_STREAM_END || stream.avail_out != 1) { return {}; }
+    }
+    const auto trailer = compressed.last(kTrailerBytes);
+    return stream.avail_in == 0 && checksum == qFromBigEndian<quint32>(trailer.data()) ? scaler.take() : QImage();
 }
 
 QImage read_pixels(QByteArrayView compressed, QSize size)
@@ -103,7 +304,7 @@ QImage read_pixels(QByteArrayView compressed, QSize size)
 }
 }
 
-QImage read_png_thumbnail(QImageReader& reader, qsizetype pixel_budget)
+QImage read_png_thumbnail(QImageReader& reader, const QSize& target, qsizetype pixel_budget)
 {
     const auto size = reader.size();
     auto* device = reader.device();
@@ -157,7 +358,9 @@ QImage read_png_thumbnail(QImageReader& reader, qsizetype pixel_budget)
     const auto end = take_chunk(bytes, "IEND");
     if (compressed_size == 0 || end.isNull() || !end.isEmpty()) { return {}; }
 
-    auto image = read_pixels({compressed, compressed_size}, size);
+    const auto scaled = target.isEmpty() ? size : size.scaled(target, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    auto image = can_stream(size, scaled) ? read_scaled_pixels({compressed, compressed_size}, size, scaled)
+                                          : read_pixels({compressed, compressed_size}, size);
     if (!image.isNull())
     {
         if (color.isValid()) { image.setColorSpace(color); }

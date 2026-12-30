@@ -16,6 +16,7 @@
 #include <QTransform>
 #include "app_theme.h"
 #include "image_decode.h"
+#include "jpeg_tiles_item.h"
 
 class QMenu;
 class QGraphicsView;
@@ -83,17 +84,34 @@ class image_viewer_window : public QMainWindow
    private:
     static constexpr int kMinSlideshowIntervalMs = 100;
     static constexpr int kMaxSlideshowIntervalMs = 60 * 1000;
-    static constexpr qsizetype kPreviewCacheBytes = 256 * 1024 * 1024;
+    static constexpr qsizetype kPreviewCacheBytes = (256 - kThumbnailCacheMiB) * 1024 * 1024;
+    static constexpr qsizetype kReducedCacheBytes = 32 * 1024 * 1024;
+    // 长时间停在一张图片时，整图缓存只保留最近使用的部分。
+    static constexpr qsizetype kIdleCacheBytes = 64 * 1024 * 1024;
 
     void setup_ui();
     void setup_toolbar();
     void set_slideshow_interval(int milliseconds);
     void load_image(const QString& path, bool movie_fallback = false);
-    static void decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget, QSize viewport);
+    static void decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget, QSize viewport,
+                               QSize overview);
     QSize preview_viewport() const;
+    QSize overview_viewport() const;
     void ensure_resolution();
+    void show_tiles(int divisor);
+    void update_tiles();
+    void abandon_tiles();
     void cancel_detail();
+    bool detail_fills_budget() const;
+    void resume_prefetch(qsizetype displayed_bytes);
+    void drop_cached_previews();
+    void schedule_memory_release();
+    void release_idle_memory();
+    void update_minimized_state();
+    void update_item_transform();
     void prefetch(const QString& path);
+    const preview_frame* cached_preview(const QString& path);
+    void cache_preview(const preview_frame& frame);
     void display_preview(preview_frame frame);
     void display_error(const QString& error);
     void navigate_image(int delta);
@@ -138,6 +156,11 @@ class image_viewer_window : public QMainWindow
     QSize original_size_;
     image_version displayed_version_;
     QFutureWatcher<preview_result>* detail_watcher_ = nullptr;
+    QSize detail_size_;
+    std::optional<QTransform> tile_correction_;
+    QPointer<jpeg_tiles_item> tiles_item_;
+    int tile_divisor_ = 1;
+    QTimer* tiles_timer_ = nullptr;
     std::optional<preview_frame> prefetched_preview_;
 
     QGraphicsView* view_;
@@ -162,6 +185,8 @@ class image_viewer_window : public QMainWindow
     int open_menus_ = 0;
     bool blocked_by_dialog_ = false;
     QTimer* cursor_timer_ = nullptr;
+    QTimer* cache_idle_timer_ = nullptr;
+    bool minimized_ = false;
     QAction* copy_path_action_ = nullptr;
     QAction* reveal_action_ = nullptr;
     QMenu* context_menu_ = nullptr;
@@ -173,7 +198,9 @@ class image_viewer_window : public QMainWindow
     QPoint pointer_position_;
     QMovie* movie_ = nullptr;
 
-    preview_cache preview_cache_{kPreviewCacheBytes};
+    // 两个缓存共用预览总额，小尺寸分级帧单独存放，避免被整图挤掉。
+    preview_cache preview_cache_{kPreviewCacheBytes - kReducedCacheBytes};
+    preview_cache reduced_cache_{kReducedCacheBytes};
     QString prefetch_target_;
     QString prefetch_path_;
     QFutureWatcher<preview_result>* prefetch_watcher_ = nullptr;

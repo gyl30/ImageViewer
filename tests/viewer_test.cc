@@ -1,6 +1,8 @@
 #include "test_main.h"
 
 #include <QAction>
+#include <QActionGroup>
+#include <QBuffer>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -9,9 +11,12 @@
 #include <QGraphicsPixmapItem>
 #include <QGraphicsTextItem>
 #include <QGraphicsView>
+#include <QImageWriter>
 #include <QLabel>
 #include <QMenu>
+#include <QMovie>
 #include <QPainter>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QScrollBar>
@@ -25,10 +30,14 @@
 #include <QTimer>
 #include <QToolBar>
 #include <algorithm>
+#include <atomic>
 #include <limits>
+#include <memory>
 #include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "image_decode.h"
+#include "jpeg_region_reader.h"
+#include "jpeg_tiles_item.h"
 #include <zlib.h>
 
 namespace
@@ -65,12 +74,50 @@ bool is_displaying(const image_viewer_window& viewer, const QString& path)
            qgraphicsitem_cast<QGraphicsPixmapItem*>(items.first()) != nullptr;
 }
 
+jpeg_tiles_item* tiles_item(const image_viewer_window& viewer)
+{
+    for (auto* item : viewer.findChild<QGraphicsView*>()->scene()->items())
+    {
+        if (auto* tiles = dynamic_cast<jpeg_tiles_item*>(item)) { return tiles; }
+    }
+    return nullptr;
+}
+
+QSize base_size(const image_viewer_window& viewer)
+{
+    const auto items = viewer.findChild<QGraphicsView*>()->scene()->items();
+    const auto* item = items.isEmpty() ? nullptr : qgraphicsitem_cast<QGraphicsPixmapItem*>(items.last());
+    return item ? item->pixmap().size() : QSize();
+}
+
+bool tiles_supported(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) && jpeg_region_reader::supports(file);
+}
+
 bool is_showing_failure(const image_viewer_window& viewer)
 {
     const auto items = viewer.findChild<QGraphicsView*>()->scene()->items();
     const auto* text = items.size() == 1 ? qgraphicsitem_cast<QGraphicsTextItem*>(items.first()) : nullptr;
     return viewer.windowTitle() == "加载图片失败" && text != nullptr && text->toPlainText().startsWith("加载图片失败：") &&
            viewer.findChild<QLabel*>("status_image_info")->text().isEmpty();
+}
+
+void wait_for_decodes()
+{
+    QCoreApplication::processEvents();
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::processEvents();
+}
+
+// 不等真实时长，直接触发空闲释放。
+void release_idle_memory(const image_viewer_window& viewer)
+{
+    auto* timer = viewer.findChild<QTimer*>("cache_idle_timer");
+    QVERIFY(timer->isActive());
+    timer->start(0);
+    QTRY_VERIFY(!timer->isActive());
 }
 
 }    // namespace
@@ -102,6 +149,21 @@ class viewer_test : public QObject
     void jpeg_preview_preserves_size_and_detail();
     void jpeg_prefetch_tracks_navigation_and_zoom();
     void jpeg_resize_rechecks_file_version();
+    void jpeg_zoom_decodes_only_needed_detail();
+    void jpeg_fit_width_decodes_to_viewport();
+    void jpeg_detail_survives_rapid_changes();
+    void large_detail_reclaims_and_resumes_prefetch();
+    void jpeg_region_reader_matches_full_decode();
+    void jpeg_tiles_match_full_decode_data();
+    void jpeg_tiles_match_full_decode();
+    void jpeg_tiles_recheck_file_version();
+    void jpeg_region_reader_rejects_bad_requests();
+    void jpeg_tiles_stay_within_budget();
+    void jpeg_tiles_ignore_replaced_layer();
+    void jpeg_tiles_pause_while_minimized();
+    void jpeg_tiles_survive_viewer_destruction();
+    void preview_cache_makes_room_by_age();
+    void jpeg_revisit_reuses_reduced_frame();
     void wheel_turns_page_when_image_fits();
     void wheel_motion_is_local_to_the_image();
     void generated_file_sizes();
@@ -127,6 +189,11 @@ class viewer_test : public QObject
     void prefetch_respects_pixel_depth();
     void prefetch_rechecks_file();
     void close_discards_pending_prefetch();
+    void idle_release_keeps_neighbours();
+    void minimized_release_restores_prefetch();
+    void minimized_window_pauses_movie();
+    void minimized_window_keeps_finished_movie_stopped();
+    void minimized_window_pauses_slideshow();
     void failure_text_follows_theme();
     void broken_gif_reports_failure();
     void partial_gif_is_displayed();
@@ -142,6 +209,7 @@ class viewer_test : public QObject
    private:
     QString write_image(const QString& name, const QSize& size = QSize(40, 20)) const;
     QString write_file(const QString& name, const QByteArray& data) const;
+    QString write_pattern_jpeg(const QString& name, const QSize& size, bool progressive, int exif_orientation = 1) const;
 
     QTemporaryDir dir_;
     QVariant saved_interval_;
@@ -160,6 +228,24 @@ QString viewer_test::write_file(const QString& name, const QByteArray& data) con
 {
     QFile file(dir_.filePath(name));
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() ? file.fileName() : QString();
+}
+
+QString viewer_test::write_pattern_jpeg(const QString& name, const QSize& size, bool progressive, int exif_orientation) const
+{
+    QImage image(size, QImage::Format_RGB32);
+    for (int y = 0; y < size.height(); ++y)
+    {
+        auto* line = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < size.width(); ++x) { line[x] = qRgb(x * 255 / size.width(), (x / 37 + y / 53) % 5 * 50, y * 255 / size.height()); }
+    }
+    QByteArray data;
+    QBuffer buffer(&data);
+    QImageWriter writer(&buffer, "jpeg");
+    writer.setProgressiveScanWrite(progressive);
+    if (!writer.write(image)) { return {}; }
+    auto exif = QByteArray::fromHex("ffe1002245786966000049492a0008000000010012010300010000000100000000000000");
+    exif[28] = static_cast<char>(exif_orientation);
+    return write_file(name, data.insert(2, exif));
 }
 
 void viewer_test::initTestCase()
@@ -872,6 +958,105 @@ void viewer_test::close_discards_pending_prefetch()
     QTRY_VERIFY(is_displaying(viewer, paths[2]));
 }
 
+void viewer_test::idle_release_keeps_neighbours()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png"), write_image("c.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    wait_for_decodes();
+    release_idle_memory(viewer);
+
+    const pool_blocker pending;
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QVERIFY(is_displaying(viewer, paths[2]));
+    QTest::keyClick(&viewer, Qt::Key_Left);
+    QVERIFY(is_displaying(viewer, paths[1]));
+    QTest::keyClick(&viewer, Qt::Key_Left);
+    QVERIFY(is_displaying(viewer, paths[0]));
+}
+
+void viewer_test::minimized_release_restores_prefetch()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png"), write_image("c.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    wait_for_decodes();
+    const auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(viewer.findChild<QGraphicsView*>()->scene()->items().first());
+    const auto pixels = item->pixmap().toImage();
+
+    viewer.showMinimized();
+    release_idle_memory(viewer);
+    QVERIFY(is_displaying(viewer, paths[1]));
+    QCOMPARE(item->pixmap().toImage(), pixels);
+    viewer.showNormal();
+    wait_for_decodes();
+    {
+        const pool_blocker pending;
+        QTest::keyClick(&viewer, Qt::Key_Right);
+        QVERIFY(is_displaying(viewer, paths[2]));
+        QTest::keyClick(&viewer, Qt::Key_Home);
+        QVERIFY(!is_displaying(viewer, paths[0]));
+    }
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+}
+
+void viewer_test::minimized_window_pauses_movie()
+{
+    const auto path = write_file("loop.gif", animated_gif());
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list({path}, 0);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    const auto* movie = viewer.findChild<QMovie*>();
+    QCOMPARE(movie->state(), QMovie::Running);
+    viewer.showMinimized();
+    QCOMPARE(movie->state(), QMovie::Paused);
+    viewer.showNormal();
+    QCOMPARE(movie->state(), QMovie::Running);
+    QSignalSpy frames(movie, &QMovie::frameChanged);
+    QTRY_VERIFY(frames.count() >= 2);
+}
+
+void viewer_test::minimized_window_keeps_finished_movie_stopped()
+{
+    // 去掉循环扩展块后动画只播放一次。
+    constexpr int kLoopExtensionBytes = 19;
+    const auto path = write_file("once.gif", animated_gif().remove(kGifHeaderBytes, kLoopExtensionBytes));
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list({path}, 0);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    const auto* movie = viewer.findChild<QMovie*>();
+    QTRY_COMPARE(movie->state(), QMovie::NotRunning);
+    viewer.showMinimized();
+    viewer.showNormal();
+    QCOMPARE(movie->state(), QMovie::NotRunning);
+    QVERIFY(is_displaying(viewer, path));
+}
+
+void viewer_test::minimized_window_pauses_slideshow()
+{
+    const QStringList paths = {write_image("a.png"), write_image("b.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    viewer.showMinimized();
+    find_action(viewer, "幻灯片")->trigger();
+    QTest::qWait(300);
+    QCOMPARE(viewer.current_image_path(), paths[0]);
+    viewer.showNormal();
+    QTRY_COMPARE(viewer.current_image_path(), paths[1]);
+}
+
 void viewer_test::failure_text_follows_theme()
 {
     const QPalette saved = QApplication::palette();
@@ -1076,6 +1261,493 @@ void viewer_test::jpeg_resize_rechecks_file_version()
     QTRY_VERIFY(viewer.windowTitle().contains("160x90"));
     QCOMPARE(view->sceneRect().size().toSize(), QSize(160, 90));
     QCOMPARE(view->transform().m11(), 1.0);
+}
+
+void viewer_test::jpeg_zoom_decodes_only_needed_detail()
+{
+    QFile file(write_image("zoom.jpg", {4097, 2049}));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto orientation = QByteArray::fromHex("ffe1002245786966000049492a0008000000010012010300010000000600000000000000");
+    const auto path = write_file("zoom-portrait.jpg", file.readAll().insert(2, orientation));
+    const QSize size(2049, 4097);
+    image_viewer_window viewer;
+    viewer.resize(QSize(400, 500) / viewer.devicePixelRatioF());
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
+    QCOMPARE(item->pixmap().size(), size / 8);
+    QMetaObject::invokeMethod(&viewer, "rotate_right");
+    for (const int divisor : {4, 2, 1})
+    {
+        const QSize previous = item->pixmap().size();
+        QPointF center;
+        {
+            const pool_blocker pending;
+            while (previous.width() >= size.width() * view->transform().m11() * view->devicePixelRatioF())
+            {
+                QMetaObject::invokeMethod(&viewer, "zoom_in");
+            }
+            QCoreApplication::processEvents();
+            center = view->mapToScene(view->viewport()->rect().center());
+            QCOMPARE(item->pixmap().size(), previous);
+        }
+        const QSize expected(divisor == 1 ? size : QSize(4097 / divisor, 2049 / divisor).transposed());
+        QTRY_COMPARE(item->pixmap().size(), expected);
+        QCOMPARE(view->mapToScene(view->viewport()->rect().center()), center);
+        QCOMPARE(view->sceneRect().size().toSize(), size.transposed());
+        QCOMPARE(item->sceneBoundingRect().size().toSize(), size.transposed());
+    }
+    QCOMPARE(item->pixmap().toImage(), load_image_file(path).first);
+}
+
+void viewer_test::jpeg_fit_width_decodes_to_viewport()
+{
+    const auto path = write_image("column.jpg", {2000, 6000});
+    image_viewer_window viewer;
+    viewer.resize(QSize(460, 500) / viewer.devicePixelRatioF());
+    viewer.show();
+    QMetaObject::invokeMethod(&viewer, "set_fit_width_mode");
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
+    QCOMPARE(item->pixmap().size(), QSize(500, 1500));
+    QVERIFY(view->verticalScrollBar()->maximum() > 0);
+    viewer.resize(QSize(900, 500) / viewer.devicePixelRatioF());
+    QTRY_COMPARE(item->pixmap().size(), QSize(1000, 3000));
+    QCOMPARE(view->sceneRect().size().toSize(), QSize(2000, 6000));
+}
+
+void viewer_test::jpeg_detail_survives_rapid_changes()
+{
+    const QStringList paths = {write_image("quick-a.jpg", {4096, 2048}), write_image("quick-b.jpg", {4096, 2048})};
+    image_viewer_window viewer;
+    viewer.resize(500, 500);
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
+    {
+        // 排队中的中间档位不能盖住随后请求的原图。
+        const pool_blocker pending;
+        QMetaObject::invokeMethod(&viewer, "zoom_in");
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        QCOMPARE(view->transform().m11(), 1.0);
+    }
+    QTRY_COMPARE(item->pixmap().size(), QSize(4096, 2048));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    {
+        const pool_blocker pending;
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        QTest::keyClick(&viewer, Qt::Key_Left);
+    }
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(is_displaying(viewer, paths[0]));
+    {
+        const pool_blocker pending;
+        QMetaObject::invokeMethod(&viewer, "zoom_in");
+        QVERIFY(viewer.close());
+    }
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QCoreApplication::sendPostedEvents();
+    QVERIFY(view->scene()->items().isEmpty());
+}
+
+void viewer_test::large_detail_reclaims_and_resumes_prefetch()
+{
+    const QStringList paths = {write_image("start.png"), write_image("before.png"), write_image("huge.jpg", {8192, 5000}),
+                               write_image("next.jpg", {4096, 2048})};
+    const auto settle = []()
+    {
+        // 预取的完成回调可能再启动一次预取。
+        for (int i = 0; i < 3; ++i)
+        {
+            QCoreApplication::processEvents();
+            QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        }
+        QCoreApplication::processEvents();
+    };
+    QFile huge(paths[2]);
+    QVERIFY(huge.open(QIODevice::ReadOnly));
+    const bool tiled = jpeg_region_reader::supports(huge);
+    for (const bool keep_detail : {true, false})
+    {
+        image_viewer_window viewer;
+        viewer.resize(800, 600);
+        viewer.show();
+        viewer.open_from_list(paths, 0);
+        QTRY_VERIFY(is_displaying(viewer, paths[0]));
+        QTest::keyClick(&viewer, Qt::Key_Right);
+        QTRY_VERIFY(is_displaying(viewer, paths[1]));
+        settle();
+        auto* view = viewer.findChild<QGraphicsView*>();
+        {
+            const pool_blocker pending;
+            QTest::keyClick(&viewer, Qt::Key_Right);
+            QVERIFY(is_displaying(viewer, paths[2]));
+            QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+            if (!keep_detail) { QTest::mouseDClick(view->viewport(), Qt::LeftButton); }
+        }
+        settle();
+        const auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().last());
+        QCOMPARE(item->pixmap().size() == QSize(8192, 5000), keep_detail && !tiled);
+        {
+            const pool_blocker pending;
+            QTest::keyClick(&viewer, Qt::Key_Right);
+            // 整幅原图占满预算时放弃预取，取消放大后重新预取；分块显示不占满预算。
+            QCOMPARE(is_displaying(viewer, paths[3]), !keep_detail || tiled);
+        }
+        QTRY_VERIFY(is_displaying(viewer, paths[3]));
+    }
+}
+
+void viewer_test::jpeg_region_reader_matches_full_decode()
+{
+    const auto path = write_pattern_jpeg("region.jpg", {1203, 1501}, false);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    if (!jpeg_region_reader::supports(file)) { QSKIP("未启用 libjpeg-turbo"); }
+    QVERIFY(file.seek(0));
+    const auto data = file.readAll();
+    const auto full = load_image_file(path).first.convertToFormat(QImage::Format_RGB32);
+    jpeg_region_reader reader(data, 1);
+    QCOMPARE(reader.size(), full.size());
+    QVERIFY(reader.skip(777));
+    QList<QImage> tiles = {QImage(200, 300, QImage::Format_RGB32), QImage(91, 300, QImage::Format_RGB32)};
+    QVERIFY(reader.read(tiles, {13, 1112}));
+    QCOMPARE(reader.row(), 1077);
+    QCOMPARE(tiles[0], full.copy(13, 777, 200, 300));
+    QCOMPARE(tiles[1], full.copy(1112, 777, 91, 300));
+    QVERIFY(!jpeg_region_reader(data.left(100), 1).is_valid());
+    QFile progressive(write_pattern_jpeg("region-progressive.jpg", {64, 64}, true));
+    QVERIFY(progressive.open(QIODevice::ReadOnly));
+    QVERIFY(!jpeg_region_reader::supports(progressive));
+}
+
+void viewer_test::jpeg_tiles_match_full_decode_data()
+{
+    QTest::addColumn<int>("exif_orientation");
+    for (int value = 1; value <= 8; ++value) { QTest::addRow("%d", value) << value; }
+}
+
+void viewer_test::jpeg_tiles_match_full_decode()
+{
+    QFETCH(int, exif_orientation);
+    const auto path = write_pattern_jpeg("tiles.jpg", {6007, 3001}, false, exif_orientation);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    if (!jpeg_region_reader::supports(file)) { QSKIP("未启用 libjpeg-turbo"); }
+    image_viewer_window viewer;
+    viewer.resize(QSize(700, 600) / viewer.devicePixelRatioF());
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    const auto tiles = [&viewer]() { return tiles_item(viewer); };
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    QCOMPARE(view->transform().m11(), 1.0);
+    const auto full = load_image_file(path).first.convertToFormat(QImage::Format_RGB32);
+    QCOMPARE(view->sceneRect().size().toSize(), full.size());
+    for (const double position : {0.5, 1.0, 0.0})
+    {
+        for (auto* bar : {view->horizontalScrollBar(), view->verticalScrollBar()}) { bar->setValue(qRound(bar->maximum() * position)); }
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(tiles() && tiles()->is_complete());
+        QVERIFY(tiles()->tile_bytes() < full.sizeInBytes());
+        const auto shown = view->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const int ratio = qRound(view->devicePixelRatioF());
+        if (view->devicePixelRatioF() == ratio)
+        {
+            const auto expected = full.copy(QRect(view->mapToScene(QPoint()).toPoint(), view->viewport()->size()));
+            QCOMPARE(shown.size(), expected.size() * ratio);
+            // 整数倍屏幕上每个原图像素都应完整占据一格。
+            for (int y = 0; y < shown.height(); ++y)
+            {
+                for (int x = 0; x < shown.width(); ++x)
+                {
+                    if (shown.pixel(x, y) != expected.pixel(x / ratio, y / ratio)) { QFAIL(qPrintable(QString("像素不同 %1,%2").arg(x).arg(y))); }
+                }
+            }
+        }
+    }
+    // 回到适应窗口后底图足够清晰，不再保留图块。
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    QVERIFY(!tiles());
+    QVERIFY(is_displaying(viewer, path));
+}
+
+void viewer_test::jpeg_tiles_recheck_file_version()
+{
+    const auto path = write_pattern_jpeg("tiles-changed.jpg", {6007, 3001}, false);
+    image_viewer_window viewer;
+    viewer.resize(700, 600);
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    QCOMPARE(write_image("tiles-changed.jpg", {160, 90}), path);
+    QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    QTRY_VERIFY(viewer.windowTitle().contains("160x90"));
+    QCOMPARE(view->sceneRect().size().toSize(), QSize(160, 90));
+}
+
+void viewer_test::jpeg_region_reader_rejects_bad_requests()
+{
+    const auto path = write_pattern_jpeg("bounds.jpg", {640, 480}, false);
+    if (!tiles_supported(path)) { QSKIP("未启用 libjpeg-turbo"); }
+    std::atomic<bool> stopped = false;
+    const auto bytes = QFileInfo(path).size();
+    const auto data = jpeg_region_reader::load(path, bytes, stopped);
+    QCOMPARE(data.size(), bytes);
+    QVERIFY(jpeg_region_reader::load(path, bytes - 1, stopped).isEmpty());
+    QVERIFY(jpeg_region_reader::load(path, bytes + 1, stopped).isEmpty());
+    QVERIFY(jpeg_region_reader::load(dir_.filePath("missing.jpg"), bytes, stopped).isEmpty());
+    stopped = true;
+    QVERIFY(jpeg_region_reader::load(path, bytes, stopped).isEmpty());
+    stopped = false;
+
+    jpeg_region_reader reader(data, 1);
+    QVERIFY(!reader.skip(-1));
+    QVERIFY(!reader.skip(481));
+    QVERIFY(reader.skip(470));
+    QList<QImage> tall = {QImage(64, 11, QImage::Format_RGB32)};
+    QVERIFY(!reader.read(tall, {0}));
+    QList<QImage> tiles = {QImage(64, 10, QImage::Format_RGB32)};
+    QVERIFY(!reader.read(tiles, {577}));
+    QVERIFY(!reader.read(tiles, {-1}));
+    QVERIFY(!reader.read(tiles, {}));
+    QCOMPARE(reader.row(), 470);
+    QVERIFY(reader.read(tiles, {576}));
+    QVERIFY(!reader.skip(1));
+
+    // 稀疏扩展到上限之外，不需要真的写入这么多数据。
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.resize(jpeg_region_reader::kMaxFileBytes + 1));
+    QVERIFY(!jpeg_region_reader::supports(file));
+    QVERIFY(jpeg_region_reader::load(path, file.size(), stopped).isEmpty());
+}
+
+void viewer_test::jpeg_tiles_stay_within_budget()
+{
+    const QSize size(8192, 5000);
+    const auto path = write_image("budget.jpg", size);
+    if (!tiles_supported(path)) { QSKIP("未启用 libjpeg-turbo"); }
+    {
+        jpeg_tiles_item item(path, image_version::read(path), size, {});
+        QSignalSpy failures(&item, &jpeg_tiles_item::decode_failed);
+        const auto check = [&item](const QRectF& area, int divisor)
+        {
+            QVERIFY(item.show_region(area, divisor));
+            QTRY_VERIFY(item.is_complete());
+            wait_for_decodes();
+            QVERIFY(item.tile_bytes() <= jpeg_tiles_item::kMaxTileBytes);
+        };
+        check(QRectF(QPointF(), size), 2);
+        // 两层叠加、单层可见范围超过常规缓存。
+        check({0, 0, 4400, 4400}, 1);
+        check({2570, 520, 4000, 4000}, 1);
+        for (int y = 4000; y >= 0; y -= 500) { check({0, qreal(y), 1200, 800}, 1); }
+        QVERIFY(!item.show_region(QRectF(QPointF(), size), 1));
+        QVERIFY(item.tile_bytes() <= jpeg_tiles_item::kMaxTileBytes);
+        QVERIFY(failures.isEmpty());
+    }
+    // 视口装不进预算时改用整图，之后滚动不再切回图块。
+    image_viewer_window viewer;
+    viewer.resize(QSize(6000, 4900) / viewer.devicePixelRatioF());
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    auto* view = viewer.findChild<QGraphicsView*>();
+    view->scale(1.0 / view->transform().m11() / view->devicePixelRatioF(), 1.0 / view->transform().m11() / view->devicePixelRatioF());
+    QMetaObject::invokeMethod(&viewer, "zoom_in");
+    QTRY_COMPARE(base_size(viewer), size);
+    view->horizontalScrollBar()->setValue(0);
+    wait_for_decodes();
+    QVERIFY(is_displaying(viewer, path));
+}
+
+void viewer_test::jpeg_tiles_ignore_replaced_layer()
+{
+    const QStringList paths = {write_pattern_jpeg("layer-a.jpg", {6007, 3001}, false), write_pattern_jpeg("layer-b.jpg", {6007, 3001}, false)};
+    if (!tiles_supported(paths[0])) { QSKIP("未启用 libjpeg-turbo"); }
+    image_viewer_window viewer;
+    viewer.resize(700, 600);
+    viewer.show();
+    auto* view = viewer.findChild<QGraphicsView*>();
+    for (const int index : {1, 0})
+    {
+        viewer.open_from_list(paths, index);
+        QTRY_VERIFY(is_displaying(viewer, paths[index]));
+        wait_for_decodes();
+    }
+    for (const auto* signal : {"decode_failed", "source_changed"})
+    {
+        viewer.open_from_list(paths, 0);
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        QVERIFY(tiles_item(viewer));
+        // 旧图层的信号已排队，切图后才送达。
+        QVERIFY(QMetaObject::invokeMethod(tiles_item(viewer), signal));
+        viewer.open_from_list(paths, 1);
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        const QPointer<jpeg_tiles_item> current = tiles_item(viewer);
+        QVERIFY(current);
+        QTRY_VERIFY(current && current->is_complete());
+        QCOMPARE(tiles_item(viewer), current.data());
+        QCOMPARE(viewer.current_image_index(), 1);
+    }
+    // 当前图层失败时退回整图。
+    QVERIFY(QMetaObject::invokeMethod(tiles_item(viewer), "decode_failed"));
+    QTRY_COMPARE(base_size(viewer), QSize(6007, 3001));
+    QVERIFY(is_displaying(viewer, paths[1]));
+}
+
+void viewer_test::jpeg_tiles_pause_while_minimized()
+{
+    const auto path = write_pattern_jpeg("tiles-minimized.jpg", {6007, 3001}, false);
+    if (!tiles_supported(path)) { QSKIP("未启用 libjpeg-turbo"); }
+    image_viewer_window viewer;
+    viewer.resize(700, 600);
+    viewer.show();
+    viewer.set_image_path(path);
+    QTRY_VERIFY(is_displaying(viewer, path));
+    wait_for_decodes();
+    auto* view = viewer.findChild<QGraphicsView*>();
+    {
+        const pool_blocker pending;
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        viewer.showMinimized();
+    }
+    wait_for_decodes();
+    QVERIFY(tiles_item(viewer));
+    QCOMPARE(tiles_item(viewer)->tile_bytes(), 0);
+    release_idle_memory(viewer);
+    QVERIFY(!tiles_item(viewer));
+    viewer.showNormal();
+    QTRY_VERIFY(tiles_item(viewer) && tiles_item(viewer)->is_complete());
+    QCOMPARE(view->transform().m11(), 1.0);
+    QVERIFY(viewer.close());
+    QVERIFY(!tiles_item(viewer));
+}
+
+void viewer_test::jpeg_tiles_survive_viewer_destruction()
+{
+    const auto path = write_pattern_jpeg("tiles-destroyed.jpg", {6007, 3001}, false);
+    if (!tiles_supported(path)) { QSKIP("未启用 libjpeg-turbo"); }
+    // 分别在解码排队、解码完成但结果未送达、图块已显示时销毁；滚动位置非零，销毁视图会触发滚动信号。
+    for (const int stage : {0, 1, 2})
+    {
+        auto viewer = std::make_unique<image_viewer_window>();
+        viewer->resize(700, 600);
+        viewer->show();
+        viewer->set_image_path(path);
+        QTRY_VERIFY(is_displaying(*viewer, path));
+        wait_for_decodes();
+        auto* view = viewer->findChild<QGraphicsView*>();
+        pool_blocker pending;
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
+        QCoreApplication::processEvents();
+        QVERIFY(tiles_item(*viewer));
+        if (stage > 0)
+        {
+            pending.unblock();
+            QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        }
+        if (stage > 1) { QTRY_VERIFY(tiles_item(*viewer)->is_complete()); }
+        viewer.reset();
+        pending.unblock();
+        wait_for_decodes();
+    }
+}
+
+void viewer_test::preview_cache_makes_room_by_age()
+{
+    preview_cache cache(100 * 1024);
+    QStringList paths;
+    for (const auto* name : {"old.png", "recent.png"})
+    {
+        preview_result result(write_image(name, {100, 100}));
+        result.image = load_image_file(result.source.filePath()).first;
+        paths.append(result.source.filePath());
+        cache.insert_decoded(preview_frame(std::move(result)));
+    }
+    cache.make_room(50 * 1024);
+    QVERIFY(!cache.contains(paths[0]));
+    QVERIFY(cache.contains(paths[1]));
+    preview_result result(paths[0]);
+    result.image = load_image_file(paths[0]).first;
+    cache.insert_decoded(preview_frame(std::move(result)));
+    QVERIFY(cache.contains(paths[0]) && cache.contains(paths[1]));
+    cache.make_room(200 * 1024);
+    QVERIFY(!cache.contains(paths[0]) && !cache.contains(paths[1]));
+}
+
+void viewer_test::jpeg_revisit_reuses_reduced_frame()
+{
+    const QStringList paths = {write_image("revisit-a.jpg", {4096, 2048}), write_image("revisit-b.jpg", {4096, 2048}),
+                               write_image("revisit-c.jpg", {4096, 2048})};
+    image_viewer_window viewer;
+    viewer.resize(QSize(500, 500) / viewer.devicePixelRatioF());
+    viewer.show();
+    auto* view = viewer.findChild<QGraphicsView*>();
+    const auto item = [view]() { return qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first()); };
+    const auto settle = []()
+    {
+        QCoreApplication::processEvents();
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QCoreApplication::processEvents();
+    };
+    for (const auto& path : paths)
+    {
+        viewer.open_from_list(paths, paths.indexOf(path));
+        QTRY_VERIFY(is_displaying(viewer, path));
+        settle();
+        QMetaObject::invokeMethod(&viewer, "rotate_right");
+        QCOMPARE(view->sceneRect().size().toSize(), QSize(2048, 4096));
+    }
+    {
+        const pool_blocker pending;
+        viewer.open_from_list(paths, 0);
+        QVERIFY(is_displaying(viewer, paths[0]));
+        QCOMPARE(view->sceneRect().size().toSize(), QSize(4096, 2048));
+        QVERIFY(item()->pixmap().width() < 4096);
+        // 复用的分级帧仍要能升级到原图。
+        QTest::mouseDClick(view->viewport(), Qt::LeftButton);
+    }
+    QTRY_COMPARE(item()->pixmap().size(), QSize(4096, 2048));
+    QCOMPARE(item()->pixmap().toImage(), load_image_file(paths[0]).first);
+    settle();
+
+    QCOMPARE(write_image("revisit-b.jpg", {160, 90}), paths[1]);
+    viewer.open_from_list(paths, 1);
+    QTRY_VERIFY(viewer.windowTitle().contains("160x90"));
+
+    // 原始大小模式不能拿分级帧充当原图。
+    for (auto* action : viewer.findChildren<QAction*>())
+    {
+        if (action->isCheckable() && action->data().isValid() &&
+            action->data().toInt() == static_cast<int>(image_viewer_window::view_mode::actual_size) &&
+            action->actionGroup() && action->actionGroup()->actions().size() == 3)
+        {
+            action->trigger();
+        }
+    }
+    {
+        const pool_blocker pending;
+        viewer.open_from_list(paths, 2);
+        QVERIFY(!is_displaying(viewer, paths[2]));
+    }
+    QTRY_VERIFY(is_displaying(viewer, paths[2]));
+    QCOMPARE(item()->pixmap().size(), QSize(4096, 2048));
 }
 
 void viewer_test::double_click_toggles_actual_size()

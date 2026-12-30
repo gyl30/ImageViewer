@@ -13,8 +13,18 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <atomic>
 #include <functional>
+#include <thread>
+#include <vector>
+#ifdef Q_OS_UNIX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#include <QLockFile>
 #include "file_scanner.h"
+#include "image_size_store.h"
 #include "test_main.h"
 #include "waterfall_item.h"
 #include "waterfall_scene.h"
@@ -108,6 +118,12 @@ class gallery_test : public QObject
    private slots:
     void scan_keeps_sizes_in_sorted_order();
     void scan_orders_duplicate_names_across_batches();
+    void scan_reuses_only_unchanged_sizes();
+    void scan_selects_visible_images_by_suffix();
+    void saved_sizes_survive_restart();
+    void small_folder_skips_large_store();
+    void saved_sizes_reject_damage();
+    void saved_sizes_merge_between_instances();
     void scroll_burst_loads_only_final_viewport();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
@@ -245,6 +261,408 @@ void gallery_test::scan_orders_duplicate_names_across_batches()
             QCOMPARE(actual, expected);
         }
     }
+}
+
+void gallery_test::scan_reuses_only_unchanged_sizes()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("只有 Unix 平台复用已读取的尺寸");
+#else
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto save = [&](const QString& name, const QSize& size)
+    {
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        return image.save(directory.filePath(name));
+    };
+    for (const char* name : {"deleted.bmp", "kept.bmp", "locked.bmp", "replaced.bmp", "rewritten.bmp"})
+    {
+        QVERIFY(save(name, {8, 4}));
+    }
+    // 该时间换算成纳秒会超出 64 位范围，未来的时间也不能视为已稳定。
+    QVERIFY(save("future.bmp", {2, 3}));
+    constexpr time_t kYear2300 = 10413792000;
+    const timespec future[] = {{kYear2300, 0}, {kYear2300, 0}};
+    QCOMPARE(utimensat(AT_FDCWD, QFile::encodeName(directory.filePath("future.bmp")).constData(), future, 0), 0);
+
+    file_scanner scanner;
+    QMap<QString, QSize> actual;
+    connect(&scanner, &file_scanner::images_scanned_batch, this, [&](const QList<image_meta>& batch)
+    {
+        for (const auto& image : batch) { actual.insert(QFileInfo(image.path).fileName(), image.original_size); }
+    });
+    const auto scan = [&](int mode)
+    {
+        actual.clear();
+        scanner.start_scan(directory.path(), scanner.stop_scan(), mode, false);
+    };
+    scan(0);
+    QCOMPARE(actual.size(), 6);
+    // 刚写过的文件可能在时间精度内再次变化，不应记住。
+    QVERIFY(scanner.known_sizes_.isEmpty());
+    QTest::qWait(2100);
+    // 中途取消时已读到的尺寸仍可供下次使用，但不报告完成。
+    QSignalSpy finished(&scanner, &file_scanner::scan_finished);
+    const auto cancelled_scan = [&]()
+    {
+        const auto cancel = connect(&scanner, &file_scanner::images_scanned_batch, this, [&]() { scanner.stop_scan(); });
+        scan(0);
+        disconnect(cancel);
+    };
+    cancelled_scan();
+    QVERIFY(finished.isEmpty());
+    QCOMPARE(scanner.known_sizes_.size(), 5);
+    const auto known_keys = [&]()
+    {
+        const auto keys = scanner.known_sizes_.keys();
+        return QSet<quint64>(keys.cbegin(), keys.cend());
+    };
+    const auto key_of = [&](const QString& name) { return file_scanner::path_key(directory.filePath(name)); };
+    const auto remembered = known_keys();
+    QVERIFY(remembered.contains(key_of("kept.bmp")));
+    QVERIFY(!remembered.contains(key_of("future.bmp")));
+
+    // 有余量时保留其他目录的记录，切换回去无需重读。
+    QTemporaryDir other;
+    QVERIFY(other.isValid());
+    scanner.start_scan(other.path(), scanner.stop_scan(), 0, false);
+    QCOMPARE(known_keys(), remembered);
+
+    // 已满时，取消不清理旧记录；完整扫描才让本次没有扫描到的记录让位。
+    scanner.known_sizes_.remove(key_of("kept.bmp"));
+    for (int i = 0; scanner.known_sizes_.size() < file_scanner::kMaxKnownSizes; ++i)
+    {
+        scanner.known_sizes_.insert(file_scanner::path_key(image_path(i)), {});
+    }
+    const auto full = known_keys();
+    cancelled_scan();
+    QCOMPARE(known_keys(), full);
+    scan(0);
+    QCOMPARE(known_keys(), remembered);
+
+    // 换成文件里不存在的尺寸，才能区分复用与重新读取。
+    const QSize marker(77, 55);
+    for (auto& known : scanner.known_sizes_) { known.size = marker; }
+
+    // 字节数和修改时间都不变，只有变更时间能反映这次覆盖。
+    const auto rewritten = directory.filePath("rewritten.bmp");
+    const QFileInfo before(rewritten);
+    const auto modified = before.lastModified();
+    const auto bytes = before.size();
+    QVERIFY(save("rewritten.bmp", {4, 8}));
+    QFile file(rewritten);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    file.close();
+    QCOMPARE(QFileInfo(rewritten).size(), bytes);
+    QCOMPARE(QFileInfo(rewritten).lastModified(), modified);
+
+    QVERIFY(save("added.bmp", {3, 5}));
+    QVERIFY(QFile::remove(directory.filePath("deleted.bmp")));
+    QVERIFY(save("source.bmp", {6, 9}));
+    QVERIFY(QFile::remove(directory.filePath("replaced.bmp")));
+    QVERIFY(QFile::rename(directory.filePath("source.bmp"), directory.filePath("replaced.bmp")));
+    QVERIFY(QFile::setPermissions(directory.filePath("locked.bmp"), {}));
+    QMap<QString, QSize> expected{{"added.bmp", {3, 5}}, {"future.bmp", {2, 3}}, {"kept.bmp", marker},
+                                   {"replaced.bmp", {6, 9}}, {"rewritten.bmp", {4, 8}}};
+    // 以 root 运行时权限不生效，文件仍会重新读取。
+    if (QFile(directory.filePath("locked.bmp")).open(QIODevice::ReadOnly)) { expected.insert("locked.bmp", {8, 4}); }
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        scan(mode);
+        QCOMPARE(actual, expected);
+    }
+
+    // 路径哈希相同但并非同一文件时不能复用；同一文件的其他硬链接各自读取。
+    QVERIFY(scanner.known_sizes_.contains(key_of("kept.bmp")));
+    QCOMPARE(link(QFile::encodeName(directory.filePath("replaced.bmp")).constData(),
+                  QFile::encodeName(directory.filePath("linked.bmp")).constData()), 0);
+    scanner.known_sizes_.insert(key_of("linked.bmp"), scanner.known_sizes_.value(key_of("kept.bmp")));
+    scan(0);
+    QCOMPARE(actual.value("kept.bmp"), marker);
+    QCOMPARE(actual.value("linked.bmp"), QSize(6, 9));
+#endif
+}
+
+void gallery_test::scan_selects_visible_images_by_suffix()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QDir root(directory.path());
+    QVERIFY(root.mkpath("album.png"));
+    QVERIFY(root.mkpath(".hidden"));
+    QImage image(3, 2, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    const QStringList expected{"1.BMP", "2.Jpeg", "3.jpg", "4.PNG", "5.gif", "6.webp", "album.png/7.a.png"};
+    QStringList names = expected;
+    names << "8png" << "9.png.txt" << "10.png~" << "11.tiff";
+#ifndef Q_OS_WIN
+    names << ".12.png" << ".hidden/13.png";
+#endif
+    for (const auto& name : names) { QVERIFY(image.save(root.filePath(name), "PNG")); }
+
+    file_scanner scanner;
+    QStringList actual;
+    connect(&scanner, &file_scanner::images_scanned_batch, this, [&](const QList<image_meta>& batch)
+    {
+        for (const auto& item : batch) { actual.append(root.relativeFilePath(item.path)); }
+    });
+    scanner.start_scan(root.path(), scanner.stop_scan(), 0, false);
+    QCOMPARE(actual, expected);
+}
+
+void gallery_test::saved_sizes_survive_restart()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("只有 Unix 平台复用已读取的尺寸");
+#else
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("a.bmp");
+    QImage image(8, 4, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QVERIFY(image.save(path));
+    QVERIFY(image.save(directory.filePath("b.bmp")));
+    QTest::qWait(2100);
+    const auto store = directory.filePath("cache/sizes.bin");
+    const QSize marker(77, 55);
+    // 每次使用新的扫描器，相当于重启。
+    const auto scan = [&](QMap<QString, QSize>& sizes, bool cancel = false)
+    {
+        file_scanner scanner(store);
+        connect(&scanner, &file_scanner::images_scanned_batch, &scanner, [&](const QList<image_meta>& batch)
+        {
+            for (const auto& item : batch) { sizes.insert(QFileInfo(item.path).fileName(), item.original_size); }
+            if (cancel) { scanner.stop_scan(); }
+        });
+        scanner.start_scan(directory.path(), scanner.stop_scan(), 0, false);
+    };
+    QMap<QString, QSize> actual;
+    scan(actual, true);
+    QVERIFY(!QFileInfo::exists(store));
+    scan(actual);
+    QCOMPARE(QFile::permissions(store) & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther),
+             QFile::Permissions());
+
+    // 换成文件里不存在的尺寸，才能区分复用与重新读取。
+    const auto mark = [&]()
+    {
+        auto sizes = image_size_store(store).load(100);
+        for (auto& known : sizes) { known.size = marker; }
+        return sizes.size() == 2 && image_size_store(store).save(sizes, 100, []() { return false; });
+    };
+    QVERIFY(mark());
+    scan(actual);
+    QCOMPARE(actual, (QMap<QString, QSize>{{"a.bmp", marker}, {"b.bmp", marker}}));
+
+    // 大小和修改时间都不变的覆盖也要重新读取。
+    const auto modified = QFileInfo(path).lastModified();
+    QVERIFY(QImage(4, 8, QImage::Format_RGB32).save(path));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadWrite));
+    QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    file.close();
+    scan(actual);
+    QCOMPARE(actual, (QMap<QString, QSize>{{"a.bmp", {4, 8}}, {"b.bmp", marker}}));
+
+    // 清空同时作用于内存和磁盘，且旧记录不会再写回。
+    QTest::qWait(2100);
+    file_scanner scanner(store);
+    scanner.start_scan(directory.path(), scanner.stop_scan(), 0, false);
+    QVERIFY(!scanner.known_sizes_.isEmpty());
+    scanner.clear_known_sizes();
+    QVERIFY(scanner.known_sizes_.isEmpty());
+    QVERIFY(!QFileInfo::exists(store));
+    scan(actual);
+    QCOMPARE(actual, (QMap<QString, QSize>{{"a.bmp", {4, 8}}, {"b.bmp", {8, 4}}}));
+#endif
+}
+
+void gallery_test::small_folder_skips_large_store()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("只有 Unix 平台复用已读取的尺寸");
+#else
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QDir root(directory.path());
+    QVERIFY(root.mkpath("small") && root.mkpath("large"));
+    const auto small = root.filePath("small/a.bmp");
+    const auto large = root.filePath("large/b.bmp");
+    QImage image(8, 4, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QVERIFY(image.save(small) && image.save(large));
+    // 只用来增加图片数，读不出尺寸。
+    for (qsizetype i = 0; i < file_scanner::kMinCountedImages; ++i)
+    {
+        QFile file(root.filePath(QString("large/%1.png").arg(i)));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+    }
+    QTest::qWait(2100);
+
+    const QSize actual_size(8, 4);
+    const QSize marker(77, 55);
+    const auto small_key = file_scanner::path_key(small);
+    const auto large_key = file_scanner::path_key(large);
+    const auto never = []() { return false; };
+    const auto store_path = root.filePath("sizes.bin");
+    const image_size_store store(store_path);
+    const auto scan = [&](file_scanner& scanner, const QString& name)
+    {
+        QSize size;
+        const auto connection = connect(&scanner, &file_scanner::images_scanned_batch, this,
+                                        [&](const QList<image_meta>& batch) { size = batch.first().original_size; });
+        scanner.start_scan(root.filePath(name), scanner.stop_scan(), 0, false);
+        disconnect(connection);
+        return size;
+    };
+
+    // 磁盘上两张图片的记录都换成文件里不存在的尺寸，再用其他图库的记录填到刚好可以载入。
+    {
+        file_scanner scanner;
+        QCOMPARE(scan(scanner, "small"), actual_size);
+        QCOMPARE(scan(scanner, "large"), actual_size);
+        auto sizes = scanner.known_sizes_;
+        QCOMPARE(sizes.size(), 2);
+        for (auto& known : sizes) { known.size = marker; }
+        constexpr auto kLoadable = file_scanner::kMinCountedImages * file_scanner::kMaxRecordsPerImage;
+        for (quint64 key = 1; sizes.size() < kLoadable; ++key) { sizes.insert(key, {{}, {1, 1}}); }
+        QVERIFY(store.save(sizes, file_scanner::kMaxKnownSizes, never));
+        file_scanner restarted(store_path);
+        QCOMPARE(scan(restarted, "small"), marker);
+        quint64 extra = 1;
+        while (sizes.contains(extra)) { ++extra; }
+        sizes.insert(extra, {{}, {1, 1}});
+        QVERIFY(store.save(sizes, file_scanner::kMaxKnownSizes, never));
+    }
+    QFile file(store_path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto saved = file.readAll();
+    file.close();
+    const auto records = store.record_count(file_scanner::kMaxKnownSizes);
+
+    // 小图库不载入也不重写，但同一进程内仍然复用。
+    file_scanner scanner(store_path);
+    QCOMPARE(scan(scanner, "small"), actual_size);
+    QCOMPARE(scanner.known_sizes_.size(), 1);
+    scanner.known_sizes_[small_key].size = {5, 6};
+    QCOMPARE(scan(scanner, "small"), QSize(5, 6));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), saved);
+    file.close();
+
+    // 切到大图库时载入；本进程的记录不被旧记录覆盖，并一起写回。
+    QCOMPARE(scan(scanner, "large"), marker);
+    QCOMPARE(scanner.known_sizes_.size(), records);
+    const auto merged = store.load(file_scanner::kMaxKnownSizes);
+    QCOMPARE(merged.size(), records);
+    QCOMPARE(merged.value(small_key).size, QSize(5, 6));
+    QCOMPARE(merged.value(large_key).size, marker);
+
+    // 未载入时清空，之后即使旧文件重新出现也不读回。
+    file_scanner cleared(store_path);
+    QCOMPARE(scan(cleared, "small"), actual_size);
+    cleared.clear_known_sizes();
+    QVERIFY(!QFileInfo::exists(store_path));
+    QVERIFY(store.save(merged, file_scanner::kMaxKnownSizes, never));
+    QCOMPARE(scan(cleared, "large"), actual_size);
+
+    // 枚举途中取消不影响之后载入。
+    QVERIFY(store.save(merged, file_scanner::kMaxKnownSizes, never));
+    file_scanner cancelled(store_path);
+    const auto session = cancelled.stop_scan();
+    std::thread stopper([&]() { cancelled.stop_scan(); });
+    cancelled.start_scan(root.filePath("large"), session, 0, false);
+    stopper.join();
+    QCOMPARE(scan(cancelled, "large"), marker);
+#endif
+}
+
+void gallery_test::saved_sizes_reject_damage()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("sizes.bin");
+    const image_size_store store(path);
+    const auto never = []() { return false; };
+    file_stamp stamp;
+    stamp.bytes = 1;
+    const QHash<quint64, known_size> sizes{{1, {stamp, {2, 3}}}, {2, {stamp, {4, 5}}}};
+    QVERIFY(store.save(sizes, 10, never));
+    QCOMPARE(store.load(10).value(2).size, QSize(4, 5));
+    QVERIFY(store.load(1).isEmpty());
+
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto valid = file.readAll();
+    file.close();
+    QList<QByteArray> damaged{{}, valid.first(5), valid.chopped(1), valid + 'x', QByteArray(valid.size(), char(0xff))};
+    for (qsizetype i = 0; i < valid.size(); ++i)
+    {
+        damaged.append(valid);
+        damaged.last()[i] = static_cast<char>(damaged.last()[i] ^ 0x10);
+    }
+    for (const auto& data : damaged)
+    {
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(data), data.size());
+        file.close();
+        QVERIFY(store.load(10).isEmpty());
+    }
+    QVERIFY(store.save(sizes, 10, never));
+    QCOMPARE(store.load(10).size(), 2);
+
+    // 路径为空、被目录占用或目录无法创建时只是不保存。
+    QVERIFY(!image_size_store({}).save(sizes, 10, never));
+    image_size_store({}).clear();
+    QVERIFY(QDir(directory.path()).mkdir("taken"));
+    const image_size_store taken(directory.filePath("taken"));
+    QVERIFY(!taken.save(sizes, 10, never));
+    QVERIFY(taken.load(10).isEmpty());
+    taken.clear();
+    QVERIFY(QFileInfo(directory.filePath("taken")).isDir());
+    QVERIFY(!image_size_store(path + "/nested/sizes.bin").save(sizes, 10, never));
+}
+
+void gallery_test::saved_sizes_merge_between_instances()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("sizes.bin");
+    const image_size_store store(path);
+    const auto never = []() { return false; };
+    file_stamp stamp;
+    stamp.bytes = 1;
+    std::vector<std::thread> writers;
+    std::atomic<int> saved{0};
+    for (quint64 i = 0; i < 8; ++i)
+    {
+        writers.emplace_back([&, i]()
+        {
+            const QHash<quint64, known_size> sizes{{i, {stamp, QSize(static_cast<int>(i) + 1, 1)}}};
+            saved += image_size_store(path).save(sizes, 100, never) ? 1 : 0;
+        });
+    }
+    for (auto& writer : writers) { writer.join(); }
+    const auto merged = store.load(100);
+    QCOMPARE(merged.size(), saved.load());
+    QVERIFY(!merged.isEmpty());
+    for (auto it = merged.cbegin(); it != merged.cend(); ++it) { QCOMPARE(it->size.width(), static_cast<int>(it.key()) + 1); }
+
+    // 名额不足时本实例的记录优先。
+    QVERIFY(store.save({{100, {stamp, {9, 9}}}}, 2, never));
+    QVERIFY(store.load(100).contains(100));
+
+    // 其他实例占用时，切换文件夹或退出可立即放弃等待，原文件不变。
+    QLockFile lock(path + ".lock");
+    QVERIFY(lock.lock());
+    const auto before = store.load(100).size();
+    QElapsedTimer timer;
+    timer.start();
+    QVERIFY(!store.save({{200, {stamp, {9, 9}}}}, 100, []() { return true; }));
+    QVERIFY(timer.elapsed() < 500);
+    QCOMPARE(store.load(100).size(), before);
 }
 
 void gallery_test::scroll_burst_loads_only_final_viewport()

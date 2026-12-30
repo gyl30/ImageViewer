@@ -4,7 +4,6 @@
 #include <QObject>
 #include <QImage>
 #include <QCache>
-#include <QFuture>
 #include <QHash>
 #include <QThreadPool>
 #include <QList>
@@ -13,6 +12,7 @@
 #include <QString>
 #include <atomic>
 #include "common_types.h"
+#include "thumbnail_disk_cache.h"
 
 class image_loader : public QObject
 {
@@ -39,24 +39,38 @@ class image_loader : public QObject
     void thumbnail_loaded(quint64 id, QString path, QImage image, int session_id, thumbnail_source source, image_version version = {});
 
    private:
+    struct decode_job
+    {
+        load_task task;
+        image_version version;
+        QString cache_key;
+        qint64 cost = 0;
+        quint64 cache_generation = 0;
+        bool cancelled = false;
+    };
+
+    // 须持有 mutex_ 时调用。
+    void schedule_load();
+    [[nodiscard]] bool has_decode_budget(qint64 cost) const;
     void load_next();
     [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
-    void cleanup_disk_cache();
-    void load_image_internal(const load_task& task);
-    void prefetch_thumbnails(const QString& current_key);
-    void discard_prefetch();
+    [[nodiscard]] QImage find_cached(const decode_job& job, thumbnail_source& source);
+    void start_decode(const decode_job& job);
+    void finish_decode(const QString& cache_key, const QImage& image, bool jpeg);
 
    private:
-    QThreadPool prefetch_pool_;
-    QHash<QString, QFuture<QImage>> prefetched_;
+    QThreadPool decode_pool_;
+    QHash<QString, decode_job> decoding_;
     QCache<QString, QImage> cache_;
+    // 每次清空缓存时递增，只在本对象所在线程访问。
+    quint64 cache_generation_ = 0;
     QList<load_task> task_queue_;
-    QString disk_cache_dir_;
-    qint64 disk_cache_bytes_ = 0;
-    qsizetype disk_cache_files_ = 0;
+    const QString disk_cache_dir_;
+    thumbnail_disk_cache disk_cache_;
 
     QMutex mutex_;
     bool is_loading_ = false;
+    bool load_scheduled_ = false;
     std::atomic<bool> abort_;
 };
 

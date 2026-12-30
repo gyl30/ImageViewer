@@ -1,3 +1,4 @@
+#include <array>
 #include <QApplication>
 #include <QBuffer>
 #include <QColorSpace>
@@ -7,6 +8,7 @@
 #include <QMovie>
 #include <QPointer>
 #include <QImageReader>
+#include <QImageWriter>
 #include <QFile>
 #include <QFileInfo>
 #include <QDateTime>
@@ -106,8 +108,12 @@ class loader_worker
         QObject::connect(&thread, &QThread::finished, loader, &QObject::deleteLater);
     }
 
-    ~loader_worker()
+    ~loader_worker() { finish(); }
+
+    // 销毁加载器，并等待已提交的磁盘缓存写完。
+    void finish()
     {
+        if (loader == nullptr) { return; }
         loader->stop();
         if (!thread.isRunning())
         {
@@ -115,6 +121,7 @@ class loader_worker
         }
         thread.quit();
         thread.wait();
+        loader = nullptr;
     }
 
     QThread thread;
@@ -153,6 +160,14 @@ class correctness_test : public QObject
     void loader_cancel_and_clear();
     void thumbnail_batch_changes_during_load_data();
     void thumbnail_batch_changes_during_load();
+    void oversized_decode_does_not_block();
+    void cancelled_decode_is_reused();
+    void decode_budget_is_bounded();
+    void reordering_wakes_blocked_queue_data();
+    void reordering_wakes_blocked_queue();
+    void clear_cache_during_decode_data();
+    void clear_cache_during_decode();
+    void stop_discards_unfinished_decode();
     void scanner_cancel_during_batch();
     void panorama_is_requested_data();
     void panorama_is_requested();
@@ -165,12 +180,19 @@ class correctness_test : public QObject
     void thumbnail_budget_and_bound();
     void visible_requests_first();
     void disk_cache_budget();
+    void disk_cache_store_evicts_oldest_data();
+    void disk_cache_store_evicts_oldest();
+    void disk_cache_pending_budget();
+    void disk_cache_clear_drops_pending();
+    void clear_cache_after_decode();
     void shared_thumbnail_cache();
     void failed_cache_write_preserves_files_data();
     void failed_cache_write_preserves_files();
     void thumbnail_alpha_roundtrip();
     void png16_thumbnail_roundtrip_data();
     void png16_thumbnail_roundtrip();
+    void png16_streamed_thumbnail_matches_qt_data();
+    void png16_streamed_thumbnail_matches_qt();
     void thumbnail_alpha_downscale_data();
     void thumbnail_alpha_downscale();
     void main_close_closes_viewer();
@@ -1068,6 +1090,8 @@ void correctness_test::thumbnail_batch_changes_during_load()
     }
 
     image_loader loader;
+    // 单路解码让事件顺序固定。
+    loader.decode_pool_.setMaxThreadCount(1);
     QList<int> events;
     connect(&loader, &image_loader::thumbnail_started, &loader, [&](quint64 id) { events.append(int(id)); });
     connect(&loader, &image_loader::thumbnail_loaded, &loader, [&](quint64 id)
@@ -1320,6 +1344,252 @@ void correctness_test::visible_requests_first()
     QVERIFY(tasks.size() <= 64);
 }
 
+void correctness_test::oversized_decode_does_not_block()
+{
+    QTemporaryDir dir;
+    QImage image(160, 80, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    const auto small = dir.filePath("small.png");
+    // BMP 无法估算解码内存，与超大图片共用同一条通道。
+    const auto exclusive = dir.filePath("exclusive.bmp");
+    QVERIFY(image.save(small) && image.save(exclusive));
+    image_loader loader;
+    loader.clear_cache();
+    QSignalSpy started(&loader, &image_loader::thumbnail_started);
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    // 用不会自行完成的任务代替正在解码的超大图片。
+    loader.decoding_.insert("slow", {{1, dir.filePath("slow.jpg"), {80, 80}, 1}, {}, "slow", 1LL << 30});
+    loader.request_thumbnails({{2, small, {80, 80}, 1}, {3, exclusive, {80, 80}, 1}});
+    QTRY_COMPARE(loaded.size(), 1);
+    QCOMPARE(loaded[0][0].toULongLong(), 2);
+    QTest::qWait(50);
+    QCOMPARE(started.size(), 1);
+    QVERIFY(loader.is_loading_);
+
+    loader.finish_decode("slow", {}, false);
+    QTRY_COMPARE(loaded.size(), 3);
+    QCOMPARE(loaded[1][4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::failed);
+    QCOMPARE(loaded[2][0].toULongLong(), 3);
+    QCOMPARE(loaded[2][2].value<QImage>().size(), QSize(80, 40));
+    QTRY_VERIFY(!loader.is_loading_);
+}
+
+void correctness_test::cancelled_decode_is_reused()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("image.png");
+    QImage image(80, 40, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(path));
+    image_loader loader;
+    loader.clear_cache();
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    const load_task task{1, path, {80, 80}, 1};
+    const auto version = image_version::read(path);
+    const auto key = loader.disk_cache_path(task, version);
+    loader.decoding_.insert(key, {task, version, key, 0, loader.cache_generation_});
+    loader.cancel_thumbnails({path});
+    loader.request_thumbnails({{2, path, task.target_size, 1}});
+    QTest::qWait(50);
+    QCOMPARE(loaded.size(), 0);
+    QCOMPARE(loader.task_queue_.size(), 1);
+
+    loader.finish_decode(key, image, false);
+    QTRY_COMPARE(loaded.size(), 1);
+    QCOMPARE(loaded[0][0].toULongLong(), 2);
+    QCOMPARE(loaded[0][4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::memory);
+    QCOMPARE(loaded[0][2].value<QImage>(), image);
+    QTRY_VERIFY(!loader.is_loading_);
+    loader.disk_cache_.pool_.waitForDone();
+    QVERIFY(!QFileInfo::exists(key));
+}
+
+void correctness_test::decode_budget_is_bounded()
+{
+    constexpr qint64 kExclusive = 64 * 1024 * 1024;
+    constexpr qint64 kBudget = 96 * 1024 * 1024;
+    QTemporaryDir dir;
+    QList<load_task> tasks;
+    const auto add = [&](const QString& name) { tasks.append({quint64(tasks.size() + 1), dir.filePath(name), {60, 600}, 1}); };
+    QImage deep(1500, 2400, QImage::Format_RGBA64);
+    deep.fill(Qt::red);
+    add("0.png");
+    QVERIFY(deep.save(tasks[0].path));
+    for (int i = 1; i < 6; ++i)
+    {
+        add(QString::number(i) + ".png");
+        QVERIFY(QFile::copy(tasks[0].path, tasks.last().path));
+    }
+    QImage tall(1200, 12000, QImage::Format_RGB32);
+    tall.fill(Qt::blue);
+    for (const bool progressive : {true, false, true, false})
+    {
+        add(QString("%1%2.jpg").arg(progressive ? "progressive" : "baseline").arg(tasks.size()));
+        QImageWriter writer(tasks.last().path);
+        writer.setProgressiveScanWrite(progressive);
+        QVERIFY(writer.write(tall));
+    }
+
+    image_loader loader;
+    loader.clear_cache();
+    qsizetype most = 0;
+    connect(&loader, &image_loader::thumbnail_started, &loader, [&](quint64 id)
+    {
+        qint64 used = 0;
+        int oversized = 0;
+        for (const auto& job : loader.decoding_)
+        {
+            if (job.cost >= kExclusive) { ++oversized; }
+            else { used += job.cost; }
+            if (job.task.id == id) { QCOMPARE(job.cost >= kExclusive, job.task.path.contains("progressive")); }
+        }
+        QVERIFY(used <= kBudget);
+        QVERIFY(oversized <= 1);
+        most = std::max(most, loader.decoding_.size());
+    });
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    loader.request_thumbnails(tasks);
+    QTRY_COMPARE_WITH_TIMEOUT(loaded.size(), tasks.size(), 20000);
+    QVERIFY(most <= loader.decode_pool_.maxThreadCount());
+    for (const auto& result : loaded)
+    {
+        QCOMPARE(result[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::decoded);
+        QCOMPARE(result[2].value<QImage>().size(), result[1].toString().endsWith(".png") ? QSize(60, 96) : QSize(60, 600));
+    }
+}
+
+static QImage noise_image(const QSize& size)
+{
+    QImage image(size, QImage::Format_RGB32);
+    QRandomGenerator random(7);
+    for (int y = 0; y < size.height(); ++y)
+    {
+        for (int x = 0; x < size.width(); ++x) { image.setPixel(x, y, 0xff000000u | random.generate()); }
+    }
+    return image;
+}
+
+void correctness_test::reordering_wakes_blocked_queue_data()
+{
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("prioritize") << false;
+    QTest::newRow("cancel") << true;
+}
+
+void correctness_test::reordering_wakes_blocked_queue()
+{
+    QFETCH(bool, cancel);
+    QTemporaryDir dir;
+    QImage image(160, 80, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    const auto small = dir.filePath("small.png");
+    const auto exclusive = dir.filePath("exclusive.bmp");
+    QVERIFY(image.save(small) && image.save(exclusive));
+    image_loader loader;
+    loader.clear_cache();
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    loader.decoding_.insert("slow", {{1, dir.filePath("slow.jpg"), {80, 80}, 1}, {}, "slow", 1LL << 30});
+    loader.request_thumbnails({{2, exclusive, {80, 80}, 1}, {3, small, {80, 80}, 1}});
+    QTest::qWait(50);
+    QCOMPARE(loaded.size(), 0);
+    // 超大图片仍在解码，新的队首不应继续等它完成。
+    if (cancel) { loader.cancel_thumbnails({exclusive}); }
+    else { loader.prioritize_thumbnails({3, 2}); }
+    QTRY_COMPARE(loaded.size(), 1);
+    QCOMPARE(loaded[0][0].toULongLong(), 3);
+    QVERIFY(loader.decoding_.contains("slow"));
+}
+
+void correctness_test::clear_cache_during_decode_data()
+{
+    QTest::addColumn<QString>("scenario");
+    for (const char* scenario : {"requested", "cancelled", "requested_again", "during_delivery"}) { QTest::newRow(scenario) << scenario; }
+}
+
+void correctness_test::clear_cache_during_decode()
+{
+    QFETCH(QString, scenario);
+    QTemporaryDir dir;
+    const auto image = noise_image({300, 300});
+    QList<load_task> tasks;
+    QStringList paths;
+    for (quint64 id = 1; id <= 4; ++id)
+    {
+        paths.append(dir.filePath(QString::number(id) + ".png"));
+        QVERIFY(image.save(paths.last()));
+        tasks.append({id, paths.last(), image.size(), 1});
+    }
+    image_loader loader;
+    loader.clear_cache();
+    loader.decode_pool_.setMaxThreadCount(4);
+    using origin = image_loader::thumbnail_source;
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    qsizetype pending = 0;
+    // 完成通知须经事件循环，因此最后一项开始时至少有一项仍在解码。
+    const auto on_start = connect(&loader, &image_loader::thumbnail_started, &loader, [&](quint64 id)
+    {
+        if (id != 4 || scenario == "during_delivery") { return; }
+        pending = loader.decoding_.size();
+        if (scenario != "requested") { loader.cancel_thumbnails(paths); }
+        loader.clear_cache();
+        if (scenario != "requested_again") { return; }
+        loader.request_thumbnails({{5, paths.last(), image.size(), 1}});
+    });
+    const auto on_load = connect(&loader, &image_loader::thumbnail_loaded, &loader, [&]()
+    {
+        if (scenario == "during_delivery") { loader.clear_cache(); }
+    });
+    loader.request_thumbnails(tasks);
+    QTRY_VERIFY(!loader.is_loading_);
+    loader.disk_cache_.pool_.waitForDone();
+    disconnect(on_start);
+    disconnect(on_load);
+    if (scenario != "during_delivery") { QVERIFY(pending > 0); }
+    for (const auto& result : loaded)
+    {
+        QCOMPARE(result[4].value<origin>(), origin::decoded);
+        QCOMPARE(result[2].value<QImage>(), image);
+    }
+    const auto cached = [&](const load_task& task)
+    {
+        const auto key = loader.disk_cache_path(task, image_version::read(task.path));
+        return std::pair(loader.cache_.contains(key), QFileInfo::exists(key));
+    };
+    const std::pair empty(false, false);
+    const std::pair full(true, true);
+    const bool again = scenario == "requested_again";
+    if (scenario == "requested" || scenario == "during_delivery") { QCOMPARE(loaded.size(), 4); }
+    else if (scenario == "cancelled") { QCOMPARE(loaded.size(), 4 - pending); }
+    else
+    {
+        // 清空后的新请求重新解码，不复用清空前的结果，并正常写入缓存。
+        QCOMPARE(loaded.size(), 5 - pending);
+        QCOMPARE(loaded.last()[0].toULongLong(), 5);
+    }
+    for (const auto& task : tasks) { QCOMPARE(cached(task), again && task.id == 4 ? full : empty); }
+
+    loaded.clear();
+    loader.request_thumbnails(tasks);
+    QTRY_COMPARE(loaded.size(), 4);
+    loader.disk_cache_.pool_.waitForDone();
+    for (const auto& task : tasks) { QTRY_COMPARE(cached(task), full); }
+}
+
+void correctness_test::stop_discards_unfinished_decode()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("image.png");
+    QVERIFY(noise_image({300, 300}).save(path));
+    image_loader loader;
+    loader.clear_cache();
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    connect(&loader, &image_loader::thumbnail_started, &loader, [&]() { loader.stop(); });
+    loader.request_thumbnails({{1, path, {300, 300}, 1}, {2, path, {200, 200}, 1}});
+    QTRY_VERIFY(!loader.is_loading_);
+    QCOMPARE(loaded.size(), 0);
+    QVERIFY(loader.decoding_.isEmpty());
+}
+
 void correctness_test::shared_thumbnail_cache()
 {
     QTemporaryDir dir;
@@ -1372,6 +1642,141 @@ void correctness_test::disk_cache_budget()
     loader.clear_cache();
     QCOMPARE(QDir(directory).entryList(QDir::Files), QStringList{"other.thumb"});
     QVERIFY(QFile::remove(unrelated));
+}
+
+void correctness_test::disk_cache_store_evicts_oldest_data()
+{
+    QTest::addColumn<QString>("order");
+    for (const char* order : {"store_only", "store_first", "trim_first", "after_clear"}) { QTest::newRow(order) << order; }
+}
+
+void correctness_test::disk_cache_store_evicts_oldest()
+{
+    QFETCH(QString, order);
+    QTemporaryDir dir;
+    const auto path = [&](int i) { return dir.filePath(QString("%1.thumb").arg(i, 64, 16, QChar('0'))); };
+    const auto age = [](const QString& name, int days)
+    {
+        QFile file(name);
+        return file.open(QIODevice::ReadWrite) &&
+               file.setFileTime(QDateTime::currentDateTimeUtc().addDays(-days), QFileDevice::FileModificationTime);
+    };
+    auto cache = std::make_unique<thumbnail_disk_cache>(dir.path());
+    if (order == "after_clear") { cache->clear(); }
+    for (int i = 0; i < 1000; ++i)
+    {
+        QFile file(path(i));
+        QVERIFY(file.open(QIODevice::WriteOnly) && file.write("old") == 3);
+        file.close();
+        QVERIFY(age(path(i), i < 201 ? 2 : 1));
+    }
+    const QStringList unrelated{dir.filePath("other.thumb"), dir.filePath(QString(64, 'g') + ".thumb"),
+                                dir.filePath(QString(64, 'a') + ".png")};
+    for (const auto& name : unrelated)
+    {
+        QFile file(name);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        QVERIFY(age(name, 9));
+    }
+    const auto image = noise_image({16, 16});
+    if (order == "trim_first") { cache->trim_later(); }
+    for (int i = 1000; i < 1010; ++i) { cache->store(path(i), image, false); }
+    if (order == "store_first") { cache->trim_later(); }
+    cache.reset();
+    // 第 1001 个文件触发淘汰，留下 800 个；其余写入不再触发。
+    for (int i = 0; i < 1010; ++i) { QCOMPARE(QFileInfo::exists(path(i)), i >= 201); }
+    for (int i = 1000; i < 1010; ++i) { QCOMPARE(QImage(path(i), "PNG").convertToFormat(image.format()), image); }
+    for (const auto& name : unrelated) { QVERIFY(QFileInfo::exists(name)); }
+}
+
+void correctness_test::disk_cache_pending_budget()
+{
+    QTemporaryDir dir;
+    const auto path = [&](int i) { return dir.filePath(QString("%1.thumb").arg(i, 64, 16, QChar('0'))); };
+    QImage large(2100, 2100, QImage::Format_RGB32);
+    large.fill(Qt::blue);
+    thumbnail_disk_cache cache(dir.path());
+    const int budget = cache.budget_.available();
+    // 持有写锁时任务无法完成，占用的预算保持不变。
+    QMutexLocker locker(&cache.mutex_);
+    cache.store(path(0), noise_image({2, 2}), false);
+    QCOMPARE(cache.budget_.available(), budget - 1);
+    cache.store(path(1), noise_image({257, 1}), false);
+    QCOMPARE(cache.budget_.available(), budget - 3);
+    locker.unlock();
+    QVERIFY(cache.pool_.waitForDone(5000));
+    QCOMPARE(cache.budget_.available(), budget);
+
+    locker.relock();
+    cache.store(path(2), large, true);
+    QCOMPARE(cache.budget_.available(), 0);
+    locker.unlock();
+    QVERIFY(cache.pool_.waitForDone(5000));
+    QCOMPARE(cache.budget_.available(), budget);
+    for (int i = 0; i < 3; ++i) { QVERIFY(QFileInfo::exists(path(i))); }
+}
+
+void correctness_test::disk_cache_clear_drops_pending()
+{
+    QTemporaryDir dir;
+    const auto path = [&](int i) { return dir.filePath(QString("%1.thumb").arg(i, 64, 16, QChar('0'))); };
+    const auto files = [&]() { return QDir(dir.path()).entryList(QDir::Files | QDir::Hidden); };
+    const auto image = noise_image({400, 400});
+    {
+        thumbnail_disk_cache cache(dir.path());
+        for (int i = 0; i < 20; ++i) { cache.store(path(i), image, false); }
+        cache.clear();
+        QCOMPARE(files(), QStringList());
+        // 超过待写上限的单张图片也必须能写入，且清空后仍可继续使用。
+        QImage large(2100, 2100, QImage::Format_RGB32);
+        large.fill(Qt::blue);
+        cache.store(path(20), large, true);
+        cache.store(path(21), image, false);
+    }
+    QCOMPARE(files(), QStringList({QFileInfo(path(20)).fileName(), QFileInfo(path(21)).fileName()}));
+}
+
+void correctness_test::clear_cache_after_decode()
+{
+    QTemporaryDir dir;
+    const auto image = noise_image({300, 300});
+    QList<load_task> tasks;
+    for (quint64 id = 1; id <= 12; ++id)
+    {
+        const auto path = dir.filePath(QString::number(id) + ".png");
+        QVERIFY(image.save(path));
+        tasks.append({id, path, image.size(), 1});
+    }
+    using origin = image_loader::thumbnail_source;
+    image_loader loader;
+    loader.clear_cache();
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    const auto cached = [&]()
+    {
+        return std::count_if(tasks.cbegin(), tasks.cend(), [&](const load_task& task)
+        {
+            return QFileInfo::exists(loader.disk_cache_path(task, image_version::read(task.path)));
+        });
+    };
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        loaded.clear();
+        loader.request_thumbnails(tasks);
+        QTRY_COMPARE(loaded.size(), tasks.size());
+        for (const auto& result : loaded)
+        {
+            QCOMPARE(result[4].value<origin>(), origin::decoded);
+            QCOMPARE(result[2].value<QImage>(), image);
+        }
+        if (pass == 0)
+        {
+            loader.clear_cache();
+            QTest::qWait(50);
+            QCOMPARE(cached(), 0);
+        }
+    }
+    QTRY_COMPARE(cached(), tasks.size());
 }
 
 void correctness_test::failed_cache_write_preserves_files_data()
@@ -1429,7 +1834,7 @@ void correctness_test::failed_cache_write_preserves_files()
     worker.loader->request_thumbnails({task});
     worker.thread.start();
     QTRY_COMPARE(loaded.size(), 1);
-    QVERIFY(QMetaObject::invokeMethod(worker.loader, []() {}, Qt::BlockingQueuedConnection));
+    worker.finish();
 
     QVERIFY(!qvariant_cast<QImage>(loaded.first()[2]).isNull());
     QCOMPARE(files(), before);
@@ -1546,6 +1951,88 @@ void correctness_test::png16_thumbnail_roundtrip()
         QCOMPARE(image, expected);
         QCOMPARE(image.colorSpace(), expected.colorSpace());
         QCOMPARE(image.text("Title"), expected.text("Title"));
+    }
+}
+
+void correctness_test::png16_streamed_thumbnail_matches_qt_data()
+{
+    QTest::addColumn<QSize>("size");
+    QTest::addColumn<QSize>("target");
+    QTest::addColumn<bool>("opaque");
+    QTest::newRow("translucent") << QSize(701, 1303) << QSize(200, 100000) << false;
+    QTest::newRow("opaque") << QSize(1303, 701) << QSize(333, 333) << true;
+    QTest::newRow("just-below-half") << QSize(801, 803) << QSize(400, 400) << false;
+    QTest::newRow("half") << QSize(800, 800) << QSize(400, 400) << false;
+    QTest::newRow("tall-strip") << QSize(9, 60001) << QSize(160, 160) << false;
+    QTest::newRow("wide-strip") << QSize(40009, 9) << QSize(160, 160) << false;
+    // 单行就超过临时空间上限，或目标尺寸使权重表超限，均改用整图解码。
+    QTest::newRow("wide-row-over-limit") << QSize(100003, 9) << QSize(160, 160) << false;
+    QTest::newRow("wide-target-over-limit") << QSize(40009, 9) << QSize(15000, 15000) << false;
+}
+
+void correctness_test::png16_streamed_thumbnail_matches_qt()
+{
+    QFETCH(QSize, size);
+    QFETCH(QSize, target);
+    QFETCH(bool, opaque);
+    // 逐行内容各不相同但易于压缩，且不使用 PNG 行滤波。
+    QByteArray rows;
+    for (int y = 0; y < size.height(); ++y)
+    {
+        rows.append('\0');
+        for (int x = 0; x < size.width(); ++x)
+        {
+            const quint32 value = (x / 7 * 40503u) ^ (y / 5 * 30011u);
+            const std::array<quint16, 4> pixel{quint16(value), quint16(value * 3), quint16(value * 7),
+                                               quint16(opaque ? 0xffff : value * 13)};
+            for (const auto channel : pixel) { rows.append(char(channel >> 8)).append(char(channel)); }
+        }
+    }
+    const auto intact = qCompress(rows, 1).mid(4);
+    auto bad_checksum = intact;
+    bad_checksum.back() = char(bad_checksum.back() ^ 1);
+    const std::array<std::pair<const char*, QByteArray>, 6> streams{{
+        {"intact", intact},
+        {"bad-checksum", bad_checksum},
+        {"extra-pixel-byte", qCompress(rows + '\0', 1).mid(4)},
+        {"missing-pixel-byte", qCompress(rows.chopped(1), 1).mid(4)},
+        {"missing-checksum", intact.chopped(4)},
+        {"truncated-stream", intact.first(intact.size() / 2)},
+    }};
+
+    QTemporaryDir dir;
+    for (const auto& [name, compressed] : streams)
+    {
+        QByteArray png = QByteArray::fromHex("89504e470d0a1a0a");
+        QDataStream stream(&png, QIODevice::Append);
+        const auto chunk = [&](const QByteArray& type, const QByteArray& data)
+        {
+            const auto bytes = type + data;
+            stream << quint32(data.size());
+            stream.writeRawData(bytes.constData(), bytes.size());
+            stream << quint32(crc32(0, reinterpret_cast<const Bytef*>(bytes.constData()), bytes.size()));
+        };
+        QByteArray header;
+        QDataStream(&header, QIODevice::WriteOnly) << quint32(size.width()) << quint32(size.height());
+        chunk("IHDR", header + QByteArray::fromHex("1006000000"));
+        chunk("IDAT", compressed);
+        chunk("IEND", {});
+        const auto path = dir.filePath(QString("%1.png").arg(name));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(png), png.size());
+        file.close();
+
+        const auto decoded = QImage::fromData(png);
+        QVERIFY2(!decoded.isNull() || compressed != intact, name);
+        const auto expected = decoded.isNull() ? QImage() : decoded.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+                                                                .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        loader_worker worker;
+        QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
+        worker.loader->request_thumbnails({{1, path, target, 1}});
+        worker.thread.start();
+        QTRY_COMPARE(loaded.size(), 1);
+        QVERIFY2(loaded.first()[2].value<QImage>() == expected, name);
     }
 }
 
@@ -2310,7 +2797,9 @@ void correctness_test::jpeg_cache_roundtrip()
         if (pass == 0)
         {
             first = decoded;
-            const QByteArray format = QImageReader(worker.loader->disk_cache_path(task, image_version::read(task.path))).format();
+            const QString cached = worker.loader->disk_cache_path(task, image_version::read(task.path));
+            worker.finish();
+            const QByteArray format = QImageReader(cached).format();
             QVERIFY(format == "jpeg" || format == "jpg");
             continue;
         }

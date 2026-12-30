@@ -10,6 +10,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QScrollBar>
+#include <QSemaphore>
+#include <QStandardPaths>
 #include <QRandomGenerator>
 #include <QStatusBar>
 #include <QTableWidget>
@@ -79,6 +81,7 @@ class window_test : public QObject
     void reveal_path_with_comma();
     void reveal_falls_back_to_parent_on_error();
     void shortcut_table_lists_preview_shortcuts();
+    void clear_cache_forgets_saved_sizes();
 
    private:
     QString add_image(const QString& relative_path);
@@ -92,6 +95,38 @@ class window_test : public QObject
     QTemporaryDir* directory_ = nullptr;
     main_window* window_ = nullptr;
 };
+
+void window_test::clear_cache_forgets_saved_sizes()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("缓存位置只在 Linux 上可由测试隔离");
+#else
+    add_image("a.png");
+    QTest::qWait(2100);
+    const auto store = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) +
+                       "/imageviewer-rs/image-sizes.bin";
+    open_folder(directory_->path());
+    QTRY_VERIFY(QFileInfo::exists(store));
+    emit window_->scene_->request_clear_thumbnail_cache();
+    QTRY_VERIFY(!QFileInfo::exists(store));
+
+    open_folder(directory_->path());
+    QTRY_VERIFY(QFileInfo::exists(store));
+    // 扫描线程正忙时清空、重新扫描并立即退出：已提交的清空仍要完成，被取消的扫描不能写回。
+    QSemaphore busy;
+    QMetaObject::invokeMethod(window_->file_scanner_, [&busy]()
+    {
+        busy.release();
+        QThread::msleep(300);
+    }, Qt::QueuedConnection);
+    busy.acquire();
+    emit window_->scene_->request_clear_thumbnail_cache();
+    window_->open_path(directory_->path(), false);
+    delete window_;
+    window_ = nullptr;
+    QVERIFY(!QFileInfo::exists(store));
+#endif
+}
 
 void window_test::initTestCase()
 {

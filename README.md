@@ -126,11 +126,13 @@ Qt 和五个 Rust 界面共用最近记录、上次打开的目录、明暗偏�
 Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
 `~/.cache/imageviewer-rs/thumbnails/`，遵循 XDG 目录设置。同时运行多个界面时，最后退出的进程会写入设置。
 缩略图按 64 MiB 目标淘汰非可见项，磁盘缓存目标为 128 MiB 和 1000 个文件。
+Qt 还会在同一缓存目录的 `image-sizes.bin` 中保存图片尺寸，重新打开图库时无需逐张读取。已保存的记录远多于当前图库的图片时，不载入也不更新此文件，尺寸只在本次运行中复用。
 Rust 图库滚动时优先加载可见图片，再沿滚动方向预取一张缩略图。
 等待原图时，Qt 可先显示图库中版本匹配的缩略图。Rust 在“适应窗口”模式下也会显示这张缩略图。
 Iced、GPUI、GTK4 和 Slint 翻页时会短暂保留上一帧，直到目标图或匹配的缩略图就绪。若加载超过 200 毫秒，窗口会撤下上一帧并显示加载提示。
 
-六个界面各自最多缓存 256 MiB 的静态预览图。Rust 在打开图片时还会将缓存限制在可用内存的八分之一以内，每两秒最多检查一次。无法读取内存信息时沿用 256 MiB 上限。
+五个 Rust 界面各自最多缓存 256 MiB 的静态预览图。Rust 在打开图片时还会将缓存限制在可用内存的八分之一以内，每两秒最多检查一次。无法读取内存信息时沿用 256 MiB 上限。
+C++ 版最多缓存 192 MiB 的静态预览图，其中 32 MiB 留给缩小解码的图片。停留在一张图片约一分钟后，完整尺寸的缓存会缩减到 64 MiB 以内。预览窗口最小化约两秒后，会释放缓存的预览图。
 相邻翻图后，程序可沿翻图方向预取一张静态图。Rust 的单张预取预算为当前缓存上限的四分之一。关闭预览或从图库选择“清空缓存”会释放预览缓存。
 在 Rust 界面中翻到正在预取的图片时，若文件版本未变，预览会复用预取结果。继续翻图时，旧任务可在读取文件、逐行解码非交错静态 PNG、分块解码 JPEG 或切换动画帧时响应取消。
 预览按路径、文件大小和修改时间判断文件是否变化。如果覆盖文件时保留了大小和修改时间，请关闭预览再打开。
@@ -242,6 +244,14 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build --target ImageViewer --parallel 4
 ./build/ImageViewer
 ```
+
+配置时加上 `-DIMAGEVIEWER_USE_LIBJPEG=ON`，可分块显示大幅 JPEG，减少放大查看时的等待和内存占用。该选项默认关闭，需要 libjpeg-turbo 开发文件，Debian 和 Ubuntu 可安装 `libjpeg-dev`：
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DIMAGEVIEWER_USE_LIBJPEG=ON
+```
+
+它只用于约 1678 万至 6710 万像素、文件不超过 64 MiB 的顺序编码 JPEG，渐进式 JPEG 和其他图片沿用原来的解码方式。快速向上拖动时画面可能短暂模糊，跳到较远位置也需要等待重新解码。
 
 手工安装可在配置时设置 `-DCMAKE_INSTALL_PREFIX=/usr/local`，再执行 `sudo cmake --install build --strip`。
 运行回归测试时使用 `-DBUILD_TESTING=ON`，构建 `imageviewer_tests` 后执行 `ctest --test-dir build --output-on-failure`。

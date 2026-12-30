@@ -145,7 +145,7 @@ class performance_probe : public QObject
             QMutexLocker lock(&timing_mutex_);
             for (const auto& task : tasks)
             {
-                pending_.insert({task.session_id, task.id}, {task.path, clock_ns(), 0});
+                pending_.insert({task.session_id, task.id}, {task.path, clock_ns()});
             }
         });
         QObject::connect(window_.scene_, &waterfall_scene::request_load_batch,
@@ -166,16 +166,13 @@ class performance_probe : public QObject
                          [this](const QList<QString>& paths)
         {
             QMutexLocker lock(&timing_mutex_);
-            pending_.removeIf([&paths](const QHash<QPair<int, quint64>, task_timing>::iterator& entry)
-            {
-                return entry->started == 0 && paths.contains(entry->path);
-            });
+            cancel_pending([&paths](const task_timing& task) { return paths.contains(task.path); });
             display_pending_.removeIf([&paths](const QHash<QPair<int, quint64>, paint_timing>::iterator& entry) { return paths.contains(entry->path); });
         });
         QObject::connect(window_.scene_, &waterfall_scene::request_cancel_all, this, [this]()
         {
             QMutexLocker lock(&timing_mutex_);
-            pending_.removeIf([](const QHash<QPair<int, quint64>, task_timing>::iterator& entry) { return entry->started == 0; });
+            cancel_pending([](const task_timing&) { return true; });
             display_pending_.clear();
         });
         QMetaObject::invokeMethod(window_.image_loader_, [this]() { loader_tid_ = syscall(SYS_gettid); },
@@ -246,6 +243,7 @@ class performance_probe : public QObject
                     {
                         display_pending_.insert({session, id}, {path, it->submitted, now});
                     }
+                    if (it->cancelled) { --cancelled_count_; }
                     pending_.erase(it);
                 }
             }
@@ -943,12 +941,39 @@ class performance_probe : public QObject
         return {{"queue", queue_latency_.json()}, {"worker_to_callback", ready_latency_.json()},
                 {"submit_to_callback", callback_latency_.json()}, {"callback_to_paint", paint_latency_.json()},
                 {"submit_to_paint", visible_latency_.json()}, {"gui_timer_delay", heartbeat_delay_.json()},
-                {"pending_tasks", pending_.size()}, {"pending_paint", display_pending_.size()}};
+                {"pending_tasks", pending_.size() - cancelled_count_}, {"pending_paint", display_pending_.size()}};
     }
 
-    struct task_timing { QString path; qint64 submitted; qint64 started; };
+    struct task_timing { QString path; qint64 submitted; qint64 started = 0; bool cancelled = false; };
+
+    // 须持有 timing_mutex_，并在加载器处理完同一取消信号后调用（主窗口先连接，已满足）。
+    // 此后只有加载线程正在执行的那次事件和已投递的回调还会交付；依次经过加载线程和
+    // 本线程的事件队列后，它们都已采样，剩余的取消项不会再交付，可以移除。
+    template <typename Match>
+    void cancel_pending(Match match)
+    {
+        QList<QPair<int, quint64>> keys;
+        for (auto it = pending_.begin(); it != pending_.end(); ++it)
+        {
+            if (it->cancelled || !match(*it)) { continue; }
+            it->cancelled = true;
+            keys.append(it.key());
+        }
+        if (keys.isEmpty()) { return; }
+        cancelled_count_ += keys.size();
+        QMetaObject::invokeMethod(window_.image_loader_, [this, keys]()
+        {
+            QMetaObject::invokeMethod(this, [this, keys]()
+            {
+                QMutexLocker lock(&timing_mutex_);
+                for (const auto& key : keys) { cancelled_count_ -= pending_.remove(key); }
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
+    }
+
     struct paint_timing { QString path; qint64 submitted; qint64 ready; };
     QHash<QPair<int, quint64>, task_timing> pending_;
+    qsizetype cancelled_count_ = 0;
     QHash<QPair<int, quint64>, paint_timing> display_pending_;
     QMutex timing_mutex_;
     latency_stats queue_latency_, ready_latency_, callback_latency_, paint_latency_, visible_latency_, heartbeat_delay_;

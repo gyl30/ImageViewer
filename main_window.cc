@@ -55,6 +55,22 @@ QString first_dropped_path(const QList<QUrl>& urls)
     }
     return {};
 }
+
+// 与缩略图目录同级。其他平台没有可靠的文件标识，不保存尺寸记录。
+QString image_size_store_path()
+{
+#ifdef Q_OS_UNIX
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    if (cache.isEmpty()) { return {}; }
+#ifdef Q_OS_MACOS
+    return cache + "/io.github.gyl30.imageviewer-rs/image-sizes.bin";
+#else
+    return cache + "/imageviewer-rs/image-sizes.bin";
+#endif
+#else
+    return {};
+#endif
+}
 }
 
 QString file_manager_uri(const QString& path)
@@ -99,7 +115,8 @@ main_window::~main_window()
     }
     if (scan_thread_ != nullptr)
     {
-        scan_thread_->quit();
+        // 排在已提交的清空请求之后退出，避免丢失清空。
+        QMetaObject::invokeMethod(file_scanner_, [thread = scan_thread_]() { thread->quit(); }, Qt::QueuedConnection);
         scan_thread_->wait();
     }
 }
@@ -266,7 +283,7 @@ void main_window::setup_worker()
 void main_window::setup_scanner()
 {
     scan_thread_ = new QThread(this);
-    file_scanner_ = new file_scanner();
+    file_scanner_ = new file_scanner(image_size_store_path());
 
     file_scanner_->moveToThread(scan_thread_);
 
@@ -312,6 +329,7 @@ void main_window::setup_connections()
     connect(scene_, &waterfall_scene::request_reveal_path, this, &main_window::on_reveal_path);
     connect(scene_, &waterfall_scene::request_move_to_trash, this, &main_window::on_move_path_to_trash);
     connect(scene_, &waterfall_scene::request_clear_thumbnail_cache, image_loader_, &image_loader::clear_cache);
+    connect(scene_, &waterfall_scene::request_clear_thumbnail_cache, file_scanner_, &file_scanner::clear_known_sizes, Qt::QueuedConnection);
     connect(scene_, &waterfall_scene::request_sort, this, [this](int mode, bool descending)
     {
         const auto new_mode = static_cast<scan_sort_mode>(mode);

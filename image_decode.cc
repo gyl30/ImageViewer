@@ -11,12 +11,16 @@
 #ifdef Q_OS_LINUX
 #include "discard_pages.h"
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <QFile>
 #include <QImageReader>
 #include <QtEndian>
 #include <zlib.h>
 #include "capture_info.h"
 #include "common_types.h"
+#include "jpeg_region_reader.h"
 
 namespace
 {
@@ -24,6 +28,8 @@ namespace
 constexpr qsizetype kMinDiscardBytes = 4 * 1024 * 1024;
 #endif
 constexpr int kDocumentLimit = 16 * 1024 * 1024;
+// 更小的图片整幅解码足够快，且占用有限。
+constexpr qint64 kMinTiledPixels = 16 * 1024 * 1024;
 constexpr qint64 kMinPreviewPixels = 4 * 1024 * 1024;
 constexpr qint64 kMaxPixels = kMaxImageAllocMB * 1024LL * 1024 / 4;
 constexpr auto kTooLarge = "图片过大，无法安全解码";
@@ -196,6 +202,7 @@ preview_frame::preview_frame(preview_result&& result)
       version(result.version),
       status(std::move(result.status)),
       original_size(result.original_size.isEmpty() ? result.image.size() : result.original_size),
+      tile_correction(result.tile_correction),
       decoded_bytes(result.image.sizeInBytes()),
       pixmap(QPixmap::fromImage(std::move(result.image)))
 {
@@ -217,6 +224,13 @@ preview_cache::cached_frame::~cached_frame()
 }
 #endif
 
+void release_free_memory()
+{
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
 const preview_frame* preview_cache::find(const QString& path)
 {
     const auto* item = entries_.object(path);
@@ -231,11 +245,28 @@ const preview_frame* preview_cache::find(const QString& path)
 void preview_cache::insert_decoded(const preview_frame& frame)
 {
     const auto& pixmap = frame.pixmap;
-    if (pixmap.isNull() || pixmap.size() != frame.original_size) { return; }
+    if (pixmap.isNull()) { return; }
     const qint64 stride = (qint64{pixmap.width()} * pixmap.depth() + 31) / 32 * 4;
     const qint64 bytes = stride * pixmap.height() + sizeof(cached_frame) +
                          (qint64{frame.path.size()} + frame.status.size()) * sizeof(QChar);
     if (bytes <= entries_.maxCost()) { entries_.insert(frame.path, new cached_frame{frame}, bytes); }
+}
+
+void preview_cache::make_room(qsizetype bytes)
+{
+    const auto capacity = entries_.maxCost();
+    entries_.setMaxCost(qMax<qsizetype>(0, capacity - bytes));
+    entries_.setMaxCost(capacity);
+}
+
+QSize reduced_jpeg_size(QSize original, QSizeF required)
+{
+    for (int divisor : {8, 4, 2})
+    {
+        const QSize scaled(original.width() / divisor, original.height() / divisor);
+        if (!scaled.isEmpty() && scaled.width() >= required.width() && scaled.height() >= required.height()) { return scaled; }
+    }
+    return original;
 }
 
 bool fits_decode_budget(QImageReader& reader, QSize size)
@@ -262,6 +293,25 @@ bool fits_decode_budget(QImageReader& reader, QSize size)
     return device->seek(position) && allowed;
 }
 
+namespace
+{
+// 与 QImageReader 自动校正一致：先镜像，再顺时针旋转。
+QTransform tile_transform(QImageIOHandler::Transformations native)
+{
+    const auto mirrored = QTransform::fromScale(native.testFlag(QImageIOHandler::TransformationMirror) ? -1 : 1,
+                                                native.testFlag(QImageIOHandler::TransformationFlip) ? -1 : 1);
+    return native.testFlag(QImageIOHandler::TransformationRotate90) ? mirrored * QTransform().rotate(90) : mirrored;
+}
+
+bool supports_tiles(QFile& file, const QByteArray& format, QSize size)
+{
+    if (format != "jpeg" || pixels(size) <= kMinTiledPixels || pixels(size) > kMaxPixels) { return false; }
+    const auto position = file.pos();
+    const bool supported = file.seek(0) && jpeg_region_reader::supports(file);
+    return file.seek(position) && supported;
+}
+}
+
 bool is_animated_image(const QString& path)
 {
     QFile file(path);
@@ -274,7 +324,8 @@ bool is_animated_image(const QString& path)
 
 namespace
 {
-std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_budget, QSize viewport, QSize& original_size)
+std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_budget, QSize viewport, QSize overview, QSize& original_size,
+                                        std::optional<QTransform>& tile_correction)
 {
     if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
     if (prefetch_budget && file.size() > prefetch_budget) { return {}; }
@@ -303,6 +354,11 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
     if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
     const auto orientation = read_orientation(reader, file.fileName());
     QSize decoded_size = size;
+    if (!overview.isEmpty() && supports_tiles(file, format, size))
+    {
+        viewport = overview;
+        tile_correction = tile_transform(reader.transformation());
+    }
     if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels && pixels(size) <= kMaxPixels)
     {
         // 渐进 JPEG 即使缩小输出也会缓存全图系数。
@@ -312,15 +368,11 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
             if (!file.seek(0) || !is_streaming_jpeg(file) || !file.seek(position)) { return {}; }
         }
         if (orientation.swaps_axes) { viewport.transpose(); }
-        const auto fitted = QSizeF(size).scaled(viewport, Qt::KeepAspectRatio);
-        for (int divisor : {8, 4, 2})
+        decoded_size = reduced_jpeg_size(size, QSizeF(size).scaled(viewport, Qt::KeepAspectRatio));
+        if (decoded_size != size)
         {
-            const QSize scaled(size.width() / divisor, size.height() / divisor);
-            if (scaled.isEmpty() || scaled.width() < fitted.width() || scaled.height() < fitted.height()) { continue; }
             original_size = orientation.swaps_axes ? size.transposed() : size;
-            decoded_size = scaled;
-            reader.setScaledSize(scaled);
-            break;
+            reader.setScaledSize(decoded_size);
         }
     }
     if (prefetch_budget && (size.isEmpty() || pixels(decoded_size) > prefetch_budget / 4 ||
@@ -355,11 +407,11 @@ std::pair<QImage, QString> decode_image(preview_file& file, qsizetype prefetch_b
 }
 }
 
-void preview_result::decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled)
+void preview_result::decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview)
 {
     preview_file file(source.filePath(), cancelled);
     if (file.cancelled()) { return; }
-    std::tie(image, error) = decode_image(file, budget, viewport, original_size);
+    std::tie(image, error) = decode_image(file, budget, viewport, overview, original_size, tile_correction);
     if (file.cancelled())
     {
         image = {};

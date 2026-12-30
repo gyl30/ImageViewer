@@ -36,13 +36,17 @@ add_library(imageviewer_core OBJECT
     gallery_empty_state.cc
     image_decode.cc
     image_loader.cc
+    image_size_store.cc
     image_viewer_window.cc
+    jpeg_region_reader.cc
+    jpeg_tiles_item.cc
     main_window.cc
     open_dialog.cc
     preview_toolbar.cc
     shared_preferences.cc
     shortcut_dialog.cc
     system_theme.cc
+    thumbnail_disk_cache.cc
     tooltip_text.cc
     waterfall_item.cc
     waterfall_scene.cc
@@ -70,6 +74,24 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             target_link_libraries(imageviewer_core PRIVATE PkgConfig::LIBDEFLATE)
         endif()
     endif()
+endif()
+
+option(IMAGEVIEWER_USE_LIBJPEG "使用 libjpeg-turbo 分块显示大幅 JPEG（实验功能）" OFF)
+if(IMAGEVIEWER_USE_LIBJPEG)
+    find_package(JPEG REQUIRED)
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES JPEG::JPEG)
+    # 原版 libjpeg 没有跳行接口和扩展像素格式。
+    check_cxx_source_compiles("#include <cstdio>
+#include <jpeglib.h>
+int main() { jpeg_decompress_struct info{}; info.out_color_space = JCS_EXT_BGRX; return jpeg_skip_scanlines(&info, 0); }"
+        IMAGEVIEWER_HAS_JPEG_SKIP)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT IMAGEVIEWER_HAS_JPEG_SKIP)
+        message(FATAL_ERROR "IMAGEVIEWER_USE_LIBJPEG 需要支持跳行解码的 libjpeg-turbo")
+    endif()
+    target_compile_definitions(imageviewer_core PRIVATE IMAGEVIEWER_USE_LIBJPEG)
+    target_link_libraries(imageviewer_core PRIVATE JPEG::JPEG)
 endif()
 
 if(WIN32)
