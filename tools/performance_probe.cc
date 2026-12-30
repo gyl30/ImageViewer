@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QMimeData>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QMovie>
 #include <QImageWriter>
 #include <QBuffer>
@@ -136,6 +137,10 @@ class performance_probe : public QObject
     {
         timer_.start();
         window_.view_->viewport()->installEventFilter(this);
+        connect(window_.view_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this]()
+        {
+            scroll_first_ = scroll_full_ = clock_ns();
+        });
         QObject::connect(window_.image_loader_, &image_loader::stage_sample, this, [this](const QString& stage, qint64 ns)
         {
             QMutexLocker lock(&timing_mutex_);
@@ -148,6 +153,25 @@ class performance_probe : public QObject
             const auto now = clock_ns();
             for (const auto submitted : painting_) { stages_["submit_to_painted"].add(now - submitted); }
             painting_.clear();
+            if (coverage_ > 0 && scroll_first_ >= 0)
+            {
+                stages_["scroll_to_content"].add(now - scroll_first_);
+                scroll_first_ = -1;
+            }
+            if (coverage_ >= 0.9999 && scroll_full_ >= 0)
+            {
+                stages_["scroll_to_full"].add(now - scroll_full_);
+                scroll_full_ = -1;
+            }
+            if (coverage_ >= 0 && coverage_ < 0.9999)
+            {
+                if (uncovered_since_ < 0) { uncovered_since_ = now; }
+            }
+            else if (uncovered_since_ >= 0)
+            {
+                stages_["incomplete_viewport"].add(now - uncovered_since_);
+                uncovered_since_ = -1;
+            }
         });
         // 先记录提交，再调用原有槽；避免很快的缓存命中先于探针记时。
         QObject::disconnect(window_.scene_, &waterfall_scene::request_load_batch,
@@ -240,7 +264,7 @@ class performance_probe : public QObject
             const bool paintable = std::any_of(window_.scene_->active_items_.cbegin(), window_.scene_->active_items_.cend(),
                 [id, &visible](const waterfall_item* item)
                 {
-                    return item->get_request_id() == id && item->sceneBoundingRect().intersects(visible);
+                    return item->get_request_id() == id && content_rect(item).intersects(visible);
                 });
             {
                 QMutexLocker lock(&timing_mutex_);
@@ -275,7 +299,7 @@ class performance_probe : public QObject
                         continue;
                     }
                     matched = true;
-                    if (item->sceneBoundingRect().intersects(visible))
+                    if (content_rect(item).intersects(visible))
                     {
                         ++visible_results_;
                         if (first_visible_ms_ < 0)
@@ -930,12 +954,14 @@ class performance_probe : public QObject
         {
             const qint64 now = clock_ns();
             const QRectF visible = window_.view_->mapToScene(window_.view_->viewport()->rect()).boundingRect();
+            coverage_ = visible_coverage(visible);
+            const auto& dirty = static_cast<QPaintEvent*>(event)->region();
             for (auto* item : window_.scene_->active_items_)
             {
                 const QPair<int, quint64> key{window_.scene_->current_session_id_, item->get_request_id()};
                 auto it = display_pending_.find(key);
                 if (it == display_pending_.end() || item->state() != waterfall_item::load_state::ready ||
-                    !item->sceneBoundingRect().intersects(visible))
+                    !dirty.intersects(window_.view_->mapFromScene(content_rect(item).intersected(visible)).boundingRect()))
                 {
                     continue;
                 }
@@ -949,12 +975,45 @@ class performance_probe : public QObject
     }
 
    private:
+    static QRectF content_rect(const waterfall_item* item)
+    {
+        const auto card = item->sceneBoundingRect();
+        const auto clip = item->displayed_region();
+        if (clip.isEmpty()) { return card; }
+        const qreal scale = card.width() / item->get_original_size().width();
+        return card.intersected(QRectF(card.left(), card.top() + clip.y() * scale, card.width(), clip.height() * scale));
+    }
+
+    double visible_coverage(const QRectF& visible) const
+    {
+        const auto& scene = *window_.scene_;
+        const auto begin = scene.item_bottom_index_.cbegin();
+        const auto end = begin + scene.last_layout_index_;
+        const auto first = std::upper_bound(begin, end, visible.top());
+        double expected = 0, covered = 0;
+        for (auto it = first; it != end; ++it)
+        {
+            const auto index = it - begin;
+            const auto& card = scene.all_models_[index].layout_rect;
+            if (card.top() >= visible.bottom()) { break; }
+            const auto area = card.intersected(visible);
+            if (area.isEmpty()) { continue; }
+            expected += area.width() * area.height();
+            const auto* item = scene.active_items_.value(index);
+            if (!item || (item->state() != waterfall_item::load_state::ready &&
+                          item->state() != waterfall_item::load_state::refreshing)) { continue; }
+            const auto pixels = content_rect(item).intersected(area);
+            covered += pixels.width() * pixels.height();
+        }
+        return expected > 0 ? covered / expected : -1;
+    }
+
     QJsonObject latency_json()
     {
         QMutexLocker lock(&timing_mutex_);
         QJsonObject stages;
         for (auto it = stages_.cbegin(); it != stages_.cend(); ++it) { stages[it.key()] = it->json(); }
-        return {{"stages", stages}, {"queue", queue_latency_.json()}, {"worker_to_callback", ready_latency_.json()},
+        return {{"viewport_coverage", coverage_}, {"stages", stages}, {"queue", queue_latency_.json()}, {"worker_to_callback", ready_latency_.json()},
                 {"submit_to_callback", callback_latency_.json()}, {"callback_to_paint", paint_latency_.json()},
                 {"submit_to_paint", visible_latency_.json()}, {"gui_timer_delay", heartbeat_delay_.json()},
                 {"pending_tasks", pending_.size() - cancelled_count_}, {"pending_paint", display_pending_.size()}};
@@ -994,6 +1053,8 @@ class performance_probe : public QObject
     QMutex timing_mutex_;
     QHash<QString, latency_stats> stages_;
     QList<qint64> painting_;
+    double coverage_ = -1;
+    qint64 scroll_first_ = -1, scroll_full_ = -1, uncovered_since_ = -1;
     latency_stats queue_latency_, ready_latency_, callback_latency_, paint_latency_, visible_latency_, heartbeat_delay_;
     std::array<int, 4> source_counts_{};
     QTimer heartbeat_;
