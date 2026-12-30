@@ -280,6 +280,7 @@ proptest::proptest! {
     fn streaming_rows_match_full_image_thumbnails(
         width in 1u32..=193, height in 1u32..=197,
         target_width in 1u32..=193, target_height in 1u32..=197,
+        start in 0u32..1000, length in 1u32..250,
     ) {
         let target = (width.min(target_width), height.min(target_height));
         let pixels = RgbaImage::from_fn(width, height, |x, y| {
@@ -291,6 +292,18 @@ proptest::proptest! {
             Ok(())
         }).unwrap();
         proptest::prop_assert!(input.next().is_none());
+
+        let visible = start as f32 / 1000.0..(start + length).min(1000) as f32 / 1000.0;
+        let range = rows::RowWindow::around(&visible).rows(actual.height());
+        let band = rows::band((width, height), actual.dimensions(), range.clone(), |y, row| {
+            let offset = y * width as usize * 4;
+            row.copy_from_slice(&pixels.as_raw()[offset..offset + width as usize * 4]);
+            Ok(())
+        }).unwrap();
+        let stride = actual.width() as usize * 4;
+        let crop = &actual.as_raw()[range.start as usize * stride..range.end as usize * stride];
+        proptest::prop_assert!(band.as_raw().as_slice() == crop);
+
         let expected = DynamicImage::ImageRgba8(pixels).thumbnail(target.0, target.1);
         proptest::prop_assert_eq!(actual.dimensions(), (expected.width(), expected.height()));
         proptest::prop_assert!(actual.as_raw().as_slice() == expected.as_bytes());

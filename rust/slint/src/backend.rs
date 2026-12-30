@@ -4,6 +4,7 @@ use crate::{Choice, Colors, Entry, Prompt, Response, Screen, SheetRect, Shortcut
 use imageviewer_core::{
     icons,
     layout::{BarHeights, SCROLLBAR},
+    media::Band,
     platform::accepts_drop,
     theme::Theme,
     viewer::{
@@ -696,6 +697,29 @@ fn image_rows(tile: &mut Tile, rows: u32, viewport: f32, scale: f32) -> std::ops
     start..(first + count).next_multiple_of(512).min(rows)
 }
 
+// 在整图坐标中裁剪，再换算到局部纹理。等待补全时只绘制已经解码的部分。
+fn band_rows(
+    tile: &mut Tile,
+    rows: std::ops::Range<u32>,
+    band: Band,
+) -> Option<std::ops::Range<u32>> {
+    let first = rows.start + tile.first_row as u32;
+    let end = first + tile.row_count as u32;
+    let start = first.max(band.first);
+    let stop = end.min(band.end);
+    if stop <= start {
+        return None;
+    }
+    if start != first || stop != end {
+        let step = tile.image_height / tile.row_count as f32;
+        tile.image_top += (start - first) as f32 * step;
+        tile.image_height = (stop - start) as f32 * step;
+        tile.row_count = (stop - start) as i32;
+    }
+    tile.first_row = (start - rows.start.max(band.first)) as i32;
+    Some(rows.start.saturating_sub(band.first)..rows.end.min(band.end) - band.first)
+}
+
 struct Window {
     controls: Rc<Controls>,
     screen: Screen,
@@ -751,7 +775,16 @@ impl Window {
                 };
                 if let Some(picture) = c.image {
                     let rgba = &picture.pixels;
-                    let rows = image_rows(&mut tile, rgba.height(), self.size.1, scale);
+                    let total = c.band.map_or(rgba.height(), |band| band.full);
+                    let rows = image_rows(&mut tile, total, self.size.1, scale);
+                    let rows = if let Some(band) = c.band {
+                        let Some(local) = band_rows(&mut tile, rows, band) else {
+                            return tile;
+                        };
+                        local
+                    } else {
+                        rows
+                    };
                     let key = (picture.id, rows.start, rows.end);
                     let h = rows.end - rows.start;
                     tile.pixels = self.images.remove(&key).unwrap_or_else(|| {
@@ -1021,6 +1054,37 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_textures_keep_global_coordinates_while_scrolling_both_ways() {
+        let band = Band {
+            first: 2050,
+            end: 4090,
+            full: 8192,
+        };
+        for first in [0, 1536, 2050, 2701, 3500, 4090, 7168] {
+            let mut tile = Tile {
+                top: -(first as f32),
+                h: 8192.,
+                image_height: 8192.,
+                ..Default::default()
+            };
+            let rows = image_rows(&mut tile, band.full, 800., 1.);
+            let local = band_rows(&mut tile, rows, band);
+            let start = first.max(band.first);
+            let end = (first + 1024).min(band.end);
+            if start >= end {
+                assert!(local.is_none());
+                continue;
+            }
+            let local = local.unwrap();
+            assert_eq!(local.start + tile.first_row as u32 + band.first, start);
+            assert_eq!(tile.row_count as u32, end - start);
+            assert_eq!(tile.image_top, start as f32);
+            assert_eq!(tile.image_height, (end - start) as f32);
+            assert!(local.end <= band.end - band.first);
+        }
+    }
 
     #[test]
     fn tall_tiles_cover_the_viewport_at_the_original_sampling_step() {

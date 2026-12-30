@@ -2,6 +2,16 @@ use super::*;
 use crate::media::{fit, input};
 use image::DynamicImage;
 
+fn spectral_thumbnail(
+    decoder: &mut Decoder,
+    size: (u32, u32),
+    target: (u32, u32),
+    stop: &dyn Fn() -> bool,
+) -> Option<RgbaImage> {
+    row_thumbnail(decoder, size, target, crate::media::RowWindow::FULL, stop)
+        .map(|image| image.pixels)
+}
+
 fn segment(data: &mut Vec<u8>, marker: u8, bytes: &[u8]) {
     data.extend([255, marker]);
     data.extend(((bytes.len() + 2) as u16).to_be_bytes());
@@ -124,4 +134,45 @@ fn unsupported_scan_layouts_and_incomplete_input_use_the_regular_decoder() {
     std::fs::write(&path, image).unwrap();
     let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
     assert!(spectral_thumbnail(&mut decoder, (33, 8193), (8, 8192), &|| false).is_none());
+}
+
+#[test]
+fn gallery_bands_match_cropping_full_thumbnails() {
+    use crate::media::RowWindow;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strip.jpg");
+    let size = (33, 8193);
+    let target = (8, 8192);
+    for sampling in [0, 1, 2] {
+        if sampling == 0 {
+            image::RgbImage::from_fn(size.0, size.1, |x, y| {
+                image::Rgb([(x * y) as u8, y as u8, (x ^ y) as u8])
+            })
+            .save(&path)
+            .unwrap();
+        } else {
+            std::fs::write(&path, spectral_image(sampling)).unwrap();
+        }
+        let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+        let full = decode(&mut decoder, size, target).unwrap();
+        let expected = fit(DynamicImage::ImageRgba8(full), target).into_rgba8();
+        for visible in [0.0..0.05, 0.38..0.42, 0.95..1.0] {
+            let window = RowWindow::around(&visible);
+            let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+            let band =
+                row_thumbnail(&mut decoder, size, target, window, &|| false).expect("应能按段读取");
+            let range = window.rows(expected.height());
+            assert_eq!(band.band.unwrap().first, range.start);
+            assert_eq!(band.band.unwrap().full, expected.height());
+            let crop = image::imageops::crop_imm(
+                &expected,
+                0,
+                range.start,
+                expected.width(),
+                range.end - range.start,
+            )
+            .to_image();
+            assert!(band.pixels == crop, "sampling={sampling}, rows={range:?}");
+        }
+    }
 }

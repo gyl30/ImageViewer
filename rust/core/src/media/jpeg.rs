@@ -119,17 +119,18 @@ pub(super) fn decode(
     RgbaImage::from_raw(w as u32, h as u32, data).ok_or_else(|| CORRUPT.into())
 }
 
-pub(super) fn spectral_thumbnail(
+pub(super) fn row_thumbnail(
     decoder: &mut Decoder,
     size: (u32, u32),
     target: (u32, u32),
+    window: super::RowWindow,
     cancelled: &dyn Fn() -> bool,
-) -> Option<RgbaImage> {
+) -> Option<super::Thumbnail> {
     if size.0 > 2048
         || size.1 < 8192
         || target.0 == 0
         || target.1 == 0
-        || decoder.buffers_all_coefficients() != Some(true)
+        || window == super::RowWindow::FULL && decoder.buffers_all_coefficients() != Some(true)
         || cancelled()
     {
         return None;
@@ -138,7 +139,7 @@ pub(super) fn spectral_thumbnail(
     let side = ratio.numerator() * 8 / ratio.denominator();
     let (w, h) = decoder.scaled_dimensions(ratio)?;
     if side > 4
-        || w * h > 4 * 1024 * 1024
+        || w * h > 6 * 1024 * 1024
         || super::intermediate_size((w as u32, h as u32), target).is_some()
     {
         return None;
@@ -169,6 +170,7 @@ pub(super) fn spectral_thumbnail(
         side,
         (w as u32, h as u32),
         target,
+        window,
         cancelled,
     )
 }

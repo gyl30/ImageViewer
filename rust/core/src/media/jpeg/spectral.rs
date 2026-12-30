@@ -1,14 +1,14 @@
 // 无逐次逼近的渐进式 JPEG 可以同步推进各次扫描，只保留一行 MCU 的系数。
 use super::Decoder;
-use crate::media::{CORRUPT, rows};
+use crate::media::{CORRUPT, RowWindow, Thumbnail, rows};
 use entropy::{Band, Bits, Table};
-use image::RgbaImage;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 
 mod entropy;
 mod idct;
 
 struct Scans<'a> {
+    sequential: Option<[usize; 3]>,
     dc: Bits<'a>,
     selectors: [usize; 3],
     tables: [Option<Table>; 8],
@@ -23,6 +23,8 @@ impl<'a> Scans<'a> {
         let mut ac = [const { Vec::new() }; 3];
         let mut next = [1; 3];
         let mut dc = None;
+        let mut baseline = false;
+        let mut sequential = None;
         let mut sampling = None;
         let mut selectors = [0; 3];
         while !data.starts_with(&[255, 217]) {
@@ -33,7 +35,8 @@ impl<'a> Scans<'a> {
                 data.split_off(..usize::from(u16::from_be_bytes([hi, lo])).checked_sub(2)?)?;
             match marker {
                 0xe0..=0xef | 0xfe | 0xdb if dc.is_none() => (),
-                0xc2 if sampling.is_none() && dc.is_none() => {
+                0xc0 | 0xc2 if sampling.is_none() && dc.is_none() => {
+                    baseline = marker == 0xc0;
                     let &[8, h1, h2, w1, w2, 3, 1, y, _, 2, 0x11, _, 3, 0x11, _] = payload else {
                         return None;
                     };
@@ -62,14 +65,25 @@ impl<'a> Scans<'a> {
                     }
                 }
                 0xda if dc.is_none() => {
-                    let &[3, 1, a, 2, b, 3, c, 0, 0, 0] = payload else {
+                    let &[3, 1, a, 2, b, 3, c, 0, last, 0] = payload else {
                         return None;
                     };
+                    if baseline {
+                        if last != 63 || [a, b, c].iter().any(|n| n & 15 > 3) {
+                            return None;
+                        }
+                        sequential = Some([a, b, c].map(|n| 4 + usize::from(n & 15)));
+                    } else if last != 0 {
+                        return None;
+                    }
                     selectors = [a, b, c].map(|n| usize::from(n >> 4));
                     if selectors.iter().any(|&i| i > 3) {
                         return None;
                     }
                     dc = Some(Bits::scan(&mut data)?);
+                    if baseline && !data.starts_with(&[255, 217]) {
+                        return None;
+                    }
                 }
                 0xda => {
                     let &[1, id, sel, first, last, 0] = payload else {
@@ -96,10 +110,11 @@ impl<'a> Scans<'a> {
                 _ => return None,
             }
         }
-        if next != [64; 3] {
+        if !baseline && next != [64; 3] {
             return None;
         }
         Some(Self {
+            sequential,
             dc: dc?,
             tables,
             selectors,
@@ -115,8 +130,9 @@ pub(super) fn decode(
     side: usize,
     (w, h): (u32, u32),
     target: (u32, u32),
+    window: RowWindow,
     cancelled: &dyn Fn() -> bool,
-) -> Option<RgbaImage> {
+) -> Option<Thumbnail> {
     if decoder.input_colorspace()? != ColorSpace::YCbCr {
         return None;
     }
@@ -138,13 +154,14 @@ pub(super) fn decode(
     let mut planes = [(); 3].map(|_| vec![0i16; stride * step]);
     let mut dc = [0i32; 3];
     let mut row = vec![[0i32; 64]; columns * (factor * factor + 2)];
-    let mut next = 0;
-    let mut stripe = |y: usize, planes: &mut [Vec<i16>; 3]| -> Option<()> {
+    let mut stripe = |y: usize, emit: bool, planes: &mut [Vec<i16>; 3]| -> Option<()> {
         if cancelled() {
             return None;
         }
         // DC 交错扫描按 MCU 排列并包含边缘填充，AC 扫描按各分量的实际块宽排列。
-        row.fill([0; 64]);
+        if emit {
+            row.fill([0; 64]);
+        }
         for mcu in row.chunks_exact_mut(factor * factor + 2) {
             for (c, value) in dc.iter_mut().enumerate() {
                 let table = scans.tables[scans.selectors[c]].as_ref()?;
@@ -159,8 +176,19 @@ pub(super) fn decode(
                         return None;
                     }
                     block[0] = *value * i32::from(tables[c][0]);
+                    if let Some(ac) = scans.sequential {
+                        scans.dc.sequential(
+                            block,
+                            scans.tables[ac[c]].as_ref()?,
+                            tables[c],
+                            emit,
+                        )?;
+                    }
                 }
             }
+        }
+        if !emit && scans.sequential.is_some() {
+            return Some(());
         }
         for (c, plane) in planes.iter_mut().enumerate() {
             let blocks = if c == 0 { factor } else { 1 };
@@ -181,19 +209,24 @@ pub(super) fn decode(
                     for band in &mut scans.ac[c] {
                         band.read(block, scans.tables[band.table].as_ref()?, tables[c])?;
                     }
-                    idct::idct(size, block, &mut plane[(by * stride + bx) * size..], stride);
+                    if emit {
+                        idct::idct(size, block, &mut plane[(by * stride + bx) * size..], stride);
+                    }
                 }
             }
         }
         Some(())
     };
     let bounds = (target.0.min(w), target.1.min(h));
-    let image = rows::thumbnail((w, h), bounds, |line| {
-        let r = next % step;
-        if r == 0 {
-            stripe(next / step, &mut planes).ok_or(CORRUPT)?;
+    let output = rows::scaled_size((w, h), bounds);
+    let range = window.rows(output.1);
+    let mut next = 0;
+    let image = rows::band((w, h), output, range.clone(), |y, line| {
+        let r = y % step;
+        while next <= y / step {
+            stripe(next, next == y / step, &mut planes).ok_or(CORRUPT)?;
+            next += 1;
         }
-        next += 1;
         for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let i = r * stride + x;
             let cb = i32::from(planes[1][i]) - 128;
@@ -210,5 +243,14 @@ pub(super) fn decode(
         Ok(())
     })
     .ok()?;
-    (scans.dc.finished() && scans.ac.iter().flatten().all(Band::finished)).then_some(image)
+    if range.end == output.1 {
+        while next < height.div_ceil(step) {
+            stripe(next, false, &mut planes)?;
+            next += 1;
+        }
+        if !scans.dc.finished() || !scans.ac.iter().flatten().all(Band::finished) {
+            return None;
+        }
+    }
+    Some(Thumbnail::from_rows(image, range.start, output.1))
 }

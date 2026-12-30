@@ -100,6 +100,39 @@ impl<'a> Bits<'a> {
         Some(value as i32)
     }
 
+    pub(super) fn sequential(
+        &mut self,
+        block: &mut [i32; 64],
+        table: &Table,
+        quant: &[u16; 64],
+        emit: bool,
+    ) -> Option<()> {
+        let mut k = 1;
+        while k < 64 {
+            let code = self.symbol(table)?;
+            if code == 0 {
+                break;
+            }
+            if code == 0xf0 {
+                k += 16;
+                continue;
+            }
+            let size = code & 15;
+            if !(1..=10).contains(&size) {
+                return None;
+            }
+            k += usize::from(code >> 4);
+            let index = *ZIGZAG.get(k)?;
+            if emit {
+                block[index] = self.signed(size)? * i32::from(quant[index]);
+            } else {
+                self.take(size)?;
+            }
+            k += 1;
+        }
+        (k <= 64).then_some(())
+    }
+
     pub(super) fn difference(&mut self, table: &Table) -> Option<i32> {
         let n = self.symbol(table)?;
         self.signed(n)

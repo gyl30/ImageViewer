@@ -22,6 +22,8 @@ mod png_reader;
 mod previews;
 mod rows;
 pub use previews::{PreviewDecoder, PreviewStream, SharedFrame};
+pub use rows::Band;
+pub(crate) use rows::{RowWindow, Thumbnail};
 mod status;
 mod svg;
 mod xbitmap;
@@ -347,7 +349,9 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 }
 
 pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<RgbaImage> {
-    ThumbnailDecoder::default().decode(path, width, height, || false)
+    ThumbnailDecoder::default()
+        .decode(path, width, height, RowWindow::FULL, || false)
+        .map(|thumbnail| thumbnail.pixels)
 }
 
 #[derive(Default)]
@@ -361,13 +365,15 @@ impl ThumbnailDecoder {
         path: &Path,
         width: u32,
         height: u32,
+        window: RowWindow,
         cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
-    ) -> Option<RgbaImage> {
+    ) -> Option<Thumbnail> {
         let mut source = Source::open(path, cancelled.clone()).ok()?;
         let target = (width, height);
         if source.orientation == Orientation::NoTransforms
             && let Decoder::Jpeg(decoder) = &mut source.decoder
-            && let Some(image) = jpeg::spectral_thumbnail(decoder, source.size, target, &cancelled)
+            && let Some(image) =
+                jpeg::row_thumbnail(decoder, source.size, target, window, &cancelled)
         {
             return Some(image);
         }
@@ -383,7 +389,7 @@ impl ThumbnailDecoder {
             return None;
         }
         let mut frames = source.frames(target, cancelled).ok()?;
-        Some(frames.next()?.ok()?.into_buffer())
+        Some(Thumbnail::complete(frames.next()?.ok()?.into_buffer()))
     }
 }
 

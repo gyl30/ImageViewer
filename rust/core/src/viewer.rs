@@ -85,6 +85,7 @@ pub struct Card {
     pub path: String,
     pub placeholder: &'static str,
     pub image: Option<Picture>,
+    pub band: Option<crate::media::Band>,
 }
 
 impl Card {
@@ -100,6 +101,7 @@ impl Card {
             path: String::new(),
             placeholder: "",
             image,
+            band: None,
         }
     }
 }
@@ -484,12 +486,23 @@ impl Viewer {
             self.set_selection(None, None);
         }
         let photos = self.catalog.photos();
-        let visible: Vec<_> = self.layout.visible(self.viewport).collect();
+        let visible: Vec<_> = self
+            .layout
+            .visible(self.viewport)
+            .map(|i| {
+                let rect = self.layout.cards[i];
+                let fraction = |y: f32| ((y - rect.top()) / rect.height()).clamp(0., 1.);
+                (
+                    i,
+                    fraction(self.viewport.top())..fraction(self.viewport.bottom()),
+                )
+            })
+            .collect();
         let wake = self.wake_gallery_once();
         let tile_width = self.layout.width;
-        self.thumbs.request(
+        self.thumbs.request_regions(
             photos,
-            &visible,
+            visible.iter().cloned(),
             self.layout.prefetch(self.viewport),
             tile_width,
             8192,
@@ -497,7 +510,7 @@ impl Viewer {
         );
         visible
             .into_iter()
-            .map(|i| {
+            .map(|(i, _)| {
                 let photo = &photos[i];
                 let tile = self.thumbs.tile(photo);
                 let image = tile.and_then(|t| t.texture.clone());
@@ -509,6 +522,7 @@ impl Viewer {
                     name(&photo.path).into_owned(),
                     image,
                 );
+                card.band = tile.and_then(|t| t.band);
                 card.path = photo.path.to_string_lossy().into_owned();
                 if card.image.is_none() {
                     card.placeholder = if tile.is_some() {

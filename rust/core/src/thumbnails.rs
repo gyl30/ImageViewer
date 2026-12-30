@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     catalog::Photo,
-    media,
+    media::{self, Band, RowWindow, Thumbnail},
     view::{Mode, View},
 };
 use emath::{Rect, Vec2, vec2};
@@ -24,7 +25,7 @@ use emath::{Rect, Vec2, vec2};
 const MEMORY_LIMIT: usize = 64 << 20;
 const DISK_LIMIT: u64 = 128 << 20;
 const FILE_LIMIT: usize = 1000;
-// 第三个线程只接收不超过 4 MiB 的缩略图，避免三个长图解码器同时占用大块内存。
+// 分段解码可能回退到整张缩略图，第三个线程按完整尺寸限制在 4 MiB 以内。
 const WORKER_PIXELS: [u64; 3] = [u64::MAX, u64::MAX, 1024 * 1024];
 const IN_FLIGHT: usize = 4;
 const PREFETCH_LIMIT: u64 = MEMORY_LIMIT as u64 / 4;
@@ -35,6 +36,7 @@ struct Request {
     path: PathBuf,
     width: u32,
     height: u32,
+    window: RowWindow,
 }
 
 impl Request {
@@ -44,6 +46,7 @@ impl Request {
         side: u32,
         generation: u64,
         tile: Option<&Tile<T>>,
+        visible: std::ops::Range<f32>,
     ) -> Option<Self> {
         let aspect = photo.height as f64 / photo.width as f64;
         let width = target
@@ -54,14 +57,25 @@ impl Request {
         let height = ((u64::from(width) * u64::from(photo.height))
             .div_ceil(u64::from(photo.width.max(1))) as u32)
             .clamp(1, side);
-        if tile.is_some_and(|t| width as f32 <= t.requested as f32 * 1.1) {
+        if let Some(tile) = tile
+            && width as f32 <= tile.requested as f32 * 1.1
+            && tile.band.is_none_or(|band| band.covers(&visible))
+        {
             return None;
         }
+        // 首次只解可见段。继续阅读时补全一次，避免每翻一屏都重扫 JPEG。
+        let window =
+            if tile.is_none() && height > 4096 && aspect <= crate::layout::MAX_ASPECT as f64 {
+                RowWindow::around(&visible)
+            } else {
+                RowWindow::FULL
+            };
         Some(Self {
             generation,
             path: photo.path.clone(),
             width,
             height,
+            window,
         })
     }
 
@@ -86,14 +100,48 @@ impl Request {
         dir.join(format!("{}.thumb", hex::encode(hash.finalize())))
     }
 
+    fn band_path(&self, full: &Path) -> Option<PathBuf> {
+        if self.window == RowWindow::FULL {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"band-v1|");
+        hash.update(self.window.key());
+        hash.update(full.file_name()?.as_encoded_bytes());
+        Some(full.with_file_name(format!("{}.thumb", hex::encode(hash.finalize()))))
+    }
+
+    fn read_band(&self, path: &Path) -> Option<Thumbnail> {
+        let mut file = io::BufReader::new(fs::File::open(path).ok()?);
+        let mut header = [0; 4];
+        file.read_exact(&mut header).ok()?;
+        let full = u32::from_be_bytes(header);
+        if full == 0 || full > self.height {
+            return None;
+        }
+        let rows = self.window.rows(full);
+        let reader = ImageReader::with_format(file, ImageFormat::Png);
+        let pixels = self.decode_cached(reader, rows.len() as u32)?;
+        (pixels.height() == rows.len() as u32)
+            .then(|| Thumbnail::from_rows(pixels, rows.start, full))
+    }
+
     fn read_cached(&self, path: &Path) -> Option<RgbaImage> {
-        let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+        let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
         if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)) {
             return None;
         }
+        self.decode_cached(reader, self.height)
+    }
+
+    fn decode_cached(
+        &self,
+        mut reader: ImageReader<io::BufReader<fs::File>>,
+        max_height: u32,
+    ) -> Option<RgbaImage> {
         let mut limits = Limits::default();
         limits.max_image_width = Some(self.width);
-        limits.max_image_height = Some(self.height);
+        limits.max_image_height = Some(max_height);
         limits.max_alloc = Some(MEMORY_LIMIT as u64);
         reader.limits(limits);
         Some(reader.decode().ok()?.into_rgba8())
@@ -137,8 +185,8 @@ impl DiskCache {
             if let Some(wake) = done.wake {
                 wake();
             }
-            if let Some((path, pixels)) = done.write {
-                let _ = self.write(&path, &pixels);
+            if let Some(write) = done.write {
+                let _ = self.write(write);
                 queue.lock().unwrap().writing -= 1;
             }
         }
@@ -187,14 +235,26 @@ impl DiskCache {
                 .dir
                 .as_ref()
                 .map(|dir| request.cache_path(dir, version));
-            let cached = cache.as_ref().and_then(|p| request.read_cached(p));
+            let band_path = cache.as_ref().and_then(|p| request.band_path(p));
+            let cached = band_path
+                .as_ref()
+                .and_then(|p| request.read_band(p))
+                .or_else(|| {
+                    cache
+                        .as_ref()
+                        .and_then(|p| request.read_cached(p))
+                        .map(Thumbnail::complete)
+                });
             let hit = cached.is_some();
             let image = cached.or_else(|| {
                 let stop = cancelled.clone();
-                self.decoder
-                    .decode(&request.path, request.width, request.height, move || {
-                        stop.load(Ordering::Relaxed)
-                    })
+                self.decoder.decode(
+                    &request.path,
+                    request.width,
+                    request.height,
+                    request.window,
+                    move || stop.load(Ordering::Relaxed),
+                )
             });
             if cancelled.load(Ordering::Relaxed) {
                 return None;
@@ -202,20 +262,34 @@ impl DiskCache {
             if media::FileVersion::read(&request.path)? != version {
                 continue;
             }
-            return image.map(|pixels| DecodedTile {
-                version,
-                pixels: Arc::new(pixels),
-                store: cache.filter(|_| !hit),
+            return image.map(|image| {
+                let path = if image.band.is_some() {
+                    band_path
+                } else {
+                    cache
+                };
+                DecodedTile {
+                    version,
+                    band: image.band,
+                    pixels: Arc::new(image.pixels),
+                    store: path.filter(|_| !hit),
+                }
             });
         }
         None
     }
 
-    fn write(&self, path: &Path, image: &RgbaImage) -> io::Result<()> {
+    fn write(&self, write: CacheWrite) -> io::Result<()> {
+        let path = &write.path;
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        image
+        // 分段缓存使用独立的键，在 PNG 前保存整图高度。完整缩略图仍与 Qt 共享。
+        if let Some(band) = write.band {
+            tmp.write_all(&band.full.to_be_bytes())?;
+        }
+        write
+            .pixels
             .write_to(&mut tmp, ImageFormat::Png)
             .map_err(io::Error::other)?;
         let mut usage = self.usage.lock().unwrap();
@@ -235,6 +309,7 @@ impl DiskCache {
 }
 
 struct DecodedTile {
+    band: Option<Band>,
     version: media::FileVersion,
     pixels: Arc<RgbaImage>,
     store: Option<PathBuf>,
@@ -253,6 +328,7 @@ impl<T> PreviewThumbnail<T> {
 }
 
 pub struct Tile<T> {
+    pub band: Option<Band>,
     version: Option<media::FileVersion>,
     requested: u32,
     pub texture: Option<T>,
@@ -261,9 +337,15 @@ pub struct Tile<T> {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+struct CacheWrite {
+    path: PathBuf,
+    pixels: Arc<RgbaImage>,
+    band: Option<Band>,
+}
+
 struct Delivery {
     wake: Option<Wake>,
-    write: Option<(PathBuf, Arc<RgbaImage>)>,
+    write: Option<CacheWrite>,
 }
 
 #[derive(Default)]
@@ -310,10 +392,13 @@ impl Queue {
         let index = self.pending.iter().position(|job| *job == request)?;
         self.pending.remove(index);
         // 界面可立即取图。清空缓存时等待已经交给工作线程的写入完成。
-        let write = image
-            .as_mut()
-            .filter(|_| !self.clear)
-            .and_then(|tile| Some((tile.store.take()?, Arc::clone(&tile.pixels))));
+        let write = image.as_mut().filter(|_| !self.clear).and_then(|tile| {
+            Some(CacheWrite {
+                path: tile.store.take()?,
+                pixels: Arc::clone(&tile.pixels),
+                band: tile.band,
+            })
+        });
         self.writing += usize::from(write.is_some());
         self.ready.push((request, image));
         Some(Delivery {
@@ -408,17 +493,20 @@ impl<T> Thumbnails<T> {
         drop(queue);
         for (job, decoded) in ready {
             let version = decoded.as_ref().map(|tile| tile.version);
+            let band = decoded.as_ref().and_then(|tile| tile.band);
             let pixels = decoded.map(|tile| tile.pixels);
             let bytes = pixels.as_ref().map_or(0, |p| p.len());
             let texture = pixels.map(&mut upload);
             if texture.is_none()
                 && let Some(old) = self.cache.get_mut(&job.path)
+                && old.band.is_none()
             {
                 old.requested = job.width;
                 continue;
             }
             let tile = Tile {
                 version,
+                band,
                 requested: job.width,
                 texture,
                 bytes,
@@ -443,20 +531,48 @@ impl<T> Thumbnails<T> {
         side: u32,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
+        self.request_regions(
+            photos,
+            visible.iter().map(|&i| (i, 0.0..1.0)),
+            prefetch,
+            width,
+            side,
+            wake,
+        );
+    }
+
+    pub(crate) fn request_regions(
+        &mut self,
+        photos: &[Photo],
+        visible: impl ExactSizeIterator<Item = (usize, std::ops::Range<f32>)>,
+        prefetch: &[usize],
+        width: f32,
+        side: u32,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
         let target = width.round().max(1.0) as u32;
         let mut requests = Vec::new();
+        let mut upgrades = Vec::new();
         let mut visible_bytes = 0;
-        for &i in visible {
+        self.visible_count = visible.len();
+        for (i, range) in visible {
             let photo = &photos[i];
             let tile = self.cache.get(&photo.path);
             visible_bytes += tile.map_or(0, |tile| tile.bytes);
-            if requests.len() < IN_FLIGHT
-                && let Some(request) = Request::missing(photo, target, side, self.generation, tile)
+            // 先填空白卡片，再补全已经显示的缩略图。
+            let jobs = if tile.is_some() {
+                &mut upgrades
+            } else {
+                &mut requests
+            };
+            if jobs.len() < IN_FLIGHT
+                && let Some(request) =
+                    Request::missing(photo, target, side, self.generation, tile, range)
             {
-                requests.push(request);
+                jobs.push(request);
             }
         }
-        self.visible_count = visible.len();
+        requests.extend(upgrades.into_iter().take(IN_FLIGHT - requests.len()));
         self.trim(false);
 
         let wake = if requests.is_empty() {
@@ -464,15 +580,15 @@ impl<T> Thumbnails<T> {
                 (MEMORY_LIMIT.saturating_sub(visible_bytes) as u64).min(PREFETCH_LIMIT);
             for &i in prefetch
                 .iter()
-                .take(FILE_LIMIT.saturating_sub(visible.len()))
+                .take(FILE_LIMIT.saturating_sub(self.visible_count))
             {
-                if let Some(request) = Request::missing(
-                    &photos[i],
-                    target,
-                    side,
-                    self.generation,
-                    self.tile(&photos[i]),
-                ) {
+                let tile = self.tile(&photos[i]);
+                if tile.is_some_and(|t| t.band.is_some()) {
+                    continue;
+                }
+                if let Some(request) =
+                    Request::missing(&photos[i], target, side, self.generation, tile, 0.0..1.0)
+                {
                     let bytes = u64::from(request.width) * u64::from(request.height) * 4;
                     if bytes <= budget {
                         budget -= bytes;
@@ -518,7 +634,8 @@ impl<T> Thumbnails<T> {
     {
         let tile = self.tile(photo)?;
         let original = vec2(photo.width as f32, photo.height as f32);
-        if tile.version != Some(version)
+        if tile.band.is_some()
+            || tile.version != Some(version)
             || photo.bytes != version.bytes
             || original.y > original.x * crate::layout::MAX_ASPECT
         {
@@ -561,6 +678,7 @@ mod tests {
     fn returning_to_a_cancelled_thumbnail_still_delivers_the_new_request() {
         let mut queue = Queue::default();
         let request = Request {
+            window: RowWindow::FULL,
             generation: 1,
             path: "photo.jpg".into(),
             width: 160,
@@ -587,6 +705,7 @@ mod tests {
         let mut queue = Queue::default();
         let requests: Vec<_> = (0..3)
             .map(|i| Request {
+                window: RowWindow::FULL,
                 generation: 0,
                 path: format!("{i}.png").into(),
                 width: 12,
@@ -613,12 +732,14 @@ mod tests {
     fn small_worker_skips_long_cards_without_removing_them() {
         let mut queue = Queue::default();
         let large = Request {
+            window: RowWindow::around(&(0.0..0.06)),
             generation: 0,
             path: "large.jpg".into(),
             width: 256,
             height: 4097,
         };
         let small = Request {
+            window: RowWindow::FULL,
             path: "small.jpg".into(),
             height: 4096,
             ..large.clone()
@@ -634,7 +755,7 @@ mod tests {
     fn wake_precedes_disk_write_and_clear_waits_for_it() {
         let dir = tempfile::tempdir().unwrap();
         let photo = photos(dir.path(), 1).pop().unwrap();
-        let request = Request::missing::<()>(&photo, 16, 1024, 0, None).unwrap();
+        let request = Request::missing::<()>(&photo, 16, 1024, 0, None, 0.0..1.0).unwrap();
         let cached = request.cache_path(dir.path(), media::FileVersion::read(&photo.path).unwrap());
         let disk = Arc::new(DiskCache {
             dir: Some(dir.path().to_owned()),
@@ -740,7 +861,7 @@ mod tests {
             nanos in 1u64..1_000_000_000, generation in any::<u64>()
         ) {
             let root = Path::new("cache");
-            let mut job = Request { generation, path: "a.png".into(), width, height };
+            let mut job = Request { window: RowWindow::FULL, generation, path: "a.png".into(), width, height };
             let delta = std::time::Duration::from_nanos(nanos);
             let version = media::FileVersion { bytes, modified: SystemTime::UNIX_EPOCH + delta };
             let key = job.cache_path(root, version);
@@ -765,6 +886,140 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_promotes_a_band_before_exhausting_its_margin() {
+        let photo = Photo {
+            path: "strip.jpg".into(),
+            width: 256,
+            height: 10000,
+            bytes: 1,
+        };
+        let request = |tile: Option<&Tile<()>>, visible| {
+            Request::missing(&photo, 192, 8192, 0, tile, visible)
+        };
+        let initial = request(None, 0.0..0.06).unwrap();
+        let rows = initial.window.rows(initial.height);
+        assert!(rows.end as f32 > initial.height as f32 * 0.12);
+        let mut tile = Tile {
+            version: None,
+            requested: initial.width,
+            texture: Some(()),
+            bytes: 0,
+            band: Some(Band {
+                first: rows.start,
+                end: rows.end,
+                full: initial.height,
+            }),
+        };
+        assert!(request(Some(&tile), 0.0..0.06).is_none());
+        for visible in [0.06..0.12, 0.9..1.0] {
+            assert_eq!(
+                request(Some(&tile), visible).unwrap().window,
+                RowWindow::FULL
+            );
+        }
+        tile.band = None;
+        assert!(request(Some(&tile), 0.9..1.0).is_none());
+    }
+
+    #[test]
+    fn new_cards_precede_band_upgrades_and_preview_requires_a_complete_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let photos = photos(dir.path(), IN_FLIGHT + 1);
+        let mut thumbs = Thumbnails::new(None).unwrap();
+        thumbs.signals.clear(); // 只检查队列，不启动解码。
+        for photo in &photos[..IN_FLIGHT] {
+            let version = media::FileVersion {
+                bytes: photo.bytes,
+                modified: SystemTime::UNIX_EPOCH,
+            };
+            thumbs.cache.put(
+                photo.path.clone(),
+                Tile {
+                    version: Some(version),
+                    requested: 16,
+                    texture: Some(()),
+                    bytes: 0,
+                    band: Some(Band {
+                        first: 0,
+                        end: 4,
+                        full: 16,
+                    }),
+                },
+            );
+            assert!(thumbs.preview(photo, version).is_none());
+        }
+        thumbs.request_regions(
+            &photos,
+            (0..photos.len()).map(|i| (i, 0.9..1.0)),
+            &[],
+            16.,
+            8192,
+            || {},
+        );
+        let queue = thumbs.queue.lock().unwrap();
+        assert_eq!(queue.pending.len(), IN_FLIGHT);
+        assert_eq!(queue.pending[0].path, photos[IN_FLIGHT].path);
+    }
+
+    #[test]
+    fn cached_bands_are_isolated_bounded_and_cleared_with_full_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = DiskCache {
+            dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        let mut job = Request {
+            window: RowWindow::around(&(0.35..0.39)),
+            generation: 0,
+            path: dir.path().join("strip.jpg"),
+            width: 16,
+            height: 8192,
+        };
+        let version = media::FileVersion {
+            bytes: 1,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let full = job.cache_path(dir.path(), version);
+        let path = job.band_path(&full).unwrap();
+        let rows = job.window.rows(8191);
+        let band = Band {
+            first: rows.start,
+            end: rows.end,
+            full: 8191,
+        };
+        let pixels = Arc::new(RgbaImage::from_pixel(
+            job.width,
+            rows.len() as u32,
+            image::Rgba([2, 3, 4, 255]),
+        ));
+        disk.write(CacheWrite {
+            path: path.clone(),
+            pixels: pixels.clone(),
+            band: Some(band),
+        })
+        .unwrap();
+        let hit = job.read_band(&path).unwrap();
+        assert_eq!(hit.band, Some(band));
+        assert!(hit.pixels == *pixels);
+        assert!(!full.exists() && job.read_cached(&path).is_none());
+        for height in [0u32, 64, u32::MAX] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&height.to_be_bytes())
+                .unwrap();
+            assert!(job.read_band(&path).is_none());
+        }
+        job.window = RowWindow::around(&(0.7..0.75));
+        assert_ne!(job.band_path(&full).unwrap(), path);
+        job.window = RowWindow::FULL;
+        assert!(job.band_path(&full).is_none());
+        disk.prune(true);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn shared_thumbnail_reads_qt_jpeg_and_rejects_oversized_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("图 %1.jpg");
@@ -786,6 +1041,7 @@ mod tests {
         )
         .unwrap();
         let mut request = Request {
+            window: RowWindow::FULL,
             path,
             width: 128,
             height: 96,
@@ -811,6 +1067,7 @@ mod tests {
         )
         .unwrap();
         let request = Request {
+            window: RowWindow::FULL,
             path,
             generation: 0,
             width: 64,
