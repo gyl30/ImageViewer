@@ -16,6 +16,7 @@ class jpeg_band_cache
     ~jpeg_band_cache();
     QImage read(image_file& file, const load_task& task, image_version version, const jpeg_layout& layout);
     void clear();
+    qsizetype bytes() const;
 
    private:
     struct decoder;
@@ -25,7 +26,7 @@ class jpeg_band_cache
         QList<int> offsets;
     };
     QCache<QString, restart_index> indexes_{256 * 1024};
-    QMutex mutex_;
+    mutable QMutex mutex_;
     QCache<QString, decoder> entries_;
     quint64 generation_ = 0;
 };

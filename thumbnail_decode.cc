@@ -140,9 +140,12 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
         const auto layout = header.jpeg ? header.jpeg : pipeline.header(task.path, version).jpeg;
         if (layout && (layout->sequential || layout->progressive))
         {
-            image = pass == thumbnail_pass::stream
-                        ? pipeline.spectral.read(file, task, version, layout->spectral_scan, preview)
-                        : pipeline.bands.read(file, task, version, *layout);
+            image = pipeline.rows.read(task, version, [&](const load_task& part)
+            {
+                if (pass != thumbnail_pass::stream) { return pipeline.bands.read(file, part, version, *layout); }
+                return pipeline.spectral.read(file, part, version, layout->spectral_scan,
+                                              part.clip == task.clip ? preview : nullptr);
+            });
             if (!image.isNull() && !interrupted)
             {
                 timing.read_ns = read.nsecsElapsed();

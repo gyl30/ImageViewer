@@ -103,7 +103,7 @@ int main() { jpeg_decompress_struct info{}; unsigned char* profile{}; unsigned l
 return jpeg_read_icc_profile(&info, &profile, &len); }" IMAGEVIEWER_HAS_JPEG_ICC)
         unset(CMAKE_REQUIRED_LIBRARIES)
         if(IMAGEVIEWER_HAS_JPEG_ICC)
-            target_sources(imageviewer_core PRIVATE jpeg_band.cc jpeg_spectral.cc jpeg_scan.cc)
+            target_sources(imageviewer_core PRIVATE jpeg_band.cc jpeg_spectral.cc jpeg_scan.cc jpeg_rows.cc)
             target_compile_definitions(imageviewer_core PUBLIC IMAGEVIEWER_JPEG_BANDS)
             target_link_libraries(imageviewer_core PRIVATE JPEG::JPEG)
         endif()

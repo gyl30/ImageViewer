@@ -30,6 +30,13 @@ class jpeg_spectral_cache
         QList<int> ends;
     };
     QCache<QString, scan_map> indexes_{256};
+    struct overview
+    {
+        image_version version;
+        QRect clip;
+        QImage image;
+    };
+    QCache<QString, overview> previews_{1024 * 1024};
     quint64 generation_ = 0;
 };
 

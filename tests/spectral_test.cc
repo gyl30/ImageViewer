@@ -95,6 +95,107 @@ class spectral_test : public QObject
         QCOMPARE(loaded.first().at(2).value<QImage>(), expected);
     }
 
+    void interrupted_preview()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("overview.jpg");
+        const QSize size(264, 3608);
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        const auto bytes = make_jpeg(size, 2);
+        QCOMPARE(out.write(bytes), bytes.size());
+        out.close();
+        bool cancel = false;
+        image_file file(path, [&]() { return cancel; });
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto layout = read_jpeg_layout(file);
+        const auto version = image_version::read(path);
+        jpeg_spectral_cache cache;
+        load_task task{1, path, size / 2, 1, size, {0, 2304, 264, 640}};
+        QImage first;
+        QVERIFY(cache.read(file, task, version, layout.spectral_scan, [&](const QImage& image)
+        {
+            first = image;
+            cancel = true;
+        }).isNull());
+        QVERIFY(!first.isNull());
+        QVERIFY(cache.bytes() >= first.sizeInBytes());
+        cancel = false;
+        task.clip.adjust(0, 64, 0, -64);
+        task.target_size = size / 4;
+        QImage second;
+        const auto result = cache.read(file, task, version, layout.spectral_scan, [&](const QImage& image) { second = image; });
+        QCOMPARE(second, first.copy(0, 8, first.width(), 64));
+        QImageReader reference(path);
+        reference.setScaledSize(size / 4);
+        QCOMPARE(result, reference.read().copy(0, task.clip.top() / 4, 66, 128));
+        cache.clear();
+        QCOMPARE(cache.bytes(), 0);
+    }
+
+    void cached_rows()
+    {
+        jpeg_rows cache;
+        load_task task{1, "rows.jpg", {129, 1000}, 1, {517, 4007}, {}};
+        image_version version{1024, 1, 0};
+        QList<QRect> decoded;
+        const auto read = [&](int y, int h)
+        {
+            task.clip = {0, y, 517, h};
+            return cache.read(task, version, [&](const load_task& part)
+            {
+                decoded.append(part.clip);
+                const int d = jpeg_divisor(517, part.target_size.width());
+                QImage image((517 + d - 1) / d, (part.clip.height() + d - 1) / d, QImage::Format_RGB32);
+                image.setColorSpace(QColorSpace::SRgb);
+                for (int i = 0; i < image.height(); ++i)
+                {
+                    std::fill_n(reinterpret_cast<QRgb*>(image.scanLine(i)), image.width(),
+                                0xff000000u + unsigned(i + part.clip.top() / d));
+                }
+                return image;
+            });
+        };
+        QVERIFY(!read(0, 1024).isNull());
+        QVERIFY(!read(2048, 1959).isNull());
+        decoded.clear();
+        const auto image = read(512, 3495);
+        QCOMPARE(decoded, QList<QRect>({QRect(0, 1024, 517, 1024)}));
+        QCOMPARE(image.size(), QSize(130, 874));
+        QCOMPARE(image.colorSpace(), QColorSpace(QColorSpace::SRgb));
+        for (int i = 0; i < image.height(); ++i) { QCOMPARE(image.pixel(129, i), 0xff000000u + 128 + unsigned(i)); }
+        decoded.clear();
+        task.target_size.setWidth(120);
+        QCOMPARE(read(512, 3495), image);
+        QVERIFY(decoded.isEmpty());
+        ++version.nanos;
+        QCOMPARE(read(512, 3495), image);
+        QCOMPARE(decoded.size(), 1);
+        task.target_size.setWidth(258);
+        QCOMPARE(read(512, 3495).height(), 1748);
+        QCOMPARE(decoded.size(), 2);
+        cache.clear();
+        QCOMPARE(cache.bytes(), 0);
+        QVERIFY(!read(512, 3495).isNull());
+        QCOMPARE(decoded.size(), 3);
+
+        QRandomGenerator random(20261230);
+        for (int i = 0; i < 160; ++i)
+        {
+            const int d = 1 << random.bounded(4);
+            task.target_size = {517 / d, 4007 / d};
+            const int top = random.bounded(250) * 16;
+            const int bottom = std::min(4007, top + (1 + random.bounded(120)) * 16);
+            const auto result = read(top, bottom - top);
+            QCOMPARE(result.height(), (bottom - top + d - 1) / d);
+            for (int y = 0; y < result.height(); ++y)
+            {
+                QCOMPARE(result.pixel(0, y), 0xff000000u + unsigned(top / d + y));
+            }
+            QVERIFY(cache.bytes() <= 4 * 1024 * 1024);
+        }
+    }
+
     void bands_data()
     {
         QTest::addColumn<int>("sampling");

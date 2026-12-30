@@ -67,6 +67,18 @@ void limit_arena_retention()
 #endif
 }
 
+// 只有原生采样网格上的分段可以直接拼接；平滑缩放后的像素受所在区间影响。
+bool lossless_band(const load_task& task)
+{
+    const auto clip = task.clip;
+    if (clip.isEmpty() || !use_band_reader(task.original_size) || task.target_size.isEmpty()) { return false; }
+    const int width = task.target_size.width();
+    const int divisor = jpeg_divisor(task.original_size.width(), width);
+    return qint64(width) * divisor == task.original_size.width() && clip.top() % divisor == 0 &&
+           clip.height() % divisor == 0 && clip.height() / divisor <= task.target_size.height() &&
+           qint64(width) * (clip.height() / divisor) <= 1024 * 1024;
+}
+
 QString thumbnail_directory()
 {
 #ifdef Q_OS_WIN
@@ -155,7 +167,7 @@ QString image_loader::disk_cache_path(const load_task& task, image_version versi
                        .arg(path);
     if (!task.clip.isEmpty())
     {
-        seed.prepend(QString("band-v1|%1|%2|").arg(task.clip.y()).arg(task.clip.height()));
+        seed.prepend(QString("band-v%1|%2|%3|").arg(lossless_band(task) ? 2 : 1).arg(task.clip.y()).arg(task.clip.height()));
     }
     const QByteArray hash = QCryptographicHash::hash(seed.toUtf8(), QCryptographicHash::Sha256).toHex();
     return disk_cache_dir_ + "/" + QString::fromLatin1(hash) + ".thumb";
@@ -265,12 +277,27 @@ bool image_loader::has_decode_budget(qint64 cost) const
     }
     // 待写任务通常与内存缓存共享图像，按两者较大的占用预留空间。
     const auto pixels = std::max<qint64>(cache_.totalCost(), disk_cache_.pending_bytes());
-    auto retained = pipeline_->preview_bytes() + pixels;
-#ifdef IMAGEVIEWER_JPEG_BANDS
-    retained += pipeline_->spectral.bytes();
-#endif
+    const auto retained = pipeline_->retained_bytes() + pixels;
     return oversized <= 1 && regular + retained <= kDecodeBudgetBytes &&
            regular + oversized * kExclusiveDecodeBytes + retained <= decode_budget_;
+}
+
+bool image_loader::shares_rows(const decode_job& job) const
+{
+    const auto& task = job.task;
+    if (task.clip.isEmpty() || !use_band_reader(task.original_size)) { return false; }
+    const auto divisor = jpeg_divisor(task.original_size.width(), task.target_size.width());
+    for (const auto& active : decoding_)
+    {
+        const auto& other = active.task;
+        if (!active.cancelled && active.cache_generation == job.cache_generation &&
+            other.path == task.path && other.original_size == task.original_size && active.version == job.version &&
+            other.clip.intersects(task.clip) && jpeg_divisor(other.original_size.width(), other.target_size.width()) == divisor)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void image_loader::load_next()
@@ -318,7 +345,7 @@ void image_loader::load_next()
             }
             last_band_cancel_.invalidate();
         }
-        if (decode && (decoding_.contains(job.cache_key) || !has_decode_budget(job.cost)))
+        if (decode && (decoding_.contains(job.cache_key) || !has_decode_budget(job.cost) || shares_rows(job)))
         {
             if (decoding_.size() >= decode_pool_.maxThreadCount()) { return; }
             continue;
@@ -367,6 +394,20 @@ void image_loader::start_probe(decode_job& pending)
     pending.probe = ++next_probe_;
     pending.cache_generation = cache_generation_;
     pending.ready = false;
+    // 完整缩略图命中时直接复用缓存键，交付前仍由 load_next 校验文件版本。
+    if (pending.task.clip.isEmpty() && pending.cache_key.isEmpty())
+    {
+        const auto* recent = recent_.object(pending.task.path);
+        if (recent && recent->clip.isEmpty() && recent->target == pending.task.target_size &&
+            recent->original == pending.task.original_size && cache_.contains(recent->key))
+        {
+            pending.version = recent->version;
+            pending.cache_key = recent->key;
+            pending.source = thumbnail_source::memory;
+            pending.ready = true;
+            return;
+        }
+    }
     ++probing_;
     probe_pool_.start([this, job = pending]() mutable
     {
@@ -433,6 +474,13 @@ void image_loader::start_probe(decode_job& pending)
                         job.cache_key = whole_key;
                     }
                 }
+#ifdef IMAGEVIEWER_JPEG_BANDS
+                if (disk_image.isNull() && lossless_band(job.task))
+                {
+                    disk_image = pipeline_->rows.compose(job.task, job.version, read_thumbnail);
+                    job.composed = !disk_image.isNull();
+                }
+#endif
                 emit stage_sample(QStringLiteral("disk_lookup"), timer.nsecsElapsed());
                 if (disk_image.isNull())
                 {
@@ -516,13 +564,24 @@ void image_loader::start_decode(const decode_job& job)
 
 void image_loader::remember(const decode_job& job, const QImage& image)
 {
-    // 常驻最近一屏，单张大图仍可使用完整缓存额度。
-    const auto limit = std::clamp<qsizetype>(image.sizeInBytes(), 8 * 1024 * 1024, kThumbnailCacheMiB * 1024 * 1024);
+    // 原生行、解码会话和成品共享常驻额度，保留至少 3 MiB 用于短距离回滚。
+    constexpr qint64 mib = 1024 * 1024;
+    const auto retained = pipeline_->retained_bytes();
+    qint64 available = std::min(kDecodeBudgetBytes, decode_budget_) - retained;
+    for (const auto& active : std::as_const(decoding_)) { available -= active.cost; }
+    const auto window = std::max(3 * mib, std::min(8 * mib - retained, available));
+    const auto limit = std::clamp<qsizetype>(image.sizeInBytes(), window, kThumbnailCacheMiB * mib);
     cache_.setMaxCost(limit);
     const auto& task = job.task;
     if (cache_.insert(job.cache_key, new QImage(image), image.sizeInBytes()) && !task.original_size.isEmpty())
     {
         recent_.insert(task.path, new recent_thumbnail{job.version, job.cache_key, task.original_size, task.target_size, task.clip});
+#ifdef IMAGEVIEWER_JPEG_BANDS
+        if (!job.composed && lossless_band(task))
+        {
+            pipeline_->rows.remember_thumbnail(task, job.version, job.cache_key);
+        }
+#endif
     }
 }
 
@@ -564,7 +623,8 @@ void image_loader::finish_decode(const QString& cache_key, const QImage& image, 
     {
         QElapsedTimer timer;
         timer.start();
-        const bool opaque_jpeg = jpeg && !image.hasAlphaChannel();
+        // 可拼接分段必须无损，避免新区域混入二次 JPEG 压缩产生的误差。
+        const bool opaque_jpeg = jpeg && !image.hasAlphaChannel() && !lossless_band(job.task);
         if (!disk_cache_.try_store(cache_key, image, opaque_jpeg))
         {
             // 只保留键。内存缓存已淘汰的图片不再占用待写预算。

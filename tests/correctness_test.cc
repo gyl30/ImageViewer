@@ -178,6 +178,7 @@ class correctness_test : public QObject
     void jpeg_band_pixels_data();
     void jpeg_band_pixels();
     void jpeg_band_retry();
+    void jpeg_cached_ranges();
     void scrolling_retains_adjacent_rows();
 #endif
     void preview_does_not_complete_request();
@@ -1273,6 +1274,60 @@ void correctness_test::scrolling_retains_adjacent_rows()
     QCOMPARE(item.start_request(6, width * 2, rows(2048, 2048)), rows(2048, 2048));
 }
 
+void correctness_test::jpeg_cached_ranges()
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("bands.jpg");
+    const QSize size(512, 12288);
+    QImage input(size, QImage::Format_RGB32);
+    input.fill(Qt::red);
+    QPainter painter(&input);
+    painter.fillRect(0, 1024, 512, 1024, Qt::blue);
+    painter.end();
+    QVERIFY(input.save(path));
+    image_loader loader;
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    const auto task = [&](int id, int y, int h) { return load_task{quint64(id), path, size / 2, 1, size, {0, y, 512, h}}; };
+    const auto a = task(1, 0, 1024), b = task(2, 1024, 1024);
+    loader.request_thumbnails({a, b});
+    QTRY_COMPARE(loaded.size(), 2);
+    loader.disk_cache_.pool_.waitForDone();
+    const auto version = image_version::read(path);
+    const auto whole = task(3, 512, 1024);
+    loader.cache_.clear();
+    loader.request_thumbnails({whole});
+    QTRY_COMPARE(loaded.size(), 3);
+    QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::disk);
+    const auto result = loaded.last()[2].value<QImage>();
+    QCOMPARE(result.size(), QSize(256, 512));
+    QVERIFY(result.pixelColor(0, 255).red() > 245);
+    QVERIFY(result.pixelColor(0, 256).blue() > 245);
+    QVERIFY(!QFileInfo::exists(loader.disk_cache_path(whole, version)));
+    loader.cache_.clear();
+    QVERIFY(QFile::remove(loader.disk_cache_path(b, version)));
+    loader.request_thumbnails({task(4, 512, 1024)});
+    QTRY_COMPARE(loaded.size(), 4);
+    QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::decoded);
+    const auto fallback = loaded.last()[2].value<QImage>();
+    QVERIFY(fallback.pixelColor(0, 128).red() > 245);
+    QVERIFY(fallback.pixelColor(0, 384).blue() > 245);
+
+    loader.clear_cache();
+    loaded.clear();
+    loader.request_thumbnails({task(5, 0, 1536), task(6, 1024, 1024)});
+    QTRY_COMPARE(loaded.size(), 2);
+    QSet<quint64> ids;
+    for (const auto& result : std::as_const(loaded))
+    {
+        const auto id = result[0].toULongLong();
+        ids.insert(id);
+        QCOMPARE(result[6].toRect(), id == 5 ? task(5, 0, 1536).clip : b.clip);
+        QVERIFY(!result[2].value<QImage>().isNull());
+    }
+    QCOMPARE(ids, QSet<quint64>({5, 6}));
+    QCOMPARE(loader.pipeline_->rows.bytes(), 256 * 1024 * 4);
+}
+
 void correctness_test::jpeg_band_retry()
 {
     QTemporaryDir dir;
@@ -1595,9 +1650,11 @@ void correctness_test::thumbnail_size_reuse()
     request(256, {}, source::decoded, {});
     request(224, second.adjusted(0, 16, 0, 0), source::memory, {});
     request(270, {}, source::decoded, {});
+    request(270, {}, source::memory, {});
     image.fill(Qt::red);
     QVERIFY(image.save(path, "JPEG", 98));
-    request(240, {}, source::decoded, {});
+    request(270, {}, source::decoded, {});
+    request(240, {}, source::memory, {});
     QVERIFY(loaded.last()[2].value<QImage>().pixelColor(0, 0).red() > 240);
 }
 

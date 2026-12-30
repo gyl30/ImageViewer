@@ -264,12 +264,13 @@ void jpeg_spectral_cache::clear()
     ++generation_;
     entries_.clear();
     indexes_.clear();
+    previews_.clear();
 }
 
 qsizetype jpeg_spectral_cache::bytes() const
 {
     QMutexLocker lock(&mutex_);
-    return entries_.totalCost();
+    return entries_.totalCost() + previews_.totalCost();
 }
 
 QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_version version, int first_scan,
@@ -306,7 +307,31 @@ QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_
         }
         if (preview && clip.top() >= 8 * size.width())
         {
-            const auto draft = d->overview(file, size, clip);
+            // 完整解码被跳屏打断时，下次仍可直接交付同一文件的低频预览。
+            lock.relock();
+            const auto* cached = previews_.object(task.path);
+            const bool hit = cached && cached->version == version && cached->clip.contains(clip);
+            QImage draft = hit ? cached->image : QImage{};
+            const int origin = hit ? cached->clip.top() / 8 : 0;
+            lock.unlock();
+            if (hit)
+            {
+                const int y = clip.top() / 8;
+                draft = draft.copy(0, y - origin, draft.width(), clip.bottom() / 8 + 1 - y);
+            }
+            else
+            {
+                draft = d->overview(file, size, clip);
+                if (!draft.isNull())
+                {
+                    lock.relock();
+                    if (generation == generation_)
+                    {
+                        previews_.insert(task.path, new overview{version, clip, draft}, draft.sizeInBytes());
+                    }
+                    lock.unlock();
+                }
+            }
             if (!draft.isNull() && !file.cancelled()) { preview(draft); }
         }
     }

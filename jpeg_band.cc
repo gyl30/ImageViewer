@@ -261,6 +261,12 @@ struct jpeg_band_cache::decoder
 jpeg_band_cache::jpeg_band_cache() : entries_(1024 * 1024) {}
 jpeg_band_cache::~jpeg_band_cache() = default;
 
+qsizetype jpeg_band_cache::bytes() const
+{
+    QMutexLocker lock(&mutex_);
+    return entries_.totalCost() + indexes_.totalCost();
+}
+
 void jpeg_band_cache::clear()
 {
     QMutexLocker lock(&mutex_);

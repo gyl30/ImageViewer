@@ -55,10 +55,20 @@ image_header image_pipeline::header(const QString& path, image_version version)
     return result;
 }
 
+qint64 image_pipeline::retained_bytes() const
+{
+    auto bytes = preview_bytes();
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    bytes += bands.bytes() + spectral.bytes() + rows.bytes();
+#endif
+    return bytes;
+}
+
 void image_pipeline::clear()
 {
     QMutexLocker lock(&mutex_);
 #ifdef IMAGEVIEWER_JPEG_BANDS
+    rows.clear();
     bands.clear();
     spectral.clear();
 #endif

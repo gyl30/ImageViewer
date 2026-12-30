@@ -63,11 +63,13 @@ class image_loader : public QObject
         thumbnail_source source = thumbnail_source::failed;
         thumbnail_pass pass = thumbnail_pass::normal;
         qint64 fallback_cost = 0;
+        bool composed = false;
     };
 
     // 须持有 mutex_ 时调用。
     void schedule_load();
     [[nodiscard]] bool has_decode_budget(qint64 cost) const;
+    bool shares_rows(const decode_job& job) const;
     void load_next();
     [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
     void start_probe(decode_job& job);
