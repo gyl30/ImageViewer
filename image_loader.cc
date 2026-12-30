@@ -20,8 +20,8 @@
 namespace
 {
 constexpr int kMaxParallelDecodes = 4;
-// 普通并发任务合计最多 30 MiB，另允许一张超大图。可用内存不足时两者共用缩减后的额度。
-constexpr qint64 kDecodeBudgetBytes = 30 * 1024 * 1024;
+// 普通并发任务合计最多 36 MiB，另允许一张超大图。可用内存不足时两者共用缩减后的额度。
+constexpr qint64 kDecodeBudgetBytes = 36 * 1024 * 1024;
 qint64 thread_cpu_ns()
 {
 #ifdef Q_OS_LINUX
@@ -55,7 +55,7 @@ void limit_arena_retention()
 #ifdef __GLIBC__
     static const bool configured = []()
     {
-        constexpr int kMmapThresholdBytes = 1024 * 1024;
+        constexpr int kMmapThresholdBytes = 256 * 1024;
         if (qEnvironmentVariableIsSet("MALLOC_MMAP_THRESHOLD_")) { return false; }
         for (const auto& tunable : qgetenv("GLIBC_TUNABLES").split(':'))
         {

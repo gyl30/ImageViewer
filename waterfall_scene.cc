@@ -687,6 +687,12 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
     {
         return;
     }
+    // 整屏都是长图时，先启动像素较多的列，避免最大的任务最后才开始。
+    const bool all_long = std::all_of(pending.cbegin(), pending.cend(), [&](int index)
+    {
+        const auto& model = all_models_[index];
+        return use_band_reader(model.original_size) && model.layout_rect.height() >= 3 * visible_rect.height();
+    });
     std::sort(pending.begin(), pending.end(), [&](int left, int right)
     {
         const auto& a = all_models_[left].layout_rect;
@@ -696,6 +702,13 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         if (a_visible != b_visible)
         {
             return a_visible;
+        }
+        if (all_long)
+        {
+            const auto pixels = [](QSize size) { return qint64{size.width()} * size.height(); };
+            const auto lhs = pixels(all_models_[left].original_size);
+            const auto rhs = pixels(all_models_[right].original_size);
+            if (lhs != rhs) { return lhs > rhs; }
         }
         return std::abs(a.center().y() - visible_rect.center().y()) <
                std::abs(b.center().y() - visible_rect.center().y());

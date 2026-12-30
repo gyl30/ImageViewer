@@ -146,9 +146,9 @@ Rust 为非交错静态 PNG 生成缩略图和限宽预览时，可以逐行解�
 图片需要先校正方向、逐行处理占用更多内存或坐标超出精确采样范围时，仍按整帧处理。查看原始大小时仍需保存完整的显示像素。
 逐行解码沿用原有的单帧大小限制。
 
-Qt 图库按可见区域读取部分 JPEG 长图。跳到不同区域时会取消过期的分段请求，分段缓存只用于图库。普通缩略图并发解码按 30 MiB 估算预算调度，允许单个任务超出预算，也允许一张超大图与小图并行。这个预算只用于安排解码，进程还要为窗口、图像缓存和解码器分配内存。
+Qt 图库按可见区域读取部分 JPEG 长图。跳到不同区域时会取消过期的分段请求，分段缓存只用于图库。普通缩略图并发解码按 36 MiB 估算预算调度，允许单个任务超出预算，也允许一张超大图与小图并行。这个预算只用于安排解码，进程还要为窗口、图像缓存和解码器分配内存。
 
-检测到支持跳行和 ICC 的 libjpeg-turbo 时，Qt 会为至少 629 万像素、文件不超过 16 MiB 且无需方向校正的长 JPEG 尝试按行解码。目标高度至少 2400 像素、卡片至少三屏高时才请求分段。顺序编码图可以从上一段继续读取。部分渐进式 JPEG 只保留显示区域及相邻行的完整系数，跳到深处仍需扫描前面的压缩数据。超出适用范围或按行解码失败时使用 Qt 解码器。可在配置时用 `-DIMAGEVIEWER_JPEG_BANDS=OFF` 关闭此功能，Qt 仍可裁剪部分顺序编码长图。
+检测到支持跳行和 ICC 的 libjpeg-turbo 时，Qt 会为至少 629 万像素、文件不超过 16 MiB 且无需方向校正的长 JPEG 尝试按行解码。目标高度至少 2400 像素、卡片至少三屏高时才请求分段。连续滚动时，图库复用同一文件版本和请求宽度下的可见分段，只补齐一侧缺少的行。顺序编码图可以从上一段继续读取，解码器无需再保存上一段的原始像素。部分渐进式 JPEG 只保留显示区域及相邻行的完整系数，跳到深处仍需扫描前面的压缩数据。超出适用范围或按行解码失败时使用 Qt 解码器。可在配置时用 `-DIMAGEVIEWER_JPEG_BANDS=OFF` 关闭此功能，Qt 仍可裁剪部分顺序编码长图。
 
 六端支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
 这项限制会拦截超大渐进式 JPEG 和部分多扫描 JPEG。缩小解码的输出和其他格式的单帧像素预算均为 256 MiB。
@@ -240,7 +240,7 @@ SEED=371 STEPS=100 tools/ui-fuzz.sh build/ImageViewer target/debug/imageviewer-g
 工程最低支持 Qt 6.4.2，需要 Core、Gui、Widgets、Concurrent、Svg 模块和 zlib 开发文件。Fedora 使用 `zlib-devel`。Windows CI 使用 `vcpkg install zlib:x64-windows-static-md`，配置 CMake 时通过 `ZLIB_ROOT` 指定安装目录。
 Qt 6.2.4 已实测无法编译现有目录权限接口；未为旧 Qt 添加兼容分支。
 
-Linux 构建时，若 `pkg-config` 检测到 libdeflate 1.10 或更高版本，程序会加速部分 16 位 PNG 缩略图的解码。Debian 和 Ubuntu 可安装 `pkg-config` 和 `libdeflate-dev`。未安装依赖或配置时指定 `-DIMAGEVIEWER_USE_LIBDEFLATE=OFF`，程序会沿用 Qt 解码。
+Linux 构建时，若 `pkg-config` 检测到 libdeflate 1.10 或更高版本，程序会加速部分 16 位 PNG 缩略图的解码。支持逐行缩小的任务按压缩文件、行缓冲和缩略图的大小预约内存。遇到不支持的 PNG 数据块时，会重新申请整图解码预算并交给 Qt 读取。Debian 和 Ubuntu 可安装 `pkg-config` 和 `libdeflate-dev`。未安装依赖或配置时指定 `-DIMAGEVIEWER_USE_LIBDEFLATE=OFF`，程序会沿用 Qt 解码。
 
 ```sh
 # Debian 12 / Ubuntu 24.04 构建依赖

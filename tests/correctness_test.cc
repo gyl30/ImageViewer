@@ -1208,7 +1208,7 @@ void correctness_test::jpeg_band_pixels()
     QVERIFY(file.open(QIODevice::ReadOnly));
     const auto layout = read_jpeg_layout(file);
     const auto version = image_version::read(path);
-    for (const int top : {0, 768, 3328, 11264, 1024})
+    for (const int top : {0, 1536, 768, 3328, 11264, 1024})
     {
         const QRect rows(0, top, original.width(), 1536);
         const load_task task{++id, path, target, 1, original, rows};
@@ -1785,17 +1785,17 @@ void correctness_test::decode_budget_tracks_available_memory()
     QVERIFY(loader.has_decode_budget(15 * kMiB));
     QVERIFY(!loader.has_decode_budget(64 * kMiB));
 
-    // 内存充足也不能让普通任务合计超过 30 MiB。
+    // 内存充足也不能让普通任务合计超过 36 MiB。
     loader.decoding_.clear();
-    loader.decoding_.insert("regular", {{2, "regular.png", {80, 80}, 1}, {}, "regular", 15 * kMiB});
-    QVERIFY(loader.has_decode_budget(15 * kMiB));
-    QVERIFY(!loader.has_decode_budget(15 * kMiB + 1));
+    loader.decoding_.insert("regular", {{2, "regular.png", {80, 80}, 1}, {}, "regular", 18 * kMiB});
+    QVERIFY(loader.has_decode_budget(18 * kMiB));
+    QVERIFY(!loader.has_decode_budget(18 * kMiB + 1));
 }
 
 void correctness_test::decode_budget_is_bounded()
 {
     constexpr qint64 kExclusive = 64 * 1024 * 1024;
-    constexpr qint64 kBudget = 30 * 1024 * 1024;
+    constexpr qint64 kBudget = 36 * 1024 * 1024;
     QTemporaryDir dir;
     QList<load_task> tasks;
     const auto add = [&](const QString& name) { tasks.append({quint64(tasks.size() + 1), dir.filePath(name), {60, 600}, 1}); };

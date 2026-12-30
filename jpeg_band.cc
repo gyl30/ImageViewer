@@ -111,13 +111,22 @@ struct jpeg_band_cache::decoder
     int divisor = 1;
     image_version version;
     QColorSpace color;
-    int first = 0;
-    QImage rows;
     unsigned char* profile = nullptr;
 
     std::array<coefficient_window, 3> windows;
     int components = 0;
     int top = 0;
+
+    qsizetype cache_cost() const
+    {
+        // 计入解码器、行缓冲和为 ICC 保存的 APP2 段。
+        qsizetype bytes = sizeof(decoder) + 64 * 1024 + 32 * info.output_width;
+        for (auto* marker = info.marker_list; marker; marker = marker->next)
+        {
+            bytes += sizeof(*marker) + 2 * marker->data_length;
+        }
+        return bytes;
+    }
 
     static jvirt_barray_ptr request_blocks(j_common_ptr c, int pool, boolean, JDIMENSION width,
                                            JDIMENSION height, JDIMENSION access)
@@ -239,7 +248,7 @@ struct jpeg_band_cache::decoder
     }
 };
 
-jpeg_band_cache::jpeg_band_cache() : entries_(7 * 1024 * 1024) {}
+jpeg_band_cache::jpeg_band_cache() : entries_(1024 * 1024) {}
 jpeg_band_cache::~jpeg_band_cache() = default;
 
 void jpeg_band_cache::clear()
@@ -266,7 +275,7 @@ QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_vers
     lock.unlock();
     const auto position = file.pos();
     const auto restore = qScopeGuard([&]() { file.seek(position); });
-    if (!d || !(d->version == version) || d->divisor != divisor || top < d->first || !layout.sequential)
+    if (!d || !(d->version == version) || d->divisor != divisor || top < int(d->info.output_scanline) || !layout.sequential)
     {
         d = std::make_unique<decoder>();
         d->top = clip.top();
@@ -285,20 +294,12 @@ QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_vers
     }
     QImage output(d->info.output_width, end - top, QImage::Format_RGB32);
     if (output.isNull() || end > int(d->info.output_height)) { return {}; }
-    const int overlap = std::min(end, int(d->info.output_scanline)) - top;
-    if (overlap > 0)
-    {
-        if (top - d->first + overlap > d->rows.height() || output.width() != d->rows.width()) { return {}; }
-        std::memcpy(output.bits(), d->rows.constScanLine(top - d->first), overlap * output.bytesPerLine());
-    }
     if (!d->consume(output, top)) { return {}; }
     output.setColorSpace(d->color);
     d->input = nullptr;
-    if (layout.sequential && end == int(d->info.output_scanline) && end < int(d->info.output_height))
+    if (layout.sequential && end < int(d->info.output_height))
     {
-        d->rows = output;
-        d->first = top;
-        const auto cost = output.sizeInBytes() + sizeof(decoder);
+        const auto cost = d->cache_cost();
         lock.relock();
         if (generation == generation_) { entries_.insert(task.path, d.release(), cost); }
         lock.unlock();
