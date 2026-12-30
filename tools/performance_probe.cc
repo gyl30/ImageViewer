@@ -329,14 +329,21 @@ class performance_probe : public QObject
     {
         QElapsedTimer wait;
         wait.start();
+        bool drained = false;
         while (wait.elapsed() < timeout)
         {
             QTest::qWait(20);
             QMutexLocker locker(&window_.image_loader_->mutex_);
-            if (scan_done_ && !window_.scene_->is_laying_out_ && !window_.image_loader_->is_loading_)
+            if (!scan_done_ || window_.scene_->is_laying_out_ || window_.image_loader_->is_loading_)
             {
-                return true;
+                drained = false;
+                continue;
             }
+            locker.unlock();
+            // 解码队列清空后，界面线程还要接收结果，可能再次补齐可见分段。
+            QMutexLocker timing(&timing_mutex_);
+            if (drained || (pending_.size() == cancelled_count_ && display_pending_.isEmpty() && painting_.isEmpty())) { return true; }
+            drained = true;
         }
         return false;
     }
