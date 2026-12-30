@@ -70,6 +70,7 @@ class image_loader : public QObject
     [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
     void start_probe(decode_job& job);
     void finish_probe(const decode_job& job, const QImage& disk_image);
+    void remember(const decode_job& job, const QImage& image);
     void flush_writes();
     void start_decode(const decode_job& job);
     void finish_decode(const QString& cache_key, const QImage& image, bool jpeg);
@@ -87,6 +88,15 @@ class image_loader : public QObject
     QThreadPool decode_pool_;
     QHash<QString, decode_job> decoding_;
     QCache<QString, QImage> cache_;
+    struct recent_thumbnail
+    {
+        image_version version;
+        QString key;
+        QSize original;
+        QSize target;
+        QRect clip;
+    };
+    QCache<QString, recent_thumbnail> recent_{256};
     // 每次清空缓存时递增，只在本对象所在线程访问。
     quint64 cache_generation_ = 0;
     QList<decode_job> task_queue_;

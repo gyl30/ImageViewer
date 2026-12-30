@@ -232,6 +232,7 @@ void image_loader::clear_cache()
     {
         QMutexLocker locker(&mutex_);
         cache_.clear();
+        recent_.clear();
         // 在途解码仍会交付给请求者，但不再写入清空后的缓存。
         ++cache_generation_;
     }
@@ -300,23 +301,7 @@ void image_loader::load_next()
             return;
         }
         const auto& task = job.task;
-        locker.unlock();
-        const auto version = image_version::read(task.path);
-        locker.relock();
-        if (abort_ || i >= task_queue_.size() || task_queue_.at(i).probe != job.probe)
-        {
-            schedule_load();
-            return;
-        }
-        const auto* cached = cache_.object(job.cache_key);
-        if (!(version == job.version) || (!cached && job.source != thumbnail_source::failed))
-        {
-            task_queue_[i].probe = 0;
-            task_queue_[i].ready = false;
-            schedule_load();
-            return;
-        }
-        const bool decode = !cached && !job.cache_key.isEmpty();
+        const bool decode = !job.cache_key.isEmpty() && !cache_.contains(job.cache_key) && job.source == thumbnail_source::failed;
         if (decode && !job.task.clip.isEmpty() && !decoding_.isEmpty() && last_band_cancel_.isValid())
         {
             // 连续跳屏先读一张。停下后主动恢复并行，不等第一张长图读完。
@@ -332,6 +317,22 @@ void image_loader::load_next()
         {
             if (decoding_.size() >= decode_pool_.maxThreadCount()) { return; }
             continue;
+        }
+        locker.unlock();
+        const auto version = image_version::read(task.path);
+        locker.relock();
+        if (abort_ || i >= task_queue_.size() || task_queue_.at(i).probe != job.probe)
+        {
+            schedule_load();
+            return;
+        }
+        const auto* cached = cache_.object(job.cache_key);
+        if (!(version == job.version) || (!cached && job.source != thumbnail_source::failed))
+        {
+            task_queue_[i].probe = 0;
+            task_queue_[i].ready = false;
+            schedule_load();
+            return;
         }
         const QImage image = cached ? *cached : QImage();
         if (cached && job.source != thumbnail_source::disk) { job.source = thumbnail_source::memory; }
@@ -397,6 +398,19 @@ void image_loader::start_probe(decode_job& pending)
                 job.task.clip = {};
                 job.cache_key = whole_key;
             }
+            if (!job.task.original_size.isEmpty() && !cache_.contains(job.cache_key))
+            {
+                const auto* old = recent_.object(job.task.path);
+                if (old && old->version == job.version && old->original == job.task.original_size &&
+                    old->target.width() >= job.task.target_size.width() && old->target.height() >= job.task.target_size.height() &&
+                    old->target.width() <= 1.5 * job.task.target_size.width() &&
+                    (old->clip.isEmpty() || (!job.task.clip.isEmpty() && old->clip.contains(job.task.clip))) &&
+                    cache_.contains(old->key))
+                {
+                    job.cache_key = old->key;
+                    job.task.clip = old->clip;
+                }
+            }
             const bool cached = cache_.contains(job.cache_key);
             locker.unlock();
             if (cached) { job.source = thumbnail_source::memory; }
@@ -435,7 +449,7 @@ void image_loader::finish_probe(const decode_job& job, const QImage& disk_image)
         if (pending.probe != job.probe) { continue; }
         if (!disk_image.isNull() && !cache_.contains(job.cache_key))
         {
-            cache_.insert(job.cache_key, new QImage(disk_image), disk_image.sizeInBytes());
+            remember(job, disk_image);
         }
         const int bypasses = pending.bypasses;
         pending = job;
@@ -476,6 +490,18 @@ void image_loader::start_decode(const decode_job& job)
     });
 }
 
+void image_loader::remember(const decode_job& job, const QImage& image)
+{
+    // 常驻最近一屏，单张大图仍可使用完整缓存额度。
+    const auto limit = std::clamp<qsizetype>(image.sizeInBytes(), 8 * 1024 * 1024, kThumbnailCacheMiB * 1024 * 1024);
+    cache_.setMaxCost(limit);
+    const auto& task = job.task;
+    if (cache_.insert(job.cache_key, new QImage(image), image.sizeInBytes()) && !task.original_size.isEmpty())
+    {
+        recent_.insert(task.path, new recent_thumbnail{job.version, job.cache_key, task.original_size, task.target_size, task.clip});
+    }
+}
+
 void image_loader::finish_decode(const QString& cache_key, const QImage& image, bool jpeg)
 {
     QMutexLocker locker(&mutex_);
@@ -488,12 +514,7 @@ void image_loader::finish_decode(const QString& cache_key, const QImage& image, 
     if (valid && job.cache_generation == cache_generation_)
     {
         locker.relock();
-        if (!job.task.clip.isEmpty())
-        {
-            cache_.setMaxCost(7 * 1024 * 1024);
-            cache_.setMaxCost(kThumbnailCacheMiB * 1024 * 1024);
-        }
-        cache_.insert(cache_key, new QImage(image), image.sizeInBytes());
+        remember(job, image);
         locker.unlock();
     }
     // 停止后未执行的解码没有结果，不能当作失败交付。

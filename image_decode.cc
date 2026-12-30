@@ -311,21 +311,12 @@ bool supports_tiles(QFile& file, const QByteArray& format, QSize size)
 }
 }
 
-bool is_animated_image(const QString& path)
-{
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) { return false; }
-    const auto header = file.peek(10);
-    if (header.startsWith("\x1f\x8b") || header.startsWith("%PDF-") || oversized_gif(header)) { return false; }
-    QImageReader reader(&file);
-    return reader.supportsAnimation() && pixels(reader.size()) <= kMaxPixels && reader.imageCount() != 1;
-}
-
 namespace
 {
-std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_budget, QSize viewport, QSize overview, QSize& original_size,
-                                        std::optional<QTransform>& tile_correction, image_pipeline* pipeline, image_version version)
+std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_budget, QSize viewport, QSize overview,
+                                        preview_result& result, image_pipeline* pipeline)
 {
+    const auto version = result.version;
     if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
     if (prefetch_budget && file.size() > prefetch_budget) { return {}; }
     const auto header = file.peek(10);
@@ -351,12 +342,29 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     const QSize size = reader.size();
     if (!size.isValid() && reader.error() != QImageReader::UnknownError) { return {{}, reader.errorString()}; }
     if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
+    if (file.cancelled()) { return {}; }
+    const bool animated = (prefetch_budget || result.mode == preview_result::playback::detect) &&
+                          !is_document(format) && reader.supportsAnimation() && reader.imageCount() != 1;
+    if (animated && prefetch_budget) { return {}; }
     const auto orientation = pipeline ? pipeline->inspect(reader, file.fileName(), version).orientation : read_orientation(reader, file.fileName());
+    if (pipeline)
+    {
+        result.format = format;
+        result.source_size = orientation.swaps_axes ? size.transposed() : size;
+        result.metadata = read_capture_info(file.fileName());
+        result.metadata.fill_missing(reader);
+    }
+    if (animated)
+    {
+        result.mode = preview_result::playback::animated;
+        result.original_size = orientation.swaps_axes ? size.transposed() : size;
+        return {};
+    }
     QSize decoded_size = size;
     if (!overview.isEmpty() && supports_tiles(file, format, size))
     {
         viewport = overview;
-        tile_correction = tile_transform(reader.transformation());
+        result.tile_correction = tile_transform(reader.transformation());
     }
     if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels && pixels(size) <= kMaxPixels)
     {
@@ -370,13 +378,12 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
         decoded_size = reduced_jpeg_size(size, QSizeF(size).scaled(viewport, Qt::KeepAspectRatio));
         if (decoded_size != size)
         {
-            original_size = orientation.swaps_axes ? size.transposed() : size;
+            result.original_size = orientation.swaps_axes ? size.transposed() : size;
             reader.setScaledSize(decoded_size);
         }
     }
     if (prefetch_budget && (size.isEmpty() || pixels(decoded_size) > prefetch_budget / 4 ||
-                            (pixels(decoded_size) > prefetch_budget / 8 && QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() >= 64) ||
-                            (reader.supportsAnimation() && reader.imageCount() != 1)))
+                            (pixels(decoded_size) > prefetch_budget / 8 && QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() >= 64)))
     {
         return {};
     }
@@ -410,7 +417,7 @@ void preview_result::decode(QSize viewport, qsizetype budget, const std::functio
 {
     image_file file(source.filePath(), cancelled);
     if (file.cancelled()) { return; }
-    std::tie(image, error) = decode_image(file, budget, viewport, overview, original_size, tile_correction, pipeline, version);
+    std::tie(image, error) = decode_image(file, budget, viewport, overview, *this, pipeline);
     if (file.cancelled())
     {
         image = {};

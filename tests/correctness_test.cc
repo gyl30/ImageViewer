@@ -185,6 +185,7 @@ class correctness_test : public QObject
     void panorama_is_requested();
     void loader_failure_finishes();
     void thumbnail_source_counts();
+    void thumbnail_size_reuse();
     void foreground_is_serial();
     void navigation_focus_data();
     void navigation_focus();
@@ -823,8 +824,14 @@ void correctness_test::movie_stops_on_close()
             QPointer<QMovie> movie;
             {
                 image_viewer_window viewer;
+                viewer.show();
+                viewer.set_image_path(path);
+                QTRY_VERIFY((movie = viewer.findChild<QMovie*>()));
+                QCOMPARE(movie->frameCount(), 2);
+                QCOMPARE(movie->cacheMode(), QMovie::CacheNone);
+                QCOMPARE(movie->state(), QMovie::Running);
                 pool_blocker pending;
-                for (const auto& target : {path, first, last})
+                for (const auto& target : {first, last})
                 {
                     if (target.isEmpty()) { QVERIFY(viewer.close()); }
                     else
@@ -835,21 +842,17 @@ void correctness_test::movie_stops_on_close()
                     QVERIFY(!movie || movie->state() == QMovie::NotRunning);
                     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                     QVERIFY(movie.isNull());
-                    movie = viewer.findChild<QMovie*>();
-                    QCOMPARE(bool(movie), target == path);
-                    if (movie)
-                    {
-                        QCOMPARE(movie->frameCount(), 2);
-                        QCOMPARE(movie->cacheMode(), QMovie::CacheNone);
-                        QCOMPARE(movie->state(), QMovie::Running);
-                    }
+                    QVERIFY(!viewer.findChild<QMovie*>());
                     QCOMPARE(viewer.current_image_path(), target);
                 }
                 pending.unblock();
                 QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
                 QCoreApplication::sendPostedEvents();
                 QCOMPARE(viewer.current_image_path(), last);
-                QCOMPARE(viewer.findChild<QGraphicsView*>()->scene()->items().size(), last.isEmpty() ? 0 : 1);
+                QTRY_COMPARE(viewer.findChild<QGraphicsView*>()->scene()->items().size(), last.isEmpty() ? 0 : 1);
+                movie = viewer.findChild<QMovie*>();
+                QCOMPARE(bool(movie), last == path);
+                if (movie) { QCOMPARE(movie->state(), QMovie::Running); }
                 if (last == still) { QVERIFY(viewer.windowTitle().contains("still.png (100x50)")); }
                 if (last == path) { QVERIFY(viewer.windowTitle().contains("animated.gif (2x2)")); }
                 watcher = viewer.findChild<QFutureWatcherBase*>();
@@ -1413,6 +1416,38 @@ void correctness_test::loader_failure_finishes()
     QCOMPARE(loaded.first()[3].toInt(), 7);
     QVERIFY(qvariant_cast<QImage>(loaded.first()[2]).isNull());
     QCOMPARE(qvariant_cast<image_loader::thumbnail_source>(loaded.first()[4]), image_loader::thumbnail_source::failed);
+}
+
+void correctness_test::thumbnail_size_reuse()
+{
+    QTemporaryDir dir;
+    const QString path = dir.filePath("sizes.jpg");
+    QImage image(512, 4096, QImage::Format_RGB32);
+    image.fill(Qt::green);
+    QVERIFY(image.save(path));
+    image_loader loader;
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    using source = image_loader::thumbnail_source;
+    const auto request = [&](int width, QRect clip, source expected, QRect actual)
+    {
+        const quint64 id = loaded.size() + 1;
+        loader.request_thumbnails({{id, path, {width, width * 8}, 1, image.size(), clip}});
+        QTRY_COMPARE(loaded.size(), qsizetype(id));
+        QCOMPARE(loaded.last()[4].value<source>(), expected);
+        QCOMPARE(loaded.last()[6].toRect(), actual);
+    };
+    const QRect first(0, 0, 512, 1024);
+    const QRect second(0, 2048, 512, 1024);
+    request(256, first, source::decoded, first);
+    request(224, {0, 16, 512, 960}, source::memory, first);
+    request(224, second, source::decoded, second);
+    request(256, {}, source::decoded, {});
+    request(224, second.adjusted(0, 16, 0, 0), source::memory, {});
+    request(270, {}, source::decoded, {});
+    image.fill(Qt::red);
+    QVERIFY(image.save(path, "JPEG", 98));
+    request(240, {}, source::decoded, {});
+    QVERIFY(loaded.last()[2].value<QImage>().pixelColor(0, 0).red() > 240);
 }
 
 void correctness_test::thumbnail_source_counts()

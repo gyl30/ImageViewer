@@ -121,7 +121,7 @@ class image_viewer_window : public QMainWindow
     void change_orientation(const QTransform& screen_change);
     void apply_image_transform();
     void clear_movie();
-    void start_movie(const QString& path);
+    void start_movie(const preview_result& result);
     void update_zoom_status();
     void set_view_mode(view_mode mode);
     void update_view_mode_actions();

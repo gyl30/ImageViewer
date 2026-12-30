@@ -1,17 +1,19 @@
 #include "preview_controller.h"
 #include "image_pipeline.h"
 #include "file_size_text.h"
-#include <QImageReader>
+#include <QMovie>
 #include <QtConcurrent>
 
 namespace
 {
+QString image_status(const preview_result& result);
+
 void decode(QPromise<preview_result>& task, preview_result request, qsizetype budget, QSize viewport, QSize overview,
             const std::shared_ptr<image_pipeline>& pipeline)
 {
     request.decode(viewport, budget, [&task]() { return task.isCanceled(); }, overview, pipeline.get());
     if (task.isCanceled()) { return; }
-    if (!request.image.isNull()) { request.status = preview_controller::image_status(request.source.filePath(), request.original_size); }
+    if (!request.image.isNull() || request.mode == preview_result::playback::animated) { request.status = image_status(request); }
     task.addResult(std::move(request));
 }
 }
@@ -19,9 +21,23 @@ void decode(QPromise<preview_result>& task, preview_result request, qsizetype bu
 preview_controller::preview_controller(std::shared_ptr<image_pipeline> pipeline)
     : pipeline_(pipeline ? std::move(pipeline) : std::make_shared<image_pipeline>()) {}
 
+bool preview_controller::uses_movie_pool(const preview_result& request)
+{
+    // 后缀只决定如何排队，播放与否由后台读取的实际格式和帧数决定。
+    static const auto formats = QMovie::supportedFormats();
+    return request.mode == preview_result::playback::detect && formats.contains(request.source.suffix().toLower().toLatin1());
+}
+
 QFuture<preview_result> preview_controller::load(preview_result request, QSize viewport, QSize overview) const
 {
-    return QtConcurrent::run(decode, std::move(request), 0, viewport, overview, pipeline_);
+    static const auto movie_pool = []()
+    {
+        auto pool = std::make_unique<QThreadPool>();
+        pool->setMaxThreadCount(1);
+        return pool;
+    }();
+    auto* pool = uses_movie_pool(request) ? movie_pool.get() : QThreadPool::globalInstance();
+    return QtConcurrent::run(pool, decode, std::move(request), 0, viewport, overview, pipeline_);
 }
 
 QFuture<preview_result> preview_controller::prefetch(QString path, QSize viewport, QSize overview) const
@@ -96,26 +112,15 @@ void preview_controller::clear()
     reduced_.clear();
 }
 
-QString preview_controller::image_status(const QString& path, const QSize& image_size)
+namespace
 {
-    QFileInfo file_info(path);
-    QImageReader reader(path);
-    QSize source_size = reader.size();
-    QString image_format = QString::fromLatin1(reader.format()).toUpper();
-    if (image_format.isEmpty())
-    {
-        image_format = file_info.suffix().toUpper();
-    }
-
-    capture_info info = read_capture_info(path);
-    info.fill_missing(reader);
-    const auto native = reader.transformation();
-    if (native.testFlag(QImageIOHandler::TransformationRotate90) ||
-        (native == QImageIOHandler::TransformationNone && info.orientation.m11() == 0))
-    {
-        source_size.transpose();
-    }
-
+QString image_status(const preview_result& result)
+{
+    const auto& file_info = result.source;
+    const auto& image_size = result.original_size;
+    const auto& info = result.metadata;
+    const auto source_size = result.source_size;
+    const auto image_format = result.format.isEmpty() ? file_info.suffix().toUpper() : QString::fromLatin1(result.format).toUpper();
     QStringList info_parts = {
         file_info.fileName(),
         image_format,
@@ -157,4 +162,5 @@ QString preview_controller::image_status(const QString& path, const QSize& image
     }
 
     return info_parts.join(" | ");
+}
 }

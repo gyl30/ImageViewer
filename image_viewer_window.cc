@@ -27,7 +27,6 @@
 #include <QStatusBar>
 #include <QThread>
 #include <QTimer>
-#include "capture_info.h"
 #include "image_decode.h"
 #include "common_types.h"
 #include "image_viewer_window.h"
@@ -238,14 +237,21 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
         display_preview(std::move(*frame));
         return;
     }
-    if (!movie_fallback && is_animated_image(path))
+    if (!movie_fallback)
     {
-        start_movie(path);
-        return;
+        request.mode = preview_result::playback::detect;
+        show_loading_thumbnail(request.version);
     }
-
-    if (!movie_fallback) { show_loading_thumbnail(request.version); }
-    if (prefetch_path_ == path || !loading_path_.isEmpty()) { return; }
+    if (prefetch_path_ == path) { return; }
+    if (!loading_path_.isEmpty())
+    {
+        if (loading_path_ == path || !previews_.uses_movie_pool(request)) { return; }
+        // 静态解码可能仍排在全局线程池中，撤下旧监听器，避免回调覆盖新画面。
+        image_watcher_->disconnect(this);
+        image_watcher_->cancel();
+        image_watcher_->deleteLater();
+        image_watcher_ = new QFutureWatcher<preview_result>(this);
+    }
     loading_path_ = path;
     connect(image_watcher_, &QFutureWatcherBase::finished, this, [this, movie_fallback]()
     {
@@ -260,6 +266,11 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
         if (current_path_ != result.source.filePath() || !result.is_current())
         {
             load_image(current_path_);
+            return;
+        }
+        if (result.mode == preview_result::playback::animated)
+        {
+            start_movie(result);
             return;
         }
         if (result.image.isNull())
@@ -707,8 +718,9 @@ void image_viewer_window::clear_movie()
     movie_ = nullptr;
 }
 
-void image_viewer_window::start_movie(const QString& path)
+void image_viewer_window::start_movie(const preview_result& result)
 {
+    const auto path = result.source.filePath();
     clear_scene();
     movie_ = new QMovie(path, QByteArray(), this);
     movie_->setCacheMode(QMovie::CacheNone);
@@ -723,7 +735,7 @@ void image_viewer_window::start_movie(const QString& path)
     connect(movie_,
             &QMovie::frameChanged,
             this,
-            [this, path, orientation = read_capture_info(path).orientation](int)
+            [this, path, orientation = result.metadata.orientation, status = result.status](int)
             {
                 if (movie_ == nullptr || current_path_ != path)
                 {
@@ -738,7 +750,7 @@ void image_viewer_window::start_movie(const QString& path)
 
                 if (image_item_ == nullptr)
                 {
-                    display_image(pixmap, preview_controller::image_status(path, pixmap.size()), pixmap.size());
+                    display_image(pixmap, status, pixmap.size());
                     return;
                 }
 

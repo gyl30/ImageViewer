@@ -12,6 +12,7 @@
 #include <optional>
 #include <utility>
 #include "common_types.h"
+#include "capture_info.h"
 
 class QImageReader;
 class image_pipeline;
@@ -37,6 +38,11 @@ struct preview_result
     void decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview = {}, image_pipeline* pipeline = nullptr);
     [[nodiscard]] bool is_current() const;
 
+    enum class playback { still, detect, animated };
+    playback mode = playback::still;
+    capture_info metadata;
+    QByteArray format;
+    QSize source_size;
     QFileInfo source;
     image_version version;
     QImage image;
@@ -90,7 +96,6 @@ void discard_decoded_pixels(QImage image);
 void release_free_memory();
 // 返回不小于所需尺寸的最小 JPEG 解码档位，没有合适档位时返回原尺寸。
 QSize reduced_jpeg_size(QSize original, QSizeF required);
-bool is_animated_image(const QString& path);
 std::pair<QImage, QString> load_image_file(const QString& path, qsizetype prefetch_budget = 0, const std::function<bool()>& cancelled = {});
 bool fits_decode_budget(QImageReader& reader, QSize size);
 

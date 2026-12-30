@@ -12,9 +12,9 @@ class preview_controller
     static constexpr qsizetype kPrefetchBytes = 64 * 1024 * 1024;
 
     explicit preview_controller(std::shared_ptr<image_pipeline> pipeline);
+    static bool uses_movie_pool(const preview_result& request);
     QFuture<preview_result> load(preview_result request, QSize viewport, QSize overview = {}) const;
     QFuture<preview_result> prefetch(QString path, QSize viewport, QSize overview) const;
-    static QString image_status(const QString& path, const QSize& image_size);
 
     const preview_frame* find(const QString& path, QSize viewport);
     void insert(const preview_frame& frame);

@@ -2037,7 +2037,11 @@ void viewer_test::preview_limits()
     auto gif = animated_gif();
     gif.replace(6, 4, QByteArray::fromHex("ffffffff"));
     const auto large_gif = write_file("huge.gif", gif);
-    QVERIFY(!is_animated_image(large_gif));
+    preview_result oversized_movie(large_gif);
+    oversized_movie.mode = preview_result::playback::detect;
+    oversized_movie.decode({}, 0, {});
+    QVERIFY(oversized_movie.mode != preview_result::playback::animated);
+    QCOMPARE(oversized_movie.error, oversized);
     QCOMPARE(load_image_file(large_gif).second, oversized);
 
     const auto jpg = write_image("single.jpg");
