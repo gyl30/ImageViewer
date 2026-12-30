@@ -176,3 +176,17 @@ fn gallery_bands_match_cropping_full_thumbnails() {
         }
     }
 }
+
+#[test]
+fn prefetch_counts_padded_blocks_for_each_jpeg_component() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strip.jpg");
+    for (sampling, blocks) in [(1, 5 * 1025 * 3), (2, 3 * 513 * 6)] {
+        std::fs::write(&path, spectral_image(sampling)).unwrap();
+        let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+        assert_eq!(coefficient_bytes(&mut decoder), Some(blocks * 136));
+    }
+    image::RgbImage::new(33, 8193).save(&path).unwrap();
+    let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+    assert_eq!(coefficient_bytes(&mut decoder), Some(0));
+}

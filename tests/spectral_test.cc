@@ -68,6 +68,27 @@ class spectral_test : public QObject
     Q_OBJECT
 
    private slots:
+    void prefetch_accounts_for_coefficient_planes()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("prefetch.jpg");
+        const QSize size(257, 513);
+        for (auto mode : {encoding::spectral, encoding::restart})
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const auto data = make_jpeg(size, 1, mode);
+            QCOMPARE(file.write(data), data.size());
+            file.close();
+            const auto budget = size.width() * size.height() * 4;
+            QVERIFY(data.size() < budget);
+            const auto [image, error] = load_image_file(path, budget);
+            QVERIFY(error.isEmpty());
+            QCOMPARE(image.isNull(), mode == encoding::spectral);
+            QCOMPARE(load_image_file(path, 0).first.size(), size);
+        }
+    }
+
     void fallback_delivers_once()
     {
         QTemporaryDir dir;

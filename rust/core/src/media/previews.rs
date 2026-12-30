@@ -232,11 +232,14 @@ impl Prefetch {
             return None;
         }
         let _registration = InFlight::register(&self.slot, path, version, &self.active);
-        let source = Source::from_input(path, input).ok()?;
+        let mut source = Source::from_input(path, input).ok()?;
         let (w, h) = source.size;
-        if matches!(source.decoder, Decoder::Animation(..))
-            || u64::from(w) * u64::from(h) > budget / 4
-        {
+        let scratch = match &mut source.decoder {
+            Decoder::Animation(..) => return None,
+            Decoder::Jpeg(decoder) => super::jpeg::coefficient_bytes(decoder)?,
+            _ => 0,
+        };
+        if u64::from(w) * u64::from(h) > budget.saturating_sub(scratch) / 4 {
             return None;
         }
         self.active.upgrade()?;

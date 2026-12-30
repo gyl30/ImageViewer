@@ -65,6 +65,31 @@ pub(super) fn open(mut input: Input) -> Result<Decoder, String> {
     Ok(decoder)
 }
 
+pub(super) fn coefficient_bytes(decoder: &mut Decoder) -> Option<u64> {
+    if !decoder.buffers_all_coefficients()? {
+        return Some(0);
+    }
+    let (w, h) = decoder.dimensions()?;
+    let planes = decoder.raw_output().layout()?;
+    let mut across = 0;
+    let mut down = 0;
+    let mut blocks = 0;
+    for plane in planes {
+        let x = plane.horizontal_sampling_factor;
+        let y = plane.vertical_sampling_factor;
+        across = across.max(x);
+        down = down.max(y);
+        blocks += x * y;
+    }
+    if across == 0 || down == 0 {
+        return None;
+    }
+    let mcus = w.div_ceil(8 * across) as u64 * h.div_ceil(8 * down) as u64;
+    // 每块保留 64 个系数，渐进扫描还需一份非零掩码。
+    let block_bytes = size_of::<[i16; 64]>() + size_of::<u64>();
+    Some(mcus * blocks as u64 * block_bytes as u64)
+}
+
 pub(super) fn scale(
     decoder: &Decoder,
     (width, height): (u32, u32),

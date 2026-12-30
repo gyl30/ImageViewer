@@ -368,12 +368,6 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     }
     if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels && pixels(size) <= kMaxPixels)
     {
-        // 渐进 JPEG 即使缩小输出也会缓存全图系数。
-        if (prefetch_budget && pixels(size) > prefetch_budget / 4)
-        {
-            const auto position = file.pos();
-            if (!file.seek(0) || !is_streaming_jpeg(file) || !file.seek(position)) { return {}; }
-        }
         if (orientation.swaps_axes) { viewport.transpose(); }
         decoded_size = reduced_jpeg_size(size, QSizeF(size).scaled(viewport, Qt::KeepAspectRatio));
         if (decoded_size != size)
@@ -386,6 +380,15 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
                             (pixels(decoded_size) > prefetch_budget / 8 && QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() >= 64)))
     {
         return {};
+    }
+    if (prefetch_budget && format == "jpeg")
+    {
+        const auto position = file.pos();
+        if (!file.seek(0)) { return {}; }
+        const auto layout = read_jpeg_layout(file);
+        if (!file.seek(position)) { return {}; }
+        // 缩小输出不会减少渐进扫描需要保留的整幅系数。
+        if (!layout.sequential && layout.coefficient_bytes(size) > prefetch_budget - pixels(decoded_size) * 4) { return {}; }
     }
     if (pixels(size) > kMaxPixels)
     {
