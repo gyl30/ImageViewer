@@ -345,7 +345,11 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
             batch.append(image.meta);
             if (!image.reused && !is_settled(image.stamp, scan_start_seconds)) { continue; }
             remember(image);
-            unsaved_ |= !image.reused;
+            // 多保留一个键表示下次需要全量保存，避免冷启动时复制整份键表。
+            if (!image.reused && !store_path_.isEmpty() && changed_keys_.size() <= image_size_store::kMaxUpdates)
+            {
+                changed_keys_.append(image.key);
+            }
         }
 
         if (!batch.isEmpty() && session_id == scan_generation_)
@@ -373,12 +377,12 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         known_sizes_.insert(key, known);
     }
     // 其他实例可能已写入更多记录，重新读取条数。
-    if (unsaved_ && !store_path_.isEmpty() &&
+    if (!changed_keys_.isEmpty() &&
         worth_loading(store.record_count(kMaxKnownSizes), scanned_images.size()))
     {
         // 切换文件夹或退出时不再等待其他实例。
         const auto cancelled = [this, session_id]() { return session_id != scan_generation_; };
-        unsaved_ = !store.save(known_sizes_, kMaxKnownSizes, cancelled);
+        if (store.save(known_sizes_, kMaxKnownSizes, cancelled, changed_keys_)) { changed_keys_.clear(); }
     }
 }
 
@@ -400,7 +404,7 @@ void file_scanner::merge_saved_sizes(QHash<quint64, known_size> saved)
 void file_scanner::clear_known_sizes()
 {
     known_sizes_ = {};
-    unsaved_ = false;
+    changed_keys_.clear();
     // 文件删除失败时也不再读回旧记录。
     store_loaded_ = true;
     image_size_store(store_path_).clear();

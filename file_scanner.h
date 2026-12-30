@@ -81,7 +81,7 @@ class file_scanner : public QObject
     QHash<quint64, known_size> known_sizes_;
     quint32 scan_count_ = 0;
     // 有尚未写入磁盘的记录；写入被放弃或推迟时留待以后的完整扫描重试。
-    bool unsaved_ = false;
+    QList<quint64> changed_keys_;
     const QString store_path_;
     // 磁盘记录已并入内存，或已清空而不应再载入。
     bool store_loaded_ = store_path_.isEmpty();

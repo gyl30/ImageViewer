@@ -124,6 +124,7 @@ class gallery_test : public QObject
     void small_folder_skips_large_store();
     void saved_sizes_reject_damage();
     void saved_sizes_merge_between_instances();
+    void saved_sizes_merge_small_changes();
     void scroll_burst_loads_only_final_viewport();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
@@ -663,6 +664,70 @@ void gallery_test::saved_sizes_merge_between_instances()
     QVERIFY(!store.save({{200, {stamp, {9, 9}}}}, 100, []() { return true; }));
     QVERIFY(timer.elapsed() < 500);
     QCOMPARE(store.load(100).size(), before);
+}
+
+void gallery_test::saved_sizes_merge_small_changes()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("sizes.bin");
+    const image_size_store store(path);
+    const auto never = []() { return false; };
+    constexpr qsizetype limit = 8192;
+    QHash<quint64, known_size> sizes;
+    for (quint64 i = 0; i < limit; ++i) { sizes.insert(i, {{}, {12, 17}}); }
+    QVERIFY(store.save(sizes, limit, never));
+    QFile base(path);
+    QVERIFY(base.open(QIODevice::ReadOnly));
+    const auto original = base.readAll();
+    base.close();
+
+    // 两个实例沿用同一快照，各自只改一张图片。
+    auto second = sizes;
+    sizes[1].size = {21, 18};
+    second[2].size = {31, 19};
+    QVERIFY(store.save(sizes, limit, never, {1}));
+    QVERIFY(store.save(second, limit, never, {2}));
+    QVERIFY(base.open(QIODevice::ReadOnly));
+    QCOMPARE(base.readAll(), original);
+    base.close();
+    const auto merged = store.load(limit);
+    QCOMPARE(merged.size(), limit);
+    QCOMPARE(merged.value(1).size, QSize(21, 18));
+    QCOMPARE(merged.value(2).size, QSize(31, 19));
+
+    QFile delta(path + ".delta");
+    QVERIFY(delta.open(QIODevice::ReadOnly));
+    const auto previous = delta.readAll();
+    delta.close();
+    QVERIFY(delta.open(QIODevice::WriteOnly));
+    QCOMPARE(delta.write(previous.chopped(1)), previous.size() - 1);
+    delta.close();
+    QCOMPARE(store.load(limit).value(1).size, QSize(12, 17));
+
+    // 增量写满后合并，残留的旧增量不能覆盖新快照。
+    sizes = merged;
+    QList<quint64> changed;
+    for (quint64 i = 0; i < image_size_store::kMaxUpdates; ++i)
+    {
+        sizes[i].size = {37, 20};
+        changed.append(i);
+    }
+    QVERIFY(store.save(sizes, limit, never, changed));
+    sizes[limit + 1].size = {42, 21};
+    sizes.remove(limit - 1);
+    QVERIFY(store.save(sizes, limit, never, {limit + 1}));
+    QVERIFY(!delta.exists());
+    QVERIFY(delta.open(QIODevice::WriteOnly));
+    QCOMPARE(delta.write(previous), previous.size());
+    delta.close();
+    const auto compacted = store.load(limit);
+    QCOMPARE(compacted.size(), limit);
+    QCOMPARE(compacted.value(1).size, QSize(37, 20));
+    QCOMPARE(compacted.value(limit + 1).size, QSize(42, 21));
+    store.clear();
+    QVERIFY(!base.exists());
+    QVERIFY(!delta.exists());
 }
 
 void gallery_test::scroll_burst_loads_only_final_viewport()
