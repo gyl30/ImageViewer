@@ -277,6 +277,26 @@ fn changed_animation_stops_before_sending_stale_frames() {
 
 proptest::proptest! {
     #[test]
+    fn streaming_rows_match_full_image_thumbnails(
+        width in 1u32..=193, height in 1u32..=197,
+        target_width in 1u32..=193, target_height in 1u32..=197,
+    ) {
+        let target = (width.min(target_width), height.min(target_height));
+        let pixels = RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([x as u8, y as u8, (x * y) as u8, (x ^ y) as u8])
+        });
+        let mut input = pixels.chunks_exact(width as usize * 4);
+        let actual = rows::thumbnail((width, height), target, |row| {
+            row.copy_from_slice(input.next().unwrap());
+            Ok(())
+        }).unwrap();
+        proptest::prop_assert!(input.next().is_none());
+        let expected = DynamicImage::ImageRgba8(pixels).thumbnail(target.0, target.1);
+        proptest::prop_assert_eq!(actual.dimensions(), (expected.width(), expected.height()));
+        proptest::prop_assert!(actual.as_raw().as_slice() == expected.as_bytes());
+    }
+
+    #[test]
     fn file_size_rounding_is_nearest_with_ties_up(bytes in proptest::prop_oneof![
         0u64..2_097_153, proptest::num::u64::ANY
     ]) {
