@@ -68,6 +68,7 @@ class preview_cache
     void insert_decoded(const preview_frame& frame);
     // 为即将进行的解码让出空间，淘汰最久未用的图片，之后仍可用满总额。
     void make_room(qsizetype bytes);
+    bool keep_only(const QString& path, qsizetype budget);
     void clear() { entries_.clear(); }
 
    private:

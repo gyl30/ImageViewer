@@ -2,6 +2,7 @@
 
 #include <QBuffer>
 #include <tuple>
+#include <memory>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <io.h>
@@ -245,6 +246,15 @@ void preview_cache::make_room(qsizetype bytes)
     const auto capacity = entries_.maxCost();
     entries_.setMaxCost(qMax<qsizetype>(0, capacity - bytes));
     entries_.setMaxCost(capacity);
+}
+
+bool preview_cache::keep_only(const QString& path, qsizetype budget)
+{
+    const auto before = entries_.totalCost();
+    std::unique_ptr<cached_frame> frame(entries_.take(path));
+    const auto cost = before - entries_.totalCost();
+    entries_.clear();
+    return frame && cost <= budget && entries_.insert(path, frame.release(), cost);
 }
 
 QSize reduced_jpeg_size(QSize original, QSizeF required)

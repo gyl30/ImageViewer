@@ -201,6 +201,7 @@ class image_viewer_window : public QMainWindow
     // 两个缓存共用预览总额，小尺寸分级帧单独存放，避免被整图挤掉。
     preview_cache preview_cache_{kPreviewCacheBytes - kReducedCacheBytes};
     preview_cache reduced_cache_{kReducedCacheBytes};
+    QString previous_path_;
     QString prefetch_target_;
     QString prefetch_path_;
     QFutureWatcher<preview_result>* prefetch_watcher_ = nullptr;

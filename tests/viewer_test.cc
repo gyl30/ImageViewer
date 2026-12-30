@@ -191,6 +191,8 @@ class viewer_test : public QObject
     void close_discards_pending_prefetch();
     void idle_release_keeps_neighbours();
     void minimized_release_restores_prefetch();
+    void minimized_backtrack_data();
+    void minimized_backtrack();
     void minimized_window_pauses_movie();
     void minimized_window_keeps_finished_movie_stopped();
     void minimized_window_pauses_slideshow();
@@ -1003,9 +1005,44 @@ void viewer_test::minimized_release_restores_prefetch()
         QTest::keyClick(&viewer, Qt::Key_Right);
         QVERIFY(is_displaying(viewer, paths[2]));
         QTest::keyClick(&viewer, Qt::Key_Home);
-        QVERIFY(!is_displaying(viewer, paths[0]));
+        QVERIFY(is_displaying(viewer, paths[0]));
+    }
+}
+
+void viewer_test::minimized_backtrack_data()
+{
+    QTest::addColumn<QString>("action");
+    QTest::newRow("unchanged") << QString("keep");
+    QTest::newRow("replaced") << QString("replace");
+    QTest::newRow("cleared") << QString("clear");
+    QTest::newRow("over-budget") << QString("large");
+}
+
+void viewer_test::minimized_backtrack()
+{
+    QFETCH(QString, action);
+    const auto size = action == "large" ? QSize(2049, 1024) : QSize(90, 60);
+    const QStringList paths = {write_image("back.png", size), write_image("current.png")};
+    image_viewer_window viewer;
+    viewer.show();
+    viewer.open_from_list(paths, 0);
+    QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    QTest::keyClick(&viewer, Qt::Key_Right);
+    QTRY_VERIFY(is_displaying(viewer, paths[1]));
+    wait_for_decodes();
+    viewer.showMinimized();
+    release_idle_memory(viewer);
+    if (action == "replace") { QCOMPARE(write_image("back.png", {128, 96}), paths[0]); }
+    if (action == "clear") { viewer.clear_preview_cache(); }
+    viewer.showNormal();
+    wait_for_decodes();
+    {
+        const pool_blocker pending;
+        QTest::keyClick(&viewer, Qt::Key_Left);
+        QCOMPARE(is_displaying(viewer, paths[0]), action == "keep");
     }
     QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    if (action == "replace") { QVERIFY(viewer.windowTitle().contains("(128x96)")); }
 }
 
 void viewer_test::minimized_window_pauses_movie()

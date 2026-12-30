@@ -189,8 +189,10 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
     cancel_detail();
     slideshow_timer_->stop();
     statusBar()->clearMessage();
+    previous_path_.clear();
     if (step && image_item_ && !movie_ && path != current_path_)
     {
+        previous_path_ = current_path_;
         image_item_ = nullptr;
         holding_frame_ = true;
     }
@@ -326,6 +328,7 @@ void image_viewer_window::clear_preview_cache()
     if (prefetch_watcher_) { prefetch_watcher_->cancel(); }
     if (holding_frame_) { clear_scene(); }
     drop_cached_previews();
+    previous_path_.clear();
     prefetch_target_.clear();
 }
 
@@ -346,10 +349,18 @@ void image_viewer_window::release_idle_memory()
     if (isVisible() && !minimized_) { preview_cache_.make_room(kPreviewCacheBytes - kReducedCacheBytes - kIdleCacheBytes); }
     else
     {
-        drop_cached_previews();
+        // 最小化后仅保留上次翻过的小帧，回看时仍检查文件版本和所需分辨率。
+        if (minimized_ && !previous_path_.isEmpty())
+        {
+            constexpr qsizetype kBacktrackBytes = 8 * 1024 * 1024;
+            prefetched_preview_.reset();
+            if (preview_cache_.keep_only(previous_path_, kBacktrackBytes)) { reduced_cache_.clear(); }
+            else { reduced_cache_.keep_only(previous_path_, kBacktrackBytes); }
+        }
+        else { drop_cached_previews(); }
         delete tiles_item_;
     }
-    release_free_memory();
+    QThreadPool::globalInstance()->start(release_free_memory, -1);
 }
 
 // 最小化后画面不可见，暂停动画、幻灯片和预取，恢复时从原处继续。
