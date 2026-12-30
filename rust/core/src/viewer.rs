@@ -50,12 +50,14 @@ impl AsRef<[u8]> for Picture {
 }
 
 impl Picture {
-    fn thumbnail(pixels: RgbaImage) -> Self {
+    fn thumbnail(pixels: Arc<RgbaImage>) -> Self {
         let height = pixels
             .width()
             .saturating_mul(crate::layout::MAX_ASPECT as u32);
         if pixels.height() > height {
-            Self::new(image::imageops::crop_imm(&pixels, 0, 0, pixels.width(), height).to_image())
+            Self::new(
+                image::imageops::crop_imm(pixels.as_ref(), 0, 0, pixels.width(), height).to_image(),
+            )
         } else {
             Self::new(pixels)
         }

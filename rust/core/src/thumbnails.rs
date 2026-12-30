@@ -24,7 +24,8 @@ use emath::{Rect, Vec2, vec2};
 const MEMORY_LIMIT: usize = 64 << 20;
 const DISK_LIMIT: u64 = 128 << 20;
 const FILE_LIMIT: usize = 1000;
-const WORKERS: usize = 2;
+// 第三个线程只接收不超过 4 MiB 的缩略图，避免三个长图解码器同时占用大块内存。
+const WORKER_PIXELS: [u64; 3] = [u64::MAX, u64::MAX, 1024 * 1024];
 const IN_FLIGHT: usize = 4;
 const PREFETCH_LIMIT: u64 = MEMORY_LIMIT as u64 / 4;
 
@@ -113,23 +114,32 @@ struct Usage {
 }
 
 impl DiskCache {
-    fn process_pending(&self, queue: &Mutex<Queue>) {
+    fn process_pending(&self, queue: &Mutex<Queue>, max_pixels: u64) {
         loop {
             let mut jobs = queue.lock().unwrap();
-            if jobs.pending.is_empty() && jobs.running.is_empty() && std::mem::take(&mut jobs.clear)
+            if jobs.pending.is_empty()
+                && jobs.running.is_empty()
+                && jobs.writing == 0
+                && std::mem::take(&mut jobs.clear)
             {
                 drop(jobs);
                 self.prune(true);
                 continue;
             }
-            let Some((request, cancelled)) = jobs.start() else {
+            let Some((request, cancelled)) = jobs.start(max_pixels) else {
                 break;
             };
             drop(jobs);
             let image = self.load(&request, &cancelled);
-            let wake = queue.lock().unwrap().finish(request, image);
-            if let Some(wake) = wake {
+            let Some(done) = queue.lock().unwrap().finish(request, image) else {
+                continue;
+            };
+            if let Some(wake) = done.wake {
                 wake();
+            }
+            if let Some((path, pixels)) = done.write {
+                let _ = self.write(&path, &pixels);
+                queue.lock().unwrap().writing -= 1;
             }
         }
     }
@@ -192,10 +202,11 @@ impl DiskCache {
             if media::FileVersion::read(&request.path)? != version {
                 continue;
             }
-            if !hit && let (Some(path), Some(pixels)) = (cache, &image) {
-                let _ = self.write(&path, pixels);
-            }
-            return image.map(|pixels| DecodedTile { version, pixels });
+            return image.map(|pixels| DecodedTile {
+                version,
+                pixels: Arc::new(pixels),
+                store: cache.filter(|_| !hit),
+            });
         }
         None
     }
@@ -225,7 +236,8 @@ impl DiskCache {
 
 struct DecodedTile {
     version: media::FileVersion,
-    pixels: RgbaImage,
+    pixels: Arc<RgbaImage>,
+    store: Option<PathBuf>,
 }
 
 pub struct PreviewThumbnail<T> {
@@ -249,6 +261,11 @@ pub struct Tile<T> {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+struct Delivery {
+    wake: Option<Wake>,
+    write: Option<(PathBuf, Arc<RgbaImage>)>,
+}
+
 #[derive(Default)]
 struct Queue {
     pending: Vec<Request>,
@@ -256,6 +273,7 @@ struct Queue {
     ready: Vec<(Request, Option<DecodedTile>)>,
     wake: Option<Wake>,
     clear: bool,
+    writing: usize,
 }
 
 impl Queue {
@@ -268,11 +286,14 @@ impl Queue {
         self.pending = requests;
     }
 
-    fn start(&mut self) -> Option<(Request, Arc<AtomicBool>)> {
+    fn start(&mut self, max_pixels: u64) -> Option<(Request, Arc<AtomicBool>)> {
         let job = (
             self.pending
                 .iter()
-                .find(|job| !self.running.iter().any(|(active, _)| active == *job))?
+                .find(|job| {
+                    u64::from(job.width) * u64::from(job.height) <= max_pixels
+                        && !self.running.iter().any(|(active, _)| active == *job)
+                })?
                 .clone(),
             Arc::new(AtomicBool::new(false)),
         );
@@ -280,7 +301,7 @@ impl Queue {
         Some(job)
     }
 
-    fn finish(&mut self, request: Request, image: Option<DecodedTile>) -> Option<Wake> {
+    fn finish(&mut self, request: Request, mut image: Option<DecodedTile>) -> Option<Delivery> {
         let index = self.running.iter().position(|(job, _)| *job == request)?;
         let (_, cancelled) = self.running.swap_remove(index);
         if cancelled.load(Ordering::Relaxed) {
@@ -288,8 +309,17 @@ impl Queue {
         }
         let index = self.pending.iter().position(|job| *job == request)?;
         self.pending.remove(index);
+        // 界面可立即取图。清空缓存时等待已经交给工作线程的写入完成。
+        let write = image
+            .as_mut()
+            .filter(|_| !self.clear)
+            .and_then(|tile| Some((tile.store.take()?, Arc::clone(&tile.pixels))));
+        self.writing += usize::from(write.is_some());
         self.ready.push((request, image));
-        self.wake.clone()
+        Some(Delivery {
+            wake: self.wake.clone(),
+            write,
+        })
     }
 }
 
@@ -310,7 +340,7 @@ impl<T> Thumbnails<T> {
             ..Default::default()
         });
         let mut signals = Vec::new();
-        for index in 0..WORKERS {
+        for (index, max_pixels) in WORKER_PIXELS.into_iter().enumerate() {
             let (signal, rx) = mpsc::sync_channel(1);
             let worker = queue.clone();
             let disk = disk.clone();
@@ -321,7 +351,7 @@ impl<T> Thumbnails<T> {
                         disk.prune(false);
                     }
                     for () in rx {
-                        disk.process_pending(&worker);
+                        disk.process_pending(&worker, max_pixels);
                     }
                 })?;
             signals.push(signal);
@@ -368,7 +398,7 @@ impl<T> Thumbnails<T> {
         queue.wake.is_some() && !(queue.pending.is_empty() && queue.ready.is_empty())
     }
 
-    pub fn receive(&mut self, mut upload: impl FnMut(RgbaImage) -> T) -> bool {
+    pub fn receive(&mut self, mut upload: impl FnMut(Arc<RgbaImage>) -> T) -> bool {
         let mut queue = self.queue.lock().unwrap();
         if queue.ready.is_empty() {
             return false;
@@ -537,14 +567,14 @@ mod tests {
             height: 8000,
         };
         queue.replace(vec![request.clone()]);
-        let (first, stop) = queue.start().unwrap();
+        let (first, stop) = queue.start(u64::MAX).unwrap();
         queue.replace(vec![]);
         queue.replace(vec![request.clone()]);
         assert!(stop.load(Ordering::Relaxed));
         queue.finish(first, None);
         assert!(queue.ready.is_empty());
 
-        let (retry, stop) = queue.start().unwrap();
+        let (retry, stop) = queue.start(u64::MAX).unwrap();
         queue.replace(vec![request]);
         assert!(!stop.load(Ordering::Relaxed));
         queue.finish(retry, None);
@@ -564,19 +594,71 @@ mod tests {
             })
             .collect();
         queue.replace(requests[..2].to_vec());
-        let (a, stop_a) = queue.start().unwrap();
-        let (b, stop_b) = queue.start().unwrap();
-        assert!(queue.start().is_none());
+        let (a, stop_a) = queue.start(u64::MAX).unwrap();
+        let (b, stop_b) = queue.start(u64::MAX).unwrap();
+        assert!(queue.start(u64::MAX).is_none());
         queue.replace(vec![requests[2].clone(), requests[0].clone()]);
         assert!(!stop_a.load(Ordering::Relaxed));
         assert!(stop_b.load(Ordering::Relaxed));
         queue.finish(b, None);
-        let (c, _) = queue.start().unwrap();
-        assert!(queue.start().is_none());
+        let (c, _) = queue.start(u64::MAX).unwrap();
+        assert!(queue.start(u64::MAX).is_none());
         queue.finish(c, None);
         queue.finish(a, None);
         let completed: Vec<_> = queue.ready.into_iter().map(|(r, _)| r.path).collect();
         assert_eq!(completed, [PathBuf::from("2.png"), PathBuf::from("0.png")]);
+    }
+
+    #[test]
+    fn small_worker_skips_long_cards_without_removing_them() {
+        let mut queue = Queue::default();
+        let large = Request {
+            generation: 0,
+            path: "large.jpg".into(),
+            width: 256,
+            height: 4097,
+        };
+        let small = Request {
+            path: "small.jpg".into(),
+            height: 4096,
+            ..large.clone()
+        };
+        queue.replace(vec![large.clone(), small.clone()]);
+        let limit = *WORKER_PIXELS.iter().min().unwrap();
+        assert_eq!(queue.start(limit).unwrap().0.path, small.path);
+        assert!(queue.start(limit).is_none());
+        assert_eq!(queue.start(u64::MAX).unwrap().0.path, large.path);
+    }
+
+    #[test]
+    fn wake_precedes_disk_write_and_clear_waits_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let photo = photos(dir.path(), 1).pop().unwrap();
+        let request = Request::missing::<()>(&photo, 16, 1024, 0, None).unwrap();
+        let cached = request.cache_path(dir.path(), media::FileVersion::read(&photo.path).unwrap());
+        let disk = Arc::new(DiskCache {
+            dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        });
+        let queue = Arc::new(Mutex::new(Queue::default()));
+        let worker = Arc::downgrade(&queue);
+        let other = Arc::clone(&disk);
+        let path = cached.clone();
+        let wake = move || {
+            let queue = worker.upgrade().unwrap();
+            assert!(!path.exists());
+            let mut jobs = queue.lock().unwrap();
+            assert_eq!(jobs.ready.len(), 1);
+            jobs.clear = true;
+            drop(jobs);
+            other.process_pending(&queue, u64::MAX);
+            assert!(queue.lock().unwrap().clear);
+        };
+        queue.lock().unwrap().wake = Some(Arc::new(wake));
+        queue.lock().unwrap().replace(vec![request]);
+        disk.process_pending(&queue, u64::MAX);
+        assert!(!queue.lock().unwrap().clear);
+        assert!(!cached.exists());
     }
 
     #[test]
@@ -593,7 +675,8 @@ mod tests {
             let _ = tx.send(resume);
             let _ = paused.recv_timeout(timeout);
         });
-        let resume: Vec<_> = (0..WORKERS)
+        let workers = WORKER_PIXELS.len();
+        let resume: Vec<_> = (0..workers)
             .map(|_| rx.recv_timeout(timeout).unwrap())
             .collect();
         assert!(thumbs.receive(|image| image));
@@ -609,8 +692,8 @@ mod tests {
         let image = thumbs.tile(&photos[4]).unwrap().texture.as_ref().unwrap();
         assert_eq!(image.get_pixel(0, 0)[0], 4);
         assert!(rx.try_recv().is_err());
-        assert!(photos[..WORKERS].iter().all(|p| thumbs.tile(p).is_some()));
-        assert!(photos[WORKERS..4].iter().all(|p| thumbs.tile(p).is_none()));
+        assert!(photos[..workers].iter().all(|p| thumbs.tile(p).is_some()));
+        assert!(photos[workers..4].iter().all(|p| thumbs.tile(p).is_none()));
         assert!(!thumbs.busy());
     }
 
@@ -742,9 +825,16 @@ mod tests {
         fs::write(&cached, b"invalid").unwrap();
         let unrelated = dir.path().join("other.thumb");
         fs::write(&unrelated, b"leave alone").unwrap();
-        let decoded = disk.load(&request, &Arc::default()).unwrap().pixels;
+        let queue = Mutex::new(Queue::default());
+        queue.lock().unwrap().replace(vec![request.clone()]);
+        disk.process_pending(&queue, u64::MAX);
+        let mut ready = queue.into_inner().unwrap().ready;
+        let (_, Some(decoded)) = ready.pop().unwrap() else {
+            panic!()
+        };
+        let decoded = decoded.pixels;
         assert_eq!(decoded.dimensions(), (64, 48));
-        assert_eq!(request.read_cached(&cached).unwrap(), decoded);
+        assert_eq!(request.read_cached(&cached).unwrap(), *decoded);
         image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 0, 0, 255]))
             .save(&request.path)
             .unwrap();
