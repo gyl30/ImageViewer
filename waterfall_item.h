@@ -23,7 +23,7 @@ class waterfall_item : public QGraphicsPixmapItem
     [[nodiscard]] quint64 get_request_id() const { return current_request_id_; }
     [[nodiscard]] load_state state() const { return state_; }
     void set_pixmap_safe(const QPixmap& pixmap, image_version version = {}, QRect clip = {});
-    [[nodiscard]] bool covers(const QRect& region) const { return clip_.isEmpty() || clip_.contains(region); }
+    [[nodiscard]] QRect displayed_region() const { return clip_; }
     [[nodiscard]] QPainterPath shape() const override;
     [[nodiscard]] gallery_thumbnail thumbnail(image_version version) const;
     [[nodiscard]] QRectF boundingRect() const override;

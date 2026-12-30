@@ -116,6 +116,12 @@ image_loader::image_loader(QObject* parent, std::shared_ptr<image_pipeline> pipe
 {
     limit_arena_retention();
     probe_pool_.setMaxThreadCount(2);
+    resume_bands_.setSingleShot(true);
+    connect(&resume_bands_, &QTimer::timeout, this, [this]()
+    {
+        QMutexLocker locker(&mutex_);
+        if (!task_queue_.isEmpty() && !abort_) { schedule_load(); }
+    });
     retry_writes_.setInterval(16);
     connect(&retry_writes_, &QTimer::timeout, this, &image_loader::flush_writes);
     decode_pool_.setMaxThreadCount(std::clamp(QThread::idealThreadCount(), 1, kMaxParallelDecodes));
@@ -183,6 +189,7 @@ void image_loader::cancel_thumbnails(const QList<QString>& paths)
         if (job.interrupted && (paths.size() >= kMaxParallelDecodes || job.cost >= kExclusiveDecodeBytes))
         {
             *job.interrupted = true;
+            if (!job.task.clip.isEmpty()) { last_band_cancel_.start(); }
         }
     }
     // 队首可能正在等待预算，换成新的队首后需要重新尝试。
@@ -305,6 +312,17 @@ void image_loader::load_next()
             return;
         }
         const bool decode = !cached && !job.cache_key.isEmpty();
+        if (decode && !job.task.clip.isEmpty() && !decoding_.isEmpty() && last_band_cancel_.isValid())
+        {
+            // 连续跳屏先读一张。停下后主动恢复并行，不等第一张长图读完。
+            const int remaining = 64 - int(std::min<qint64>(64, last_band_cancel_.elapsed()));
+            if (remaining > 0)
+            {
+                if (!resume_bands_.isActive()) { resume_bands_.start(remaining); }
+                continue;
+            }
+            last_band_cancel_.invalidate();
+        }
         if (decode && (decoding_.contains(job.cache_key) || !has_decode_budget(job.cost)))
         {
             if (decoding_.size() >= decode_pool_.maxThreadCount()) { return; }
@@ -361,7 +379,19 @@ void image_loader::start_probe(decode_job& pending)
         QImage disk_image;
         if (!job.cache_key.isEmpty() && !abort_)
         {
+            QString whole_key;
+            if (!job.task.clip.isEmpty())
+            {
+                auto whole = job.task;
+                whole.clip = {};
+                whole_key = disk_cache_path(whole, job.version);
+            }
             QMutexLocker locker(&mutex_);
+            if (!whole_key.isEmpty() && cache_.contains(whole_key))
+            {
+                job.task.clip = {};
+                job.cache_key = whole_key;
+            }
             const bool cached = cache_.contains(job.cache_key);
             locker.unlock();
             if (cached) { job.source = thumbnail_source::memory; }
@@ -370,6 +400,15 @@ void image_loader::start_probe(decode_job& pending)
                 QElapsedTimer timer;
                 timer.start();
                 disk_image = read_thumbnail(job.cache_key, job.task.target_size);
+                if (disk_image.isNull() && !whole_key.isEmpty())
+                {
+                    disk_image = read_thumbnail(whole_key, job.task.target_size);
+                    if (!disk_image.isNull())
+                    {
+                        job.task.clip = {};
+                        job.cache_key = whole_key;
+                    }
+                }
                 emit stage_sample(QStringLiteral("disk_lookup"), timer.nsecsElapsed());
                 if (disk_image.isNull()) { job.cost = estimate_decode_bytes(job.task, probe_header()); }
                 else { job.source = thumbnail_source::disk; }

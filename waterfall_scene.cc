@@ -618,24 +618,25 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
 }
 
 // 按原图宽度映射，避免高度被卡片上限截断时选错行。上下预留滚动空间。
-static QRect source_rows(const layout_model& model, const QRectF& viewport, qreal margin)
+static QRect source_rows(const layout_model& model, const QRectF& viewport, qreal before, qreal after)
 {
     const QRectF card = model.layout_rect;
     const auto size = model.original_size;
     if (size.isEmpty() || card.isEmpty()) { return {}; }
     const qreal ratio = size.width() / card.width();
     const auto rows = [&](qreal y) { return std::clamp((y - card.top()) * ratio, 0.0, qreal(size.height())); };
-    const qreal extra = margin * viewport.height();
-    const int top = qFloor(rows(viewport.top() - extra));
-    const int bottom = qCeil(rows(viewport.bottom() + extra));
+    const int top = qFloor(rows(viewport.top() - before * viewport.height()));
+    const int bottom = qCeil(rows(viewport.bottom() + after * viewport.height()));
     return QRect(0, top, size.width(), bottom - top);
 }
 
-static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, QSize target)
+static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, QSize target, const QRect& previous)
 {
     if (target.height() < 4096 || model.layout_rect.height() < 4 * viewport.height()) { return {}; }
-    auto area = source_rows(model, viewport, 1.0);
-    if (area.isEmpty()) { return {}; }
+    // 连续阅读越过首段时转为整图，避免每隔一屏就从头解码。跨段跳转仍按需读取。
+    if (!previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
+    auto area = source_rows(model, viewport, 1, 3);
+    if (area.isEmpty() || area.height() == model.original_size.height()) { return {}; }
     // 对齐到 JPEG 宏块边界，避免因起点不同而丢掉缩小解码。
     area.setTop(area.top() / 16 * 16);
     area.setBottom(std::min(model.original_size.height() - 1, area.bottom() | 15));
@@ -666,7 +667,9 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         // 比较请求宽度，避免解码器返回偏小的图片时重复加载。
         const bool enlarge = needed_width(it.key()) > item->requested_width() * kThumbnailRefreshRatio &&
                              item->pixmap().width() < model.original_size.width();
-        if (state == waterfall_item::load_state::empty || enlarge || !item->covers(source_rows(model, visible_rect, 0.2)))
+        const auto region = item->displayed_region();
+        const bool near_edge = !region.isEmpty() && !region.contains(source_rows(model, visible_rect, 0.5, 0.5));
+        if (state == waterfall_item::load_state::empty || enlarge || near_edge)
         {
             pending.push_back(it.key());
         }
@@ -712,7 +715,7 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
         item->start_request(id, column);
         tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size,
-                      thumbnail_band(model, visible_rect, size)});
+                      thumbnail_band(model, visible_rect, size, item->displayed_region())});
         priority.append(id);
     }
     if (!tasks.isEmpty())

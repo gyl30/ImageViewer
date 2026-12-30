@@ -1214,7 +1214,7 @@ void correctness_test::gallery_bands()
         if (partial)
         {
             QCOMPARE(image.height(), clip.height() / 2);
-            QVERIFY(image.height() <= 920);
+            QVERIFY(image.height() <= 1520);
             const auto task = requests.last().first().value<QList<load_task>>().first();
             auto whole = task;
             whole.clip = {};
@@ -1234,7 +1234,26 @@ void correctness_test::gallery_bands()
         scene.update_viewport(viewport);
         QCOMPARE(requests.size(), count);
     }
-    if (partial) { QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::memory); }
+    if (!partial) { return; }
+    QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::memory);
+    scene.update_viewport(QRectF(0, 850, 212, 300));
+    QTRY_COMPARE(loaded.size(), count + 1);
+    QVERIFY(loaded.last()[6].toRect().isEmpty());
+    QCOMPARE(loaded.last()[2].value<QImage>().size(), QSize(192, 6144));
+    scene.update_viewport(QRectF(0, 3000, 212, 300));
+    QCOMPARE(requests.size(), count + 1);
+    scene.update_viewport(QRectF(0, 7000, 212, 300));
+    scene.update_viewport(QRectF(0, 1500, 212, 300));
+    QTRY_COMPARE(loaded.size(), count + 2);
+    QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::memory);
+    QVERIFY(loaded.last()[6].toRect().isEmpty());
+    loader.disk_cache_.pool_.waitForDone();
+    loader.cache_.clear();
+    scene.update_viewport(QRectF(0, 7000, 212, 300));
+    scene.update_viewport(QRectF(0, 4300, 212, 300));
+    QTRY_COMPARE(loaded.size(), count + 3);
+    QCOMPARE(loaded.last()[4].value<image_loader::thumbnail_source>(), image_loader::thumbnail_source::disk);
+    QVERIFY(loaded.last()[6].toRect().isEmpty());
 }
 
 void correctness_test::panorama_is_requested_data()
