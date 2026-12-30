@@ -186,10 +186,15 @@ void image_loader::cancel_thumbnails(const QList<QString>& paths)
     {
         if (!paths.contains(job.task.path)) { continue; }
         job.cancelled = true;
-        if (job.interrupted && (paths.size() >= kMaxParallelDecodes || job.cost >= kExclusiveDecodeBytes))
+        if (job.interrupted && (!job.task.clip.isEmpty() || paths.size() >= kMaxParallelDecodes || job.cost >= kExclusiveDecodeBytes))
         {
-            *job.interrupted = true;
-            if (!job.task.clip.isEmpty()) { last_band_cancel_.start(); }
+            if (!job.task.clip.isEmpty() && !job.interrupted->exchange(true))
+            {
+                const auto gap = last_band_cancel_.isValid() ? last_band_cancel_.elapsed() : 0;
+                if (gap > 0) { resume_delay_ms_ = gap < 100 ? std::clamp<int>(gap + 8, 16, 64) : 0; }
+                last_band_cancel_.start();
+            }
+            else { *job.interrupted = true; }
         }
     }
     // 队首可能正在等待预算，换成新的队首后需要重新尝试。
@@ -315,10 +320,10 @@ void image_loader::load_next()
         if (decode && !job.task.clip.isEmpty() && !decoding_.isEmpty() && last_band_cancel_.isValid())
         {
             // 连续跳屏先读一张。停下后主动恢复并行，不等第一张长图读完。
-            const int remaining = 64 - int(std::min<qint64>(64, last_band_cancel_.elapsed()));
+            const auto remaining = resume_delay_ms_ - last_band_cancel_.elapsed();
             if (remaining > 0)
             {
-                if (!resume_bands_.isActive()) { resume_bands_.start(remaining); }
+                if (!resume_bands_.isActive()) { resume_bands_.start(int(remaining)); }
                 continue;
             }
             last_band_cancel_.invalidate();

@@ -174,6 +174,7 @@ class correctness_test : public QObject
     void clear_cache_during_decode();
     void stop_discards_unfinished_decode();
     void scanner_cancel_during_batch();
+    void jump_replaces_pending_band();
     void gallery_bands_data();
     void gallery_bands();
     void panorama_is_requested_data();
@@ -1151,6 +1152,35 @@ void correctness_test::scanner_cancel_during_batch()
     QCOMPARE(batches.size(), 1);
     QCOMPARE(qvariant_cast<QList<image_meta>>(batches.first().first()).size(), 500);
     QVERIFY(finished.isEmpty());
+}
+
+void correctness_test::jump_replaces_pending_band()
+{
+    waterfall_scene scene;
+    QSignalSpy requested(&scene, &waterfall_scene::request_load_batch);
+    QSignalSpy cancelled(&scene, &waterfall_scene::request_cancel_batch);
+    scene.add_images({{"strip.jpg", {384, 12288}}});
+    scene.layout_models(212);
+    QTRY_COMPARE(scene.sceneRect().width(), 212);
+    const auto last = [&]() { return requested.last().first().value<QList<load_task>>().first(); };
+    scene.update_viewport({0, 10, 212, 300});
+    QCOMPARE(requested.size(), 1);
+    const auto top = last();
+    scene.update_viewport({0, 100, 212, 300});
+    QCOMPARE(requested.size(), 1);
+    scene.update_viewport({0, 4300, 212, 300});
+    QCOMPARE(cancelled.size(), 1);
+    QCOMPARE(requested.size(), 2);
+    const auto bottom = last();
+    QVERIFY(bottom.id != top.id && bottom.clip.contains(QPoint(0, 8750)));
+    QImage image(192, 300, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    scene.on_image_loaded(bottom.id, bottom.path, image, bottom.session_id, image_loader::thumbnail_source::decoded, {}, bottom.clip);
+    image.fill(Qt::red);
+    scene.on_image_loaded(top.id, top.path, image, top.session_id, image_loader::thumbnail_source::decoded, {}, top.clip);
+    auto* card = dynamic_cast<waterfall_item*>(scene.itemAt(QPointF(100, 4400), QTransform()));
+    QVERIFY(card);
+    QCOMPARE(card->pixmap().toImage().pixelColor(50, 50), QColor(Qt::blue));
 }
 
 void correctness_test::gallery_bands_data()

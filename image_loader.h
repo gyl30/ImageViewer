@@ -77,6 +77,7 @@ class image_loader : public QObject
    private:
     std::shared_ptr<image_pipeline> pipeline_;
     QElapsedTimer last_band_cancel_;
+    int resume_delay_ms_ = 0;
     QTimer resume_bands_{this};
     QElapsedTimer budget_age_;
     qint64 decode_budget_ = 0;

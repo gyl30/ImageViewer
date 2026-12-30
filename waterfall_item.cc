@@ -56,8 +56,18 @@ void waterfall_item::bind_model(const layout_model& model, int index, const QStr
     setVisible(true);
 }
 
-void waterfall_item::start_request(quint64 id, int width)
+bool waterfall_item::cancel_outside(const QRect& visible)
 {
+    if (requested_region_.isEmpty() || visible.isEmpty() || requested_region_.intersects(visible)) { return false; }
+    current_request_id_ = 0;
+    requested_region_ = {};
+    state_ = state_ == load_state::refreshing ? load_state::ready : load_state::empty;
+    return true;
+}
+
+void waterfall_item::start_request(quint64 id, int width, QRect region)
+{
+    requested_region_ = region;
     current_request_id_ = id;
     requested_width_ = width;
     state_ = state_ == load_state::ready ? load_state::refreshing : load_state::loading;
@@ -70,6 +80,7 @@ void waterfall_item::reset()
     original_size_ = QSize();
     current_request_id_ = 0;
     requested_width_ = 0;
+    requested_region_ = {};
     clip_ = {};
     is_hovered_ = false;
 
@@ -91,6 +102,7 @@ gallery_thumbnail waterfall_item::thumbnail(image_version version) const
 
 void waterfall_item::set_pixmap_safe(const QPixmap& pixmap, image_version version, QRect clip)
 {
+    requested_region_ = {};
     state_ = pixmap.isNull() && (state_ != load_state::refreshing || !clip_.isEmpty()) ? load_state::failed : load_state::ready;
     if (pixmap.isNull())
     {

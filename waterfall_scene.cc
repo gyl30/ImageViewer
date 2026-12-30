@@ -547,6 +547,8 @@ void waterfall_scene::on_layout_finished()
     }
 }
 
+static QRect source_rows(const layout_model& model, const QRectF& viewport, qreal before, qreal after);
+
 void waterfall_scene::update_viewport(const QRectF& visible_rect)
 {
     if (all_models_.empty())
@@ -577,7 +579,7 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
     for (int i = start_idx; i < end_idx; ++i)
     {
         const auto& model = all_models_[i];
-        const auto* active = active_items_.value(i, nullptr);
+        auto* active = active_items_.value(i, nullptr);
         // 变窄时旧列可能暂时移出横向视口，保留选中卡片直到重排应用。
         const bool keep_anchor = sceneRect().width() != visible_rect.width() && active != nullptr &&
                                  active->isSelected() && model.layout_rect.bottom() > visible_rect.top() &&
@@ -589,8 +591,9 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
 
         needed_indices.insert(i);
 
-        if (active_items_.contains(i))
+        if (active)
         {
+            if (active->cancel_outside(source_rows(model, visible_rect, 0, 0))) { paths_to_cancel.append(active->get_path()); }
             continue;
         }
 
@@ -713,9 +716,9 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const int width = std::min(column, original_width);
         const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
         const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
-        item->start_request(id, column);
-        tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size,
-                      thumbnail_band(model, visible_rect, size, item->displayed_region())});
+        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region());
+        item->start_request(id, column, region);
+        tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size, region});
         priority.append(id);
     }
     if (!tasks.isEmpty())

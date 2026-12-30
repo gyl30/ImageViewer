@@ -14,7 +14,8 @@ class waterfall_item : public QGraphicsPixmapItem
 
     void bind_model(const layout_model& model, int index, const QString& path, int display_width, quint64 request_id);
     void reset();
-    void start_request(quint64 id, int width);
+    void start_request(quint64 id, int width, QRect region);
+    bool cancel_outside(const QRect& visible);
     [[nodiscard]] int requested_width() const { return requested_width_; }
 
     [[nodiscard]] int get_index() const { return index_; }
@@ -42,6 +43,7 @@ class waterfall_item : public QGraphicsPixmapItem
     QSize original_size_;
     image_version version_;
     QRect clip_;
+    QRect requested_region_;
     int target_width_ = 0;
     int target_height_ = 0;
     quint64 current_request_id_ = 0;
