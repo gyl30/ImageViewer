@@ -8,8 +8,6 @@
 
 namespace
 {
-constexpr quint64 kPngThumbnailBytes = 32 * 1024 * 1024;
-
 // 先比较再相乘，极端尺寸不会溢出；达到独占门槛的一律按门槛计。
 qint64 bounded_decode_bytes(const QSize& size, qint64 bytes_per_pixel)
 {
@@ -26,6 +24,20 @@ bool supports_band(const load_task& task, const image_header& header)
     return header.can_clip && (header.jpeg->sequential || progressive) && header.size == task.original_size &&
            task.clip.width() == header.size.width() && QRect(QPoint(), header.size).contains(task.clip) &&
            qint64{header.size.width()} * header.size.height() <= kMaxImageAllocMB * 1024LL * 1024 / 4;
+}
+
+qint64 estimate_stream_bytes(const load_task& task, const image_header& header)
+{
+#ifdef IMAGEVIEWER_USE_LIBDEFLATE
+    if (header.format == "png" && header.pixel_bytes == 8 && header.orientation.correction.isIdentity())
+    {
+        return png_stream_bytes(header.size, task.target_size, header.version.bytes);
+    }
+#else
+    Q_UNUSED(task);
+    Q_UNUSED(header);
+#endif
+    return 0;
 }
 
 // 无法估算的图片独占大图解码通道。
@@ -54,7 +66,7 @@ qint64 estimate_decode_bytes(const load_task& task, const image_header& header)
 }
 
 QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_file& file, const load_task& task,
-                        image_version version, const std::atomic_bool& interrupted, thumbnail_timing& timing)
+                        image_version version, thumbnail_pass pass, const std::atomic_bool& interrupted, thumbnail_timing& timing)
 {
     reader.setAutoTransform(true);
 
@@ -63,6 +75,7 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
         return {};
     }
     const auto header = pipeline.inspect(reader, task.path, version);
+    if (pass == thumbnail_pass::stream_png && (header.format != "png" || version.bytes != file.size())) { return {}; }
     const auto orientation = header.orientation;
     QSize source_size = header.size;
     if (!task.clip.isEmpty())
@@ -125,9 +138,16 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
 #endif
 #ifdef IMAGEVIEWER_USE_LIBDEFLATE
     // 需要旋转时先还原整图，保持先旋转后缩放的取样顺序。
-    if (png) { image = read_png_thumbnail(reader, orientation.correction.isIdentity() ? task.target_size : QSize(), kPngThumbnailBytes, interrupted); }
+    if (png && pass != thumbnail_pass::retry_qt)
+    {
+        const auto target = orientation.correction.isIdentity() ? task.target_size : QSize();
+        image = read_png_thumbnail(reader, target, pass == thumbnail_pass::stream_png, interrupted);
+    }
 #endif
-    if (!interrupted && image.isNull()) { image = pipeline.read_pixels(reader, file, version, false); }
+    if (!interrupted && image.isNull() && pass != thumbnail_pass::stream_png)
+    {
+        image = pipeline.read_pixels(reader, file, version, false);
+    }
     timing.read_ns = read.nsecsElapsed();
     timing.after_read.start();
     if (interrupted) { return {}; }

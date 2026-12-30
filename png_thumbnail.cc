@@ -194,9 +194,10 @@ qsizetype batch_rows(QSize size)
 }
 
 // 极端狭长的图可能一行就占去大量内存，临时空间超限时改用整图解码。
+constexpr qint64 kMaxScratchBytes = 1024 * 1024;
+
 bool can_stream(QSize size, QSize target)
 {
-    constexpr qint64 kMaxScratchBytes = 1024 * 1024;
     if (2LL * target.width() >= size.width() || 2LL * target.height() >= size.height()) { return false; }
     const qint64 stride = qint64{size.width()} * 8;
     return batch_rows(size) * (stride + 1) + 2 * stride + row_scaler::scratch_bytes(target) <= kMaxScratchBytes;
@@ -339,20 +340,38 @@ QImage read_pixels(QByteArrayView compressed, QSize size)
     if (!result.isNull()) { pixels.release(); }
     return result;
 }
+
+bool within_budget(QSize size, qint64 length)
+{
+    constexpr qint64 pixel_budget = 32 * 1024 * 1024;
+    if (size.width() < 8 || size.height() < 8 || length < 57) { return false; }
+    const auto pixels = qint64{size.width()} * size.height();
+    return pixels <= pixel_budget / 8 && pixel_budget - 8 * pixels >= size.height() + 8LL * size.width() &&
+           length <= 2 * pixels;
+}
 }
 
-QImage read_png_thumbnail(QImageReader& reader, const QSize& target, qsizetype pixel_budget, const std::atomic_bool& interrupted)
+qint64 png_stream_bytes(QSize size, QSize target, qint64 file_bytes)
+{
+    if (!within_budget(size, file_bytes) || target.isEmpty()) { return 0; }
+    const auto scaled = size.scaled(target, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    if (!can_stream(size, scaled)) { return 0; }
+    // 压缩文件、逐行滤波和缩放临时空间、64 位缩略图及显示格式转换。
+    return file_bytes + kMaxScratchBytes + 12LL * scaled.width() * scaled.height();
+}
+
+QImage read_png_thumbnail(QImageReader& reader, const QSize& target, bool stream_only, const std::atomic_bool& interrupted)
 {
     const auto size = reader.size();
     auto* device = reader.device();
-    if (!device || device->isSequential() || size.width() < 8 || size.height() < 8) { return {}; }
-    const auto pixels = qint64{size.width()} * size.height();
-    if (pixels > pixel_budget / 8 || pixel_budget - 8 * pixels < size.height() + 8LL * size.width()) { return {}; }
+    if (!device || device->isSequential()) { return {}; }
+    const auto length = device->size();
+    if (!within_budget(size, length)) { return {}; }
+    const auto scaled = target.isEmpty() ? size : size.scaled(target, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+    const bool stream = can_stream(size, scaled);
+    if (stream_only && !stream) { return {}; }
     if (reader.transformation() != QImageIOHandler::TransformationNone ||
         reader.imageFormat() != QImage::Format_RGBA64) { return {}; }
-    const auto length = device->size();
-    if (length < 57 || length > 2 * pixels) { return {}; }
-
     const auto position = device->pos();
     if (!device->seek(0)) { return {}; }
     auto file = device->read(length);
@@ -395,9 +414,8 @@ QImage read_png_thumbnail(QImageReader& reader, const QSize& target, qsizetype p
     const auto end = take_chunk(bytes, "IEND");
     if (compressed_size == 0 || end.isNull() || !end.isEmpty()) { return {}; }
 
-    const auto scaled = target.isEmpty() ? size : size.scaled(target, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
-    auto image = can_stream(size, scaled) ? read_scaled_pixels({compressed, compressed_size}, size, scaled, interrupted)
-                                          : read_pixels({compressed, compressed_size}, size);
+    auto image = stream ? read_scaled_pixels({compressed, compressed_size}, size, scaled, interrupted)
+                        : read_pixels({compressed, compressed_size}, size);
     if (!image.isNull())
     {
         if (color.isValid()) { image.setColorSpace(color); }

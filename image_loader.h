@@ -16,8 +16,7 @@
 #include <QTimer>
 #include "common_types.h"
 #include "thumbnail_disk_cache.h"
-
-class image_pipeline;
+#include "thumbnail_decode.h"
 
 class image_loader : public QObject
 {
@@ -61,6 +60,8 @@ class image_loader : public QObject
         quint64 probe = 0;
         bool ready = false;
         thumbnail_source source = thumbnail_source::failed;
+        thumbnail_pass pass = thumbnail_pass::normal;
+        qint64 fallback_cost = 0;
     };
 
     // 须持有 mutex_ 时调用。

@@ -2487,8 +2487,9 @@ void correctness_test::png16_streamed_thumbnail_matches_qt()
     const auto intact = qCompress(rows, 1).mid(4);
     auto bad_checksum = intact;
     bad_checksum.back() = char(bad_checksum.back() ^ 1);
-    const std::array<std::pair<const char*, QByteArray>, 6> streams{{
+    const std::array<std::pair<const char*, QByteArray>, 7> streams{{
         {"intact", intact},
+        {"physical-size", intact},
         {"bad-checksum", bad_checksum},
         {"extra-pixel-byte", qCompress(rows + '\0', 1).mid(4)},
         {"missing-pixel-byte", qCompress(rows.chopped(1), 1).mid(4)},
@@ -2511,6 +2512,8 @@ void correctness_test::png16_streamed_thumbnail_matches_qt()
         QByteArray header;
         QDataStream(&header, QIODevice::WriteOnly) << quint32(size.width()) << quint32(size.height());
         chunk("IHDR", header + QByteArray::fromHex("1006000000"));
+        // 含物理尺寸的合法 PNG 需交给 Qt，重新申请整图预算仍只交付一次。
+        if (QByteArrayView(name) == "physical-size") { chunk("pHYs", QByteArray::fromHex("00000ec400000ec401")); }
         chunk("IDAT", compressed);
         chunk("IEND", {});
         const auto path = dir.filePath(QString("%1.png").arg(name));
@@ -2524,10 +2527,12 @@ void correctness_test::png16_streamed_thumbnail_matches_qt()
         const auto expected = decoded.isNull() ? QImage() : decoded.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation)
                                                                 .convertToFormat(QImage::Format_ARGB32_Premultiplied);
         loader_worker worker;
+        QSignalSpy started(worker.loader, &image_loader::thumbnail_started);
         QSignalSpy loaded(worker.loader, &image_loader::thumbnail_loaded);
         worker.loader->request_thumbnails({{1, path, target, 1}});
         worker.thread.start();
         QTRY_COMPARE(loaded.size(), 1);
+        QCOMPARE(started.size(), 1);
         QVERIFY2(loaded.first()[2].value<QImage>() == expected, name);
     }
 }

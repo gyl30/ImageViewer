@@ -1,5 +1,5 @@
 #include "image_pipeline.h"
-#include "thumbnail_decode.h"
+#include <utility>
 #ifdef Q_OS_LINUX
 #include <time.h>
 #endif
@@ -348,7 +348,7 @@ void image_loader::load_next()
         locker.unlock();
 
         emit stage_sample(QStringLiteral("queue_wait"), job.queue_ns);
-        emit thumbnail_started(task.id, task.session_id);
+        if (job.pass != thumbnail_pass::retry_qt) { emit thumbnail_started(task.id, task.session_id); }
         if (decode) { start_decode(job); }
         else { emit thumbnail_loaded(task.id, task.path, image, task.session_id, job.source, image.isNull() ? image_version{} : job.version, task.clip); }
         return;
@@ -429,7 +429,21 @@ void image_loader::start_probe(decode_job& pending)
                     }
                 }
                 emit stage_sample(QStringLiteral("disk_lookup"), timer.nsecsElapsed());
-                if (disk_image.isNull()) { job.cost = estimate_decode_bytes(job.task, probe_header()); }
+                if (disk_image.isNull())
+                {
+                    const auto& info = probe_header();
+                    job.cost = estimate_decode_bytes(job.task, info);
+                    if (job.pass != thumbnail_pass::retry_qt)
+                    {
+                        job.pass = thumbnail_pass::normal;
+                        const auto bytes = estimate_stream_bytes(job.task, info);
+                        if (bytes > 0 && bytes < job.cost)
+                        {
+                            job.pass = thumbnail_pass::stream_png;
+                            job.fallback_cost = std::exchange(job.cost, bytes);
+                        }
+                    }
+                }
                 else { job.source = thumbnail_source::disk; }
             }
         }
@@ -461,7 +475,8 @@ void image_loader::finish_probe(const decode_job& job, const QImage& disk_image)
 
 void image_loader::start_decode(const decode_job& job)
 {
-    decode_pool_.start([this, task = job.task, key = job.cache_key, version = job.version, interrupted = job.interrupted]()
+    decode_pool_.start([this, task = job.task, key = job.cache_key, version = job.version,
+                        pass = job.pass, interrupted = job.interrupted]()
     {
         QElapsedTimer timer;
         timer.start();
@@ -476,7 +491,7 @@ void image_loader::start_decode(const decode_job& job)
             jpeg = format == "jpeg" || format == "jpg";
             // 16 位结果在交付前转换，减少等待期间占用的内存。
             thumbnail_timing timing;
-            image = to_display_format(decode_thumbnail(*pipeline_, reader, file, task, version, *interrupted, timing));
+            image = to_display_format(decode_thumbnail(*pipeline_, reader, file, task, version, pass, *interrupted, timing));
             emit stage_sample(QStringLiteral("pixel_read"), timing.read_ns);
             emit stage_sample(QStringLiteral("scale_convert"), timing.after_read.isValid() ? timing.after_read.nsecsElapsed() : 0);
         }
@@ -505,8 +520,18 @@ void image_loader::remember(const decode_job& job, const QImage& image)
 void image_loader::finish_decode(const QString& cache_key, const QImage& image, bool jpeg)
 {
     QMutexLocker locker(&mutex_);
-    const auto job = decoding_.take(cache_key);
+    auto job = decoding_.take(cache_key);
     schedule_load();
+    // 不支持的 PNG 必须先归还逐行预算，再排队申请完整像素空间。
+    if (image.isNull() && job.pass == thumbnail_pass::stream_png && !abort_ && !job.cancelled)
+    {
+        job.pass = thumbnail_pass::retry_qt;
+        job.cost = job.fallback_cost;
+        job.queue_ns = 0;
+        job.waiting.start();
+        task_queue_.prepend(std::move(job));
+        return;
+    }
     locker.unlock();
 
     if (job.interrupted && *job.interrupted) { return; }
