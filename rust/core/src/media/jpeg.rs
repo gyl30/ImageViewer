@@ -63,12 +63,14 @@ pub(super) fn open(mut input: Input) -> Result<Decoder, String> {
     Ok(decoder)
 }
 
-fn choose_scale(
-    decoder: &mut Decoder,
+pub(super) fn scale(
+    decoder: &Decoder,
     (width, height): (u32, u32),
     target: (u32, u32),
-) -> Result<(), String> {
+) -> (Option<JpegScale>, u64) {
     use JpegScale::*;
+    let mut scale = None;
+    let mut pixels = u64::from(width) * u64::from(height);
     let desired = (target.0 as f64 / width as f64).min(target.1 as f64 / height as f64);
     for ratio in [
         SevenEighths,
@@ -79,18 +81,18 @@ fn choose_scale(
         Quarter,
         Eighth,
     ] {
-        let (w, h) = decoder.output_dimensions().ok_or(CORRUPT)?;
-        if w * h <= MAX_BYTES as usize / 4
+        if pixels <= MAX_BYTES / 4
             && desired > ratio.numerator() as f64 / ratio.denominator() as f64
         {
             break;
         }
-        if decoder.scaled_dimensions(ratio).is_none() {
+        let Some((w, h)) = decoder.scaled_dimensions(ratio) else {
             break;
-        }
-        decoder.set_options(decoder.options().jpeg_set_scale(ratio));
+        };
+        scale = Some(ratio);
+        pixels = w as u64 * h as u64;
     }
-    Ok(())
+    (scale, pixels)
 }
 
 pub(super) fn decode(
@@ -104,7 +106,9 @@ pub(super) fn decode(
     {
         return Err(TOO_LARGE.into());
     }
-    choose_scale(decoder, size, target)?;
+    if let (Some(ratio), _) = scale(decoder, size, target) {
+        decoder.set_options(decoder.options().jpeg_set_scale(ratio));
+    }
     let (w, h) = decoder.output_dimensions().ok_or(CORRUPT)?;
     if w * h > MAX_BYTES as usize / 4 {
         return Err(TOO_LARGE.into());

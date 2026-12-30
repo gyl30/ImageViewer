@@ -347,18 +347,38 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 }
 
 pub fn thumbnail(path: &Path, width: u32, height: u32) -> Option<RgbaImage> {
-    thumbnail_cancellable(path, width, height, || false)
+    ThumbnailDecoder::default().decode(path, width, height, || false)
 }
 
-pub(crate) fn thumbnail_cancellable(
-    path: &Path,
-    width: u32,
-    height: u32,
-    cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
-) -> Option<RgbaImage> {
-    let source = Source::open(path, cancelled.clone()).ok()?;
-    let mut frames = source.frames((width, height), cancelled).ok()?;
-    Some(frames.next()?.ok()?.into_buffer())
+#[derive(Default)]
+pub(crate) struct ThumbnailDecoder {
+    large: std::sync::Mutex<()>,
+}
+
+impl ThumbnailDecoder {
+    pub(crate) fn decode(
+        &self,
+        path: &Path,
+        width: u32,
+        height: u32,
+        cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
+    ) -> Option<RgbaImage> {
+        let source = Source::open(path, cancelled.clone()).ok()?;
+        let target = (width, height);
+        // 顺序 JPEG 只保留缩放后的像素，渐进式 JPEG 还要保留原图的系数。
+        let pixels = match &source.decoder {
+            Decoder::Jpeg(decoder) if decoder.buffers_all_coefficients() == Some(false) => {
+                jpeg::scale(decoder, source.size, target).1
+            }
+            _ => u64::from(source.size.0) * u64::from(source.size.1),
+        };
+        let _permit = (pixels > 4 * 1024 * 1024).then(|| self.large.lock().unwrap());
+        if cancelled() {
+            return None;
+        }
+        let mut frames = source.frames(target, cancelled).ok()?;
+        Some(frames.next()?.ok()?.into_buffer())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

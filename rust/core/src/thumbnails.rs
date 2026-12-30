@@ -24,6 +24,7 @@ use emath::{Rect, Vec2, vec2};
 const MEMORY_LIMIT: usize = 64 << 20;
 const DISK_LIMIT: u64 = 128 << 20;
 const FILE_LIMIT: usize = 1000;
+const WORKERS: usize = 2;
 const IN_FLIGHT: usize = 4;
 const PREFETCH_LIMIT: u64 = MEMORY_LIMIT as u64 / 4;
 
@@ -101,12 +102,40 @@ impl Request {
 #[derive(Default)]
 struct DiskCache {
     dir: Option<PathBuf>,
+    usage: Mutex<Usage>,
+    decoder: media::ThumbnailDecoder,
+}
+
+#[derive(Default)]
+struct Usage {
     bytes: u64,
     files: usize,
 }
 
 impl DiskCache {
-    fn prune(&mut self, clear: bool) {
+    fn process_pending(&self, queue: &Mutex<Queue>) {
+        loop {
+            let mut jobs = queue.lock().unwrap();
+            if jobs.pending.is_empty() && jobs.running.is_empty() && std::mem::take(&mut jobs.clear)
+            {
+                drop(jobs);
+                self.prune(true);
+                continue;
+            }
+            let Some((request, cancelled)) = jobs.start() else {
+                break;
+            };
+            drop(jobs);
+            let image = self.load(&request, &cancelled);
+            let wake = queue.lock().unwrap().finish(request, image);
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+
+    fn prune(&self, clear: bool) {
+        let mut usage = self.usage.lock().unwrap();
         let Some(dir) = &self.dir else { return };
         let Ok(entries) = fs::read_dir(dir) else {
             return;
@@ -124,24 +153,24 @@ impl DiskCache {
                     .then(|| (meta.modified().ok(), meta.len(), entry.path()))
             })
             .collect::<Vec<_>>();
-        self.bytes = files.iter().map(|f| f.1).sum();
-        self.files = files.len();
-        if !clear && self.bytes <= DISK_LIMIT && self.files <= FILE_LIMIT {
+        usage.bytes = files.iter().map(|f| f.1).sum();
+        usage.files = files.len();
+        if !clear && usage.bytes <= DISK_LIMIT && usage.files <= FILE_LIMIT {
             return;
         }
         files.sort_unstable_by_key(|f| f.0);
         for (_, bytes, path) in files {
-            if !clear && self.bytes <= DISK_LIMIT * 4 / 5 && self.files <= FILE_LIMIT * 4 / 5 {
+            if !clear && usage.bytes <= DISK_LIMIT * 4 / 5 && usage.files <= FILE_LIMIT * 4 / 5 {
                 break;
             }
             if fs::remove_file(path).is_ok() {
-                self.files -= 1;
-                self.bytes -= bytes;
+                usage.files -= 1;
+                usage.bytes -= bytes;
             }
         }
     }
 
-    fn load(&mut self, request: &Request, cancelled: &Arc<AtomicBool>) -> Option<DecodedTile> {
+    fn load(&self, request: &Request, cancelled: &Arc<AtomicBool>) -> Option<DecodedTile> {
         for _ in 0..2 {
             let version = media::FileVersion::read(&request.path)?;
             let cache = self
@@ -152,12 +181,10 @@ impl DiskCache {
             let hit = cached.is_some();
             let image = cached.or_else(|| {
                 let stop = cancelled.clone();
-                media::thumbnail_cancellable(
-                    &request.path,
-                    request.width,
-                    request.height,
-                    move || stop.load(Ordering::Relaxed),
-                )
+                self.decoder
+                    .decode(&request.path, request.width, request.height, move || {
+                        stop.load(Ordering::Relaxed)
+                    })
             });
             if cancelled.load(Ordering::Relaxed) {
                 return None;
@@ -173,21 +200,23 @@ impl DiskCache {
         None
     }
 
-    fn write(&mut self, path: &Path, image: &RgbaImage) -> io::Result<()> {
+    fn write(&self, path: &Path, image: &RgbaImage) -> io::Result<()> {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         image
             .write_to(&mut tmp, ImageFormat::Png)
             .map_err(io::Error::other)?;
+        let mut usage = self.usage.lock().unwrap();
         let previous = fs::metadata(path).ok();
         let file = tmp.persist(path)?;
-        self.bytes = self
+        usage.bytes = usage
             .bytes
             .saturating_sub(previous.as_ref().map_or(0, fs::Metadata::len))
             + file.metadata()?.len();
-        self.files += usize::from(previous.is_none());
-        if self.bytes > DISK_LIMIT || self.files > FILE_LIMIT {
+        usage.files += usize::from(previous.is_none());
+        if usage.bytes > DISK_LIMIT || usage.files > FILE_LIMIT {
+            drop(usage);
             self.prune(false);
         }
         Ok(())
@@ -223,7 +252,7 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Queue {
     pending: Vec<Request>,
-    running: Option<(Request, Arc<AtomicBool>)>,
+    running: Vec<(Request, Arc<AtomicBool>)>,
     ready: Vec<(Request, Option<DecodedTile>)>,
     wake: Option<Wake>,
     clear: bool,
@@ -231,25 +260,29 @@ struct Queue {
 
 impl Queue {
     fn replace(&mut self, requests: Vec<Request>) {
-        if let Some((request, cancel)) = &self.running
-            && !requests.contains(request)
-        {
-            cancel.store(true, Ordering::Relaxed);
+        for (request, cancel) in &self.running {
+            if !requests.contains(request) {
+                cancel.store(true, Ordering::Relaxed);
+            }
         }
         self.pending = requests;
     }
 
     fn start(&mut self) -> Option<(Request, Arc<AtomicBool>)> {
         let job = (
-            self.pending.first()?.clone(),
+            self.pending
+                .iter()
+                .find(|job| !self.running.iter().any(|(active, _)| active == *job))?
+                .clone(),
             Arc::new(AtomicBool::new(false)),
         );
-        self.running = Some(job.clone());
+        self.running.push(job.clone());
         Some(job)
     }
 
     fn finish(&mut self, request: Request, image: Option<DecodedTile>) -> Option<Wake> {
-        let (_, cancelled) = self.running.take()?;
+        let index = self.running.iter().position(|(job, _)| *job == request)?;
+        let (_, cancelled) = self.running.swap_remove(index);
         if cancelled.load(Ordering::Relaxed) {
             return None;
         }
@@ -263,7 +296,7 @@ impl Queue {
 pub struct Thumbnails<T> {
     generation: u64,
     queue: Arc<Mutex<Queue>>,
-    signal: SyncSender<()>,
+    signals: Vec<SyncSender<()>>,
     cache: LruCache<PathBuf, Tile<T>>,
     bytes: usize,
     visible_count: usize,
@@ -271,45 +304,42 @@ pub struct Thumbnails<T> {
 
 impl<T> Thumbnails<T> {
     pub fn new(dir: Option<PathBuf>) -> io::Result<Self> {
-        let (signal, rx) = mpsc::sync_channel(1);
         let queue = Arc::new(Mutex::new(Queue::default()));
-        let worker = queue.clone();
-        thread::Builder::new()
-            .name("thumbnails".into())
-            .spawn(move || {
-                let mut disk = DiskCache {
-                    dir,
-                    ..Default::default()
-                };
-                disk.prune(false);
-                for () in rx {
-                    loop {
-                        let mut jobs = worker.lock().unwrap();
-                        if jobs.pending.is_empty() && std::mem::take(&mut jobs.clear) {
-                            drop(jobs);
-                            disk.prune(true);
-                            continue;
-                        }
-                        let Some((request, cancelled)) = jobs.start() else {
-                            break;
-                        };
-                        drop(jobs);
-                        let image = disk.load(&request, &cancelled);
-                        let wake = worker.lock().unwrap().finish(request, image);
-                        if let Some(wake) = wake {
-                            wake();
-                        }
+        let disk = Arc::new(DiskCache {
+            dir,
+            ..Default::default()
+        });
+        let mut signals = Vec::new();
+        for index in 0..WORKERS {
+            let (signal, rx) = mpsc::sync_channel(1);
+            let worker = queue.clone();
+            let disk = disk.clone();
+            thread::Builder::new()
+                .name(format!("thumbnails-{index}"))
+                .spawn(move || {
+                    if index == 0 {
+                        disk.prune(false);
                     }
-                }
-            })?;
+                    for () in rx {
+                        disk.process_pending(&worker);
+                    }
+                })?;
+            signals.push(signal);
+        }
         Ok(Self {
             generation: 0,
             queue,
-            signal,
+            signals,
             cache: LruCache::unbounded(),
             bytes: 0,
             visible_count: 0,
         })
+    }
+
+    fn notify_workers(&self) {
+        for signal in &self.signals {
+            let _ = signal.try_send(());
+        }
     }
 
     pub fn reset(&mut self) {
@@ -330,7 +360,7 @@ impl<T> Thumbnails<T> {
             queue.replace(Vec::new());
             queue.ready.clear();
         }
-        let _ = self.signal.try_send(());
+        self.notify_workers();
     }
 
     pub fn busy(&self) -> bool {
@@ -433,7 +463,7 @@ impl<T> Thumbnails<T> {
         if queue.pending != requests {
             queue.replace(requests);
             if !queue.pending.is_empty() {
-                let _ = self.signal.try_send(());
+                self.notify_workers();
             }
         }
         drop(queue);
@@ -523,42 +553,64 @@ mod tests {
     }
 
     #[test]
-    fn jumping_replaces_queued_decodes_before_the_worker_resumes() {
-        use std::{sync::Mutex, time::Duration};
+    fn reordering_keeps_active_thumbnails_and_discards_stale_results() {
+        let mut queue = Queue::default();
+        let requests: Vec<_> = (0..3)
+            .map(|i| Request {
+                generation: 0,
+                path: format!("{i}.png").into(),
+                width: 12,
+                height: 12,
+            })
+            .collect();
+        queue.replace(requests[..2].to_vec());
+        let (a, stop_a) = queue.start().unwrap();
+        let (b, stop_b) = queue.start().unwrap();
+        assert!(queue.start().is_none());
+        queue.replace(vec![requests[2].clone(), requests[0].clone()]);
+        assert!(!stop_a.load(Ordering::Relaxed));
+        assert!(stop_b.load(Ordering::Relaxed));
+        queue.finish(b, None);
+        let (c, _) = queue.start().unwrap();
+        assert!(queue.start().is_none());
+        queue.finish(c, None);
+        queue.finish(a, None);
+        let completed: Vec<_> = queue.ready.into_iter().map(|(r, _)| r.path).collect();
+        assert_eq!(completed, [PathBuf::from("2.png"), PathBuf::from("0.png")]);
+    }
+
+    #[test]
+    fn jumping_replaces_queued_decodes_before_workers_resume() {
+        use std::time::Duration;
 
         let dir = tempfile::tempdir().unwrap();
         let photos = photos(dir.path(), 5);
         let mut thumbs = Thumbnails::new(None).unwrap();
         let (tx, rx) = mpsc::channel();
-        let (resume, paused) = mpsc::channel();
-        let paused = Mutex::new(Some(paused));
-        let first = tx.clone();
         let timeout = Duration::from_secs(5);
         thumbs.request(&photos, &[0, 1, 2, 3], &[], 16., 1024, move || {
-            let _ = first.send("old");
-            if let Some(pause) = paused.lock().unwrap().take() {
-                let _ = pause.recv_timeout(timeout);
-            }
+            let (resume, paused) = mpsc::channel();
+            let _ = tx.send(resume);
+            let _ = paused.recv_timeout(timeout);
         });
-        assert_eq!(rx.recv_timeout(timeout), Ok("old"));
+        let resume: Vec<_> = (0..WORKERS)
+            .map(|_| rx.recv_timeout(timeout).unwrap())
+            .collect();
         assert!(thumbs.receive(|image| image));
+        let (done, ready) = mpsc::channel();
         thumbs.request(&photos, &[4], &[], 16., 1024, move || {
-            let _ = tx.send("new");
+            let _ = done.send(());
         });
-        resume.send(()).unwrap();
-        let mut wakes = vec![];
-        loop {
-            let wake = rx.recv_timeout(timeout).unwrap();
-            wakes.push(wake);
-            if wake == "new" {
-                break;
-            }
+        for worker in resume {
+            worker.send(()).unwrap();
         }
+        ready.recv_timeout(timeout).unwrap();
         assert!(thumbs.receive(|image| image));
         let image = thumbs.tile(&photos[4]).unwrap().texture.as_ref().unwrap();
         assert_eq!(image.get_pixel(0, 0)[0], 4);
-        assert_eq!(wakes, ["new"]);
-        assert!(photos[1..4].iter().all(|p| thumbs.tile(p).is_none()));
+        assert!(rx.try_recv().is_err());
+        assert!(photos[..WORKERS].iter().all(|p| thumbs.tile(p).is_some()));
+        assert!(photos[WORKERS..4].iter().all(|p| thumbs.tile(p).is_none()));
         assert!(!thumbs.busy());
     }
 
@@ -656,7 +708,7 @@ mod tests {
             height: 96,
             generation: 0,
         };
-        let mut disk = DiskCache {
+        let disk = DiskCache {
             dir: Some(dir.path().to_owned()),
             ..Default::default()
         };
@@ -681,7 +733,7 @@ mod tests {
             width: 64,
             height: 48,
         };
-        let mut disk = DiskCache {
+        let disk = DiskCache {
             dir: Some(dir.path().to_owned()),
             ..Default::default()
         };
