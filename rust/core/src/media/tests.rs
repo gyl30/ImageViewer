@@ -167,6 +167,19 @@ fn cancellation_during_open_is_silent() {
 }
 
 #[test]
+fn jpeg_across_buffer_boundaries_matches_in_memory_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("strip.jpg");
+    let pixels = image::RgbImage::from_fn(137, 1003, |x, y| {
+        image::Rgb([(x * 17) as u8, (x ^ y) as u8, (y * 29) as u8])
+    });
+    pixels.save(&path).unwrap();
+    let data = fs::read(&path).unwrap();
+    let expected = image::load_from_memory(&data).unwrap().into_rgba8();
+    assert_eq!(thumbnail(&path, 137, 1003).unwrap(), expected);
+}
+
+#[test]
 fn cancelling_after_open_stops_buffered_jpeg_decode() {
     let path = fixture("color.jpg");
     let source = Source::open(&path, || false).unwrap();

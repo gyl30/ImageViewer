@@ -1,3 +1,5 @@
+use std::io::{self, BufRead, Read, Seek, SeekFrom};
+
 use image::RgbaImage;
 use zune_jpeg::{
     JpegDecoder, JpegScale,
@@ -6,9 +8,52 @@ use zune_jpeg::{
 
 use super::{CORRUPT, Input, MAX_BYTES, TOO_LARGE, read_error};
 
-pub(super) type Decoder = JpegDecoder<Input>;
+pub(super) type Decoder = JpegDecoder<Reader>;
 
-pub(super) fn open(file: Input) -> Result<Decoder, String> {
+// zune-jpeg 频繁回退几字节。BufReader::seek 会丢弃已读缓冲区，seek_relative 可以复用它。
+pub(super) struct Reader {
+    input: Input,
+    position: u64,
+}
+
+impl Read for Reader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.input.read(buf)?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl BufRead for Reader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.input.fill_buf()
+    }
+
+    fn consume(&mut self, count: usize) {
+        self.input.consume(count);
+        self.position += count as u64;
+    }
+}
+
+impl Seek for Reader {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        if let SeekFrom::Current(delta) = from
+            && let Some(next) = self.position.checked_add_signed(delta)
+        {
+            self.input.seek_relative(delta)?;
+            self.position = next;
+        } else {
+            self.position = self.input.seek(from)?;
+        }
+        Ok(self.position)
+    }
+}
+
+pub(super) fn open(mut input: Input) -> Result<Decoder, String> {
+    let file = Reader {
+        position: input.stream_position().map_err(read_error)?,
+        input,
+    };
     let options = DecoderOptions::default()
         .set_max_width(u16::MAX.into())
         .set_max_height(u16::MAX.into())
