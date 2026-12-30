@@ -3,6 +3,7 @@
 #include "image_size_store.h"
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <utility>
 #include <vector>
 #include <QCollator>
@@ -29,6 +30,7 @@
 namespace
 {
 constexpr qsizetype kEmitBatchSize = 500;
+constexpr int kSortByName = 0;
 constexpr int kSortByModifiedTime = 1;
 constexpr int kSortByFileSize = 2;
 
@@ -37,6 +39,7 @@ struct scanned_image
     QString path;
     qsizetype name_offset;
     qint64 sort_value;
+    std::optional<QCollatorSortKey> name_key;
 };
 
 struct pending_image
@@ -67,19 +70,48 @@ qint64 modified_msecs(const QFileInfo& info)
 #endif
 }
 
-auto image_order(const QLocale& locale, bool descending)
+QCollator name_collator(const QLocale& locale)
 {
     QCollator collator(locale);
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
+    return collator;
+}
 
-    return [collator, descending](const scanned_image& a, const scanned_image& b)
+// 只在按名称排序、且规模适中时生成排序键，避免每次比较都重新解析数字和本地化字符。
+void prepare_name_keys(QThreadPool& pool, QList<scanned_image>& images, const QLocale& locale,
+                       const std::atomic<int>& generation, int session)
+{
+    constexpr qsizetype kMaxKeys = 128 * 1024;
+    const auto count = images.size();
+    if (count < 2 * kEmitBatchSize || count > kMaxKeys) { return; }
+    auto* data = images.data();
+    std::array parts = {0, 1, 2, 3};
+    const auto part_count = static_cast<qsizetype>(parts.size());
+    QtConcurrent::blockingMap(&pool, parts.begin(), parts.end(), [&](int part)
+    {
+        const auto collator = name_collator(locale);
+        const auto end = count * (part + 1) / part_count;
+        for (auto i = count * part / part_count; i < end && generation == session; ++i)
+        {
+            auto& item = data[i];
+            const auto name = QStringView(item.path).sliced(item.name_offset);
+            item.name_key = collator.sortKey(QString::fromRawData(name.data(), name.size()));
+        }
+    });
+}
+
+auto image_order(const QLocale& locale, bool descending)
+{
+    return [collator = name_collator(locale), descending](const scanned_image& a, const scanned_image& b)
     {
         if (a.sort_value != b.sort_value)
         {
             return descending ? a.sort_value > b.sort_value : a.sort_value < b.sort_value;
         }
-        int cmp = collator.compare(QStringView(a.path).sliced(a.name_offset), QStringView(b.path).sliced(b.name_offset));
+        int cmp = a.name_key && b.name_key
+                      ? a.name_key->compare(*b.name_key)
+                      : collator.compare(QStringView(a.path).sliced(a.name_offset), QStringView(b.path).sliced(b.name_offset));
         if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseInsensitive); }
         // 在区分大小写的文件系统上，两个不同目录可能仅大小写不同。
         if (!cmp) { cmp = QString::compare(a.path, b.path, Qt::CaseSensitive); }
@@ -234,7 +266,7 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         qint64 value = 0;
         if (sort_mode == kSortByModifiedTime) { value = modified_msecs(it.fileInfo()); }
         if (sort_mode == kSortByFileSize) { value = it.fileInfo().size(); }
-        scanned_images.append({std::move(file_path), name_offset, value});
+        scanned_images.append({std::move(file_path), name_offset, value, {}});
         // 图片数足够时立即在后台载入，与枚举同时进行，不推迟首批图片。
         if (!store_loaded_ && worth_loading(saved_records, scanned_images.size()))
         {
@@ -248,14 +280,18 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         if (saved_sizes.isValid()) { merge_saved_sizes(saved_sizes.takeResult()); }
     };
 
+    QLocale locale = QLocale().collation();
+    if (locale.language() == QLocale::C) { locale = QLocale(QLocale::English); }
+    if (sort_mode == kSortByName && session_id == scan_generation_)
+    {
+        prepare_name_keys(pool, scanned_images, locale, scan_generation_, session_id);
+    }
     if (session_id != scan_generation_)
     {
         take_saved_sizes();
         return;
     }
 
-    QLocale locale = QLocale().collation();
-    if (locale.language() == QLocale::C) { locale = QLocale(QLocale::English); }
     const auto less = image_order(locale, descending);
     const auto first_end = scanned_images.begin() + std::min(kEmitBatchSize, scanned_images.size());
     if (first_end != scanned_images.end())
@@ -327,7 +363,9 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         qsizetype end = std::min(i + kEmitBatchSize, scanned_images.size());
         for (qsizetype j = i; j < end; ++j)
         {
-            pending.append(pending_image{{scanned_images[j].path, {}}, {}});
+            auto& item = scanned_images[j];
+            item.name_key.reset();
+            pending.append(pending_image{{std::move(item.path), {}}, {}});
         }
         if (pending.size() == kEmitBatchSize && pool.maxThreadCount() > 1)
         {

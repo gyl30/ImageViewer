@@ -1,4 +1,5 @@
 #include <QClipboard>
+#include <QCollator>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -118,6 +119,7 @@ class gallery_test : public QObject
    private slots:
     void scan_keeps_sizes_in_sorted_order();
     void scan_orders_duplicate_names_across_batches();
+    void scan_matches_locale_order();
     void scan_reuses_only_unchanged_sizes();
     void scan_selects_visible_images_by_suffix();
     void saved_sizes_survive_restart();
@@ -261,6 +263,50 @@ void gallery_test::scan_orders_duplicate_names_across_batches()
             scanner.start_scan(root.path(), scanner.stop_scan(), mode, descending);
             QCOMPARE(actual, expected);
         }
+    }
+}
+
+void gallery_test::scan_matches_locale_order()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QDir root(directory.path());
+    const QStringList prefixes{"照片", "Photo", "photo", "Été", "Ete", "图 1-", "图 01-"};
+    QStringList expected;
+    QImage image(2, 3, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    for (int i = 0; i < 1100; ++i)
+    {
+        const auto name = QString("%1%2.bmp").arg(prefixes.at(i % prefixes.size())).arg(i, i % 5, 10, QChar('0'));
+        const auto path = root.filePath(name);
+        QVERIFY(image.save(path));
+        expected.append(path);
+    }
+
+    auto locale = QLocale().collation();
+    if (locale.language() == QLocale::C) { locale = QLocale(QLocale::English); }
+    QCollator collator(locale);
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    std::sort(expected.begin(), expected.end(), [&](const QString& a, const QString& b)
+    {
+        const int order = collator.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName());
+        if (order) { return order < 0; }
+        const int folded = QString::compare(a, b, Qt::CaseInsensitive);
+        return folded ? folded < 0 : a < b;
+    });
+    file_scanner scanner;
+    QStringList actual;
+    connect(&scanner, &file_scanner::images_scanned_batch, this, [&](const QList<image_meta>& batch)
+    {
+        for (const auto& item : batch) { actual.append(item.path); }
+    });
+    for (bool descending : {false, true})
+    {
+        actual.clear();
+        scanner.start_scan(root.path(), scanner.stop_scan(), 0, descending);
+        QCOMPARE(actual, expected);
+        std::reverse(expected.begin(), expected.end());
     }
 }
 
