@@ -27,6 +27,10 @@ export struct Tile {
     path: string,
     placeholder: string,
     pixels: image,
+    first-row: int,
+    row-count: int,
+    image-top: length,
+    image-height: length,
 }
 
 export struct Entry {
@@ -409,11 +413,12 @@ export component Screen inherits Window {
                     image-fit: fill;
                     // 软件渲染器用 12.4 定点数存储裁剪偏移，超过 4095 像素会跳过整张图。
                     source-clip-x: self.source.width > 4096 ? floor(max(0, -tile.left / tile.w) * self.source.width) : 0;
-                    source-clip-y: self.source.height > 4096 ? floor(max(0, -tile.top / tile.h) * self.source.height) : 0;
+                    source-clip-y: tile.first-row;
+                    source-clip-height: tile.row-count;
                     x: tile.w * self.source-clip-x / max(1, self.source.width);
-                    y: tile.h * self.source-clip-y / max(1, self.source.height);
+                    y: tile.image-top;
                     width: tile.w - self.x;
-                    height: tile.h - self.y;
+                    height: tile.image-height;
                 }
                 if !root.preview: Rectangle {
                     if tile.placeholder != "" && tile.h >= 32px && tile.w >= 80px: Text {

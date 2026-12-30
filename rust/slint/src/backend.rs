@@ -666,13 +666,43 @@ impl Controller {
     }
 }
 
+fn image_rows(tile: &mut Tile, rows: u32, viewport: f32, scale: f32) -> std::ops::Range<u32> {
+    tile.row_count = rows as i32;
+    if rows <= 4096 {
+        return 0..rows;
+    }
+
+    // Slint 的软件渲染器只能表示 4096 以内的纹理偏移，先跳过视口上方的整行。
+    let first = ((-tile.top / tile.h * rows as f32) as u32).min(rows - 1);
+    tile.image_top = tile.h * first as f32 / rows as f32;
+    tile.image_height -= tile.image_top;
+    let mut count = rows - first;
+    let top = (tile.top + tile.image_top) * scale;
+    let full = (((tile.top + tile.h) * scale).round() - top.round()) as u32;
+    // 输出高度取 256 的倍数，裁剪前后 Slint 的 8 位小数采样步长相同。
+    let band = ((viewport * scale - top).ceil() as u32)
+        .checked_next_multiple_of(256)
+        .unwrap_or(full);
+    if band > 0 && band < full {
+        let n = (u64::from(count) * u64::from(band) / u64::from(full)) as u32;
+        if n > 0 {
+            count = n;
+            tile.image_height = band as f32 / scale;
+        }
+    }
+    let start = first / 512 * 512;
+    tile.first_row = (first - start) as i32;
+    tile.row_count = count as i32;
+    start..(first + count).next_multiple_of(512).min(rows)
+}
+
 struct Window {
     controls: Rc<Controls>,
     screen: Screen,
     preview: bool,
     size: (f32, f32),
     theme: Option<Theme>,
-    images: HashMap<u64, Image>,
+    images: HashMap<(u64, u32, u32), Image>,
     tiles: Rc<VecModel<Tile>>,
 }
 
@@ -699,6 +729,7 @@ impl Window {
     }
 
     fn set_tiles(&mut self, cards: Vec<Card>) {
+        let scale = self.screen.window().scale_factor();
         let mut visible = HashMap::with_capacity(cards.len());
         let gallery_ready = !self.preview && cards.iter().all(|card| card.image.is_some());
         let mut redraw = false;
@@ -715,19 +746,25 @@ impl Window {
                     label: c.name.into(),
                     path: c.path.into(),
                     placeholder: c.placeholder.into(),
-                    pixels: Image::default(),
+                    image_height: c.h,
+                    ..Default::default()
                 };
                 if let Some(picture) = c.image {
-                    tile.pixels = self.images.remove(&picture.id).unwrap_or_else(|| {
+                    let rgba = &picture.pixels;
+                    let rows = image_rows(&mut tile, rgba.height(), self.size.1, scale);
+                    let key = (picture.id, rows.start, rows.end);
+                    let h = rows.end - rows.start;
+                    tile.pixels = self.images.remove(&key).unwrap_or_else(|| {
                         redraw |= gallery_ready || (self.preview && picture.still);
-                        let rgba = &picture.pixels;
+                        let stride = rgba.width() as usize * 4;
                         Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                            rgba.as_raw(),
+                            &rgba.as_raw()
+                                [rows.start as usize * stride..rows.end as usize * stride],
                             rgba.width(),
-                            rgba.height(),
+                            h,
                         ))
                     });
-                    visible.insert(picture.id, tile.pixels.clone());
+                    visible.insert(key, tile.pixels.clone());
                 }
                 tile
             })
@@ -979,4 +1016,58 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = slint::run_event_loop();
     state.viewer.borrow().save();
     Ok(result?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tall_tiles_cover_the_viewport_at_the_original_sampling_step() {
+        for rows in [4097, 5813, 8192] {
+            for h in [5357., 12667., 25000.] {
+                for scale in [1., 1.25, 1.5, 2.] {
+                    for top in [16., 0., -710., -2019.5, -4096., 800. - h, 1. - h] {
+                        let mut tile = Tile {
+                            top,
+                            h,
+                            image_height: h,
+                            ..Default::default()
+                        };
+                        let uploaded = image_rows(&mut tile, rows, 800., scale);
+                        let first = uploaded.start + tile.first_row as u32;
+                        let count = tile.row_count as u32;
+                        assert!(tile.first_row >= 0 && tile.row_count > 0);
+                        assert!(first + count <= uploaded.end && uploaded.end <= rows);
+                        assert_eq!(first, (-top / h * rows as f32) as u32);
+                        let y = (top + tile.image_top) * scale;
+                        let bottom = ((top + h) * scale).round();
+                        let end = (y + tile.image_height * scale).round();
+                        assert!(end >= bottom.min(800. * scale));
+                        assert_eq!(
+                            count * 256 / (end - y.round()) as u32,
+                            (rows - first) * 256 / (bottom - y.round()) as u32
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nearby_scroll_positions_reuse_the_same_slice_of_a_long_image() {
+        let upload = |top| {
+            let mut tile = Tile {
+                top,
+                h: 16384.,
+                image_height: 16384.,
+                ..Default::default()
+            };
+            image_rows(&mut tile, 8192, 800., 1.)
+        };
+        let rows = upload(-12000.);
+        assert!(rows.start > 4096 && rows.len() <= 1024);
+        assert_eq!(upload(-12020.), rows);
+        assert_ne!(upload(-13600.), rows);
+    }
 }
