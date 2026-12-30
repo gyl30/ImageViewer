@@ -3,7 +3,7 @@ set -eu
 
 if [ "${1:-}" != --inside-xvfb ]; then
     if [ "$#" -eq 0 ]; then
-        set -- target/debug/imageviewer-iced target/debug/imageviewer-gpui
+        set -- target/debug/imageviewer-slint
     fi
     for binary do
         sh tools/viewer-xvfb.sh "$0" "$binary"

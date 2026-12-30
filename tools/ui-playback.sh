@@ -2,8 +2,7 @@
 set -eu
 if [ "${1:-}" != --inside-xvfb ]; then
     if [ "$#" -eq 0 ]; then
-        set -- build/ImageViewer target/debug/imageviewer target/debug/imageviewer-gpui \
-            target/debug/imageviewer-iced target/debug/imageviewer-slint target/debug/imageviewer-gtk4
+        set -- build/ImageViewer target/debug/imageviewer-slint
     fi
     for binary do
         sh tools/viewer-xvfb.sh "$0" "$binary"

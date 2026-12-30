@@ -3,8 +3,7 @@ set -eu
 
 if [ "${1:-}" != --inside-xvfb ]; then
     if [ "$#" -eq 0 ]; then
-        set -- build/ImageViewer target/debug/imageviewer target/debug/imageviewer-gpui \
-               target/debug/imageviewer-iced target/debug/imageviewer-slint target/debug/imageviewer-gtk4
+        set -- build/ImageViewer target/debug/imageviewer-slint
     fi
     if [ "${LARGE_JPEG:-0}" = 1 ]; then
         large_dir=$(mktemp -d)
@@ -32,10 +31,6 @@ wait_for wm_ready
 bounds() {
     xdotool getwindowgeometry --shell "$1" | sed -n '/^\(X\|Y\|WIDTH\|HEIGHT\)=/s/.*=//p'
 }
-gtk_menu_open() {
-    xdotool search --onlyvisible --all --pid "$app" --name '^imageviewer-gtk4$' >/dev/null
-}
-gtk_menu_closed() { ! gtk_menu_open; }
 check_window() {
     role=$1
     win=$(xdotool getwindowfocus)
@@ -59,15 +54,8 @@ for pass in save fullscreen restore; do
     if [ "$pass" = save ]; then
         xdotool key --delay 180 End
         xdotool mousemove --window "$win" 720 455 click 3
-        if [ "${binary##*/}" = imageviewer-gtk4 ]; then
-            wait_for gtk_menu_open
-            xdotool key Escape
-            wait_for gtk_menu_closed
-            xdotool key Return
-        else
-            sleep 0.4
-            xdotool key --delay 180 Escape Return
-        fi
+        sleep 0.4
+        xdotool key --delay 180 Escape Return
         wait_for focused 'Viewer - color.webp (128x96) [5/5]'
         xdotool key Escape
         wait_for focused ImageViewer
@@ -115,7 +103,7 @@ removed() { test ! -e "$work/photos/$1"; }
 open_confirmation() {
     xdotool key --delay 120 Delete
     case "${binary##*/}" in
-        ImageViewer|imageviewer-gtk4) wait_for focused '移到回收站' ;;
+        ImageViewer) wait_for focused '移到回收站' ;;
         *) sleep 0.4 ;; # 在当前窗口绘制
     esac
 }
@@ -159,7 +147,7 @@ case "${binary##*/}" in
     *) xdotool key --delay 140 Tab Return ;;
 esac
 case "${binary##*/}" in
-    ImageViewer|imageviewer-gtk4) wait_for focused '移到回收站失败' ;;
+    ImageViewer) wait_for focused '移到回收站失败' ;;
     *) sleep 0.6 ;;
 esac
 xdotool key Right

@@ -1,16 +1,12 @@
 # ImageViewer
 
-本地瀑布流图片浏览器。CMake 构建 C++ / Qt 版，Cargo 可分别构建五个 Rust 桌面界面。
+本地瀑布流图片浏览器。CMake 构建 C++ / Qt 版，Cargo 构建 Rust / Slint 版。
 支持 JPEG、PNG、WebP、GIF、BMP，提供排序、大图预览、缩放、旋转和回收站删除。
 
 | 实现 | 界面 | 在仓库根目录构建 | 可执行文件 |
 | --- | --- | --- | --- |
 | C++17 | Qt 6 Widgets | `cmake -S . -B build` 后运行 `cmake --build build --target ImageViewer` | `build/ImageViewer` |
-| Rust | egui / eframe（默认） | `cargo build --release --locked -p imageviewer-egui` | `target/release/imageviewer` |
-| Rust | GPUI | `cargo build --release --locked -p imageviewer-gpui` | `target/release/imageviewer-gpui` |
-| Rust | iced | `cargo build --release --locked -p imageviewer-iced` | `target/release/imageviewer-iced` |
-| Rust | Slint | `cargo build --release --locked -p imageviewer-slint` | `target/release/imageviewer-slint` |
-| Rust | GTK4 | `cargo build --release --locked -p imageviewer-gtk4` | `target/release/imageviewer-gtk4` |
+| Rust | Slint | `cargo build --release --locked` | `target/release/imageviewer-slint` |
 
 下方 Linux 安装说明适用于 C++ 版。Rust 版可[直接从源码运行](#rust-版)，也可[构建候选包](#rust-候选包)。
 
@@ -41,7 +37,7 @@ Qt 版支持浅色、深色、Windows XP 和 Mac OS X 10.6。两个窗口都可�
 全屏时按 `Q` 或直接关闭预览窗口，下次打开图片仍为全屏，正常退出并重启应用后也会保留。按 `Esc` 退出全屏可恢复原来的窗口位置和大小。
 双击在原始大小和适应窗口之间切换。图片完整显示时滚轮翻图，反向滚动可立即回看上一张。放大后滚轮滚动画面，`Ctrl`+滚轮围绕指针缩放。
 全屏时隐藏工具栏和状态栏，指针移到屏幕顶端会同时显示两栏。指针在画布上静止两秒后隐藏，移动鼠标即可恢复。右键可打开常用操作菜单。
-Qt 和五个 Rust 程序都支持 `--help`、`--help-all`、`--version`，也可以传入一个图片或文件夹路径。路径以短横线开头时，在路径前加 `--`，例如 `ImageViewer -- -album`。Linux 桌面入口支持用“打开方式”打开图片。
+Qt 和 Slint 都支持 `--help`、`--help-all`、`--version`，也可以传入一个图片或文件夹路径。路径以短横线开头时，在路径前加 `--`，例如 `ImageViewer -- -album`。Linux 桌面入口支持用“打开方式”打开图片。
 
 ```sh
 sudo apt purge imageviewer       # Debian / Ubuntu
@@ -55,42 +51,22 @@ sudo dnf remove imageviewer     # Fedora
 ### Rust 版
 
 仓库使用 Cargo workspace。安装 rustup 后，在仓库根目录运行以下命令。
-`rust-toolchain.toml` 选用 Rust 1.101.0。Linux 上 GPUI 的间接依赖 `oo7` 要求 Rust 至少为 1.95。
+`rust-toolchain.toml` 选用 Rust 1.101.0。构建 Rust 版无需安装 Qt。
 
 ```sh
 # Debian / Ubuntu 基础依赖和桌面工具
-sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev \
-    libfontconfig1-dev fonts-noto-cjk zenity xdg-utils
+sudo apt install build-essential pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+    libfontconfig1-dev fonts-noto-cjk xdg-utils
 
-# GPUI 还需要 XKB 的 X11 开发库和可用的图形驱动
-sudo apt install libxkbcommon-x11-dev mesa-vulkan-drivers
-
-# GTK4 目标需要 GTK 4.6 或更高版本
-sudo apt install libgtk-4-dev
-
-# 默认运行 egui，保留原有命令和可执行文件名
+# 启动 Slint，也可直接打开文件夹或图片
 cargo run --locked
-
-# 只运行所选界面，可传入图片或文件夹
-cargo run --locked -p imageviewer-gpui -- tools/release/fixtures
-cargo run --locked -p imageviewer-iced -- tools/release/fixtures/color.gif
-cargo run --locked -p imageviewer-slint
-cargo run --locked -p imageviewer-gtk4
-
-# 一次构建全部 Rust 可执行文件
-cargo build --workspace --locked
+cargo run --locked -- tools/release/fixtures
+cargo run --locked -- tools/release/fixtures/color.gif
 ```
 
-Linux 下，Iced 使用默认后端启动时，如果 wgpu 报告图集纹理失效或内存不足，会保留启动参数并改用软件渲染重试一次。
-已指定 `ICED_BACKEND` 或首个目标窗口开始绘制后，程序不会自动重启。如果重开预览时出现 WGPU 纹理错误，可用 `ICED_BACKEND=tiny-skia cargo run --locked -p imageviewer-iced` 临时改用 CPU 渲染。
-
-在 32 位 X11 窗口中，Mesa 23.2.1 的 llvmpipe Vulkan 驱动可能令 GPUI 只显示黑色。GPUI 检测到这一组合时会切换到 OpenGL 重试一次。
-
-每个界面在 `rust/<框架名>/` 中独立声明依赖。单独构建时无需安装其他 UI 框架或 Qt。
-五个界面共用 `rust/core/` 中的扫描、排序、解码、瀑布流布局、缩略图缓存和预览变换。
-五个界面还共用主题、图标、快捷键表、工具栏和右键菜单定义。GPUI、iced、Slint 和 GTK4 共用浏览状态，在 CPU 上处理旋转与镜像。egui 版通过纹理坐标完成这两项变换。
-五个界面分别记住图库和预览窗口的大小与最大化状态，并在系统支持时恢复位置。
-GTK4 仅在 Linux X11 下恢复位置，Wayland 下由合成器决定窗口位置。
+`rust/slint/` 使用 winit 窗口后端和 Slint 软件渲染器。
+`rust/core/` 负责扫描、排序、解码、瀑布流布局、缩略图缓存和预览变换。
+图库和预览分别记住窗口大小与最大化状态，并在系统支持时恢复位置。
 
 在图库空白处或标题栏右键选「打开」或按 `Ctrl+O`，即可在同一个窗口选择图片或文件夹。原有的 `Ctrl+Shift+O` 也会打开这个窗口。
 单击选中条目后，点「打开」或按 `Enter`。图片会在独立窗口预览，文件夹会载入图库。未选择条目时可直接打开当前文件夹。
@@ -104,10 +80,9 @@ GTK4 仅在 Linux X11 下恢复位置，Wayland 下由合成器决定窗口位�
 拖动图库滚动条或缩略图之间的空白处可以浏览长列表。扫描时状态栏显示进度，扫描完成后显示文件夹和图片数量。重新选中图片会更新文件大小。
 预览放大后，用 `↑` 和 `↓` 小幅滚动，用 `Page Up` 和 `Page Down` 滚动一屏。横向滚轮可以左右平移图片。
 在原始大小、适应窗口或适应宽度模式下，调整窗口尺寸会重新居中。手动缩放后调整窗口会尽量保留平移位置。
-iced 支持双指触摸缩放。在支持 XInput 2.4 的 Linux X11 系统中，iced 还会为预览窗口订阅触控板捏合手势。
-Qt 和五个 Rust 界面都跟随系统夜间模式。系统进入夜间模式时，图库和预览同步切换到深色。退出夜间模式时恢复之前的浅色、Windows XP 或 Mac OS X 10.6。关闭应用后再启动也会检查系统明暗变化。
+Qt 和 Slint 都跟随系统夜间模式。系统进入夜间模式时，图库和预览同步切换到深色。退出夜间模式时恢复之前的浅色、Windows XP 或 Mac OS X 10.6。关闭应用后再启动也会检查系统明暗变化。
 
-在图库或预览的右键菜单中选择**主题**可以手动切换。只要系统明暗模式没有改变，重启后也会保留手动选择。五个 Rust 界面共用同一份设置。
+在图库或预览的右键菜单中选择**主题**可以手动切换。只要系统明暗模式没有改变，重启后也会保留手动选择。
 欢迎页、打开窗口、快捷键和删除确认框都使用当前应用主题。预览状态栏右侧显示当前缩放百分比。
 预览工具栏可缩放、切换显示方式、左右旋转、播放幻灯片、切换全屏、复制路径和定位文件。窄窗口保留导航和播放按钮，收起的操作仍能通过右键菜单使用。
 点击播放按钮旁的秒数，或在预览右键菜单中选择**播放设置**。可选择预设间隔、自定义 0.1 至 60 秒或启用循环播放。
@@ -120,26 +95,24 @@ SVG、XBM 和 XPM 源文件上限为 16 MiB，SVGZ 压缩前后均受此限制�
 删除确认框默认聚焦“取消”。按回车或 Esc 可取消，按 Tab 选中“移到回收站”后再按回车执行。
 确认后，Rust 通过 `trash2` 将文件移到系统回收站，失败时保留原图。删除选中图片后会选中下一张，删除末图则选中上一张。
 
-Qt 和五个 Rust 界面共用最近记录、上次打开的目录、明暗偏好、排序、预览模式、播放间隔和循环设置。Qt 保留原生窗口几何信息，Rust 的窗口信息单独保存在 JSON 中。
+Qt 和 Slint 共用最近记录、上次打开的目录、明暗偏好、排序、预览模式、播放间隔和循环设置。Qt 保留原生窗口几何信息，Rust 的窗口信息单独保存在 JSON 中。
 首次启动新版 Qt 时会合并两边仍然有效的最近记录，每类最多保留 10 条。已有共享设置优先，缺少的项沿用原 Qt 设置。正常退出 Qt 后即可在 Rust 中使用。旧配置中 100 毫秒至 60 秒的非整秒间隔也会保留。
-六端共用缩略图目录。源文件路径、大小、修改时间和目标尺寸一致时可以复用缓存。旧版 Qt 的独立缓存目录不会自动删除。
+Qt 和 Slint 共用缩略图目录。源文件路径、大小、修改时间和目标尺寸一致时可以复用缓存。旧版 Qt 的独立缓存目录不会自动删除。
 Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
-`~/.cache/imageviewer-rs/thumbnails/`，遵循 XDG 目录设置。同时运行多个界面时，最后退出的进程会写入设置。
+`~/.cache/imageviewer-rs/thumbnails/`，遵循 XDG 目录设置。同时运行多个实例时，最后退出的进程会写入设置。
 Rust 缩略图按 64 MiB 目标淘汰非可见项。Qt 的缩略图内存缓存通常保留 8 MiB，单张较大的缩略图可扩展至 64 MiB。缩小窗口时，Qt 可以直接复用同一版本、覆盖所需区域且宽度不超过目标 1.5 倍的较大缩略图。磁盘缓存目标为 128 MiB 和 1000 个文件。
 Qt 在后台并行查询缩略图。待写像素预算用满后，图库继续显示图片，最多保留 64 个待重试的缓存键。重试时已从内存淘汰的图片会跳过写入。清空缓存会同时撤销这些重试。
 Qt 还会在同一缓存目录的 `image-sizes.bin` 中保存图片尺寸，重新打开图库时无需逐张读取。大型图库的少量改动暂存到 `image-sizes.bin.delta`，超过 1024 条再合并。已保存的记录远多于当前图库的图片时，不载入也不更新尺寸缓存，尺寸只在本次运行中复用。
 Rust 图库滚动时优先加载可见图片，再沿滚动方向预取一张缩略图。
 等待原图时，Qt 可先显示图库中版本匹配的缩略图。Rust 在“适应窗口”模式下也会显示这张缩略图。
-Iced、GPUI、GTK4 和 Slint 翻页时会短暂保留上一帧，直到目标图或匹配的缩略图就绪。若加载超过 200 毫秒，窗口会撤下上一帧并显示加载提示。
+Slint 翻页时会短暂保留上一帧，直到目标图或匹配的缩略图就绪。若加载超过 200 毫秒，窗口会撤下上一帧并显示加载提示。
 
-五个 Rust 界面各自最多缓存 256 MiB 的静态预览图。Rust 在打开图片时还会将缓存限制在可用内存的八分之一以内，每两秒最多检查一次。无法读取内存信息时沿用 256 MiB 上限。
+Rust 版最多缓存 256 MiB 的静态预览图。Rust 在打开图片时还会将缓存限制在可用内存的八分之一以内，每两秒最多检查一次。无法读取内存信息时沿用 256 MiB 上限。
 C++ 版的目录扫描、图库和预览共享按文件版本记录的图片信息。图库与预览同时读取同一版本、同一解码尺寸的完整 JPEG、PNG 或 BMP 时，可以共享 Qt 解码结果。预览读图期间，图库会扣除预览预计使用的像素内存再决定是否增加并发，至少允许一张缩略图继续处理。
 C++ 版最多缓存 192 MiB 的静态预览图，其中 32 MiB 留给缩小解码的图片。停留在一张图片约一分钟后，完整尺寸的缓存会缩减到 64 MiB 以内。预览窗口最小化约两秒后，缓存中最多保留刚翻过的一张预览图，限 8 MiB，便于恢复窗口后回看。
 相邻翻图后，程序可沿翻图方向预取一张静态图。Rust 的单张预取预算为当前缓存上限的四分之一。关闭预览或从图库选择“清空缓存”会释放预览缓存。
 在 Rust 界面中翻到正在预取的图片时，若文件版本未变，预览会复用预取结果。继续翻图时，旧任务可在读取文件、逐行解码非交错静态 PNG、分块解码 JPEG 或切换动画帧时响应取消。
 预览按路径、文件大小和修改时间判断文件是否变化。如果覆盖文件时保留了大小和修改时间，请关闭预览再打开。
-egui 另有 128 MiB 的纹理缓存。GPUI 最多保留 8 张近期静态预览的闲置纹理，合计不超过 64 MiB。Iced 最多保留两份静图纹理，同一张图的不同分辨率分别计数。原始像素超过 64 MiB 的图片不进入这项缓存。
-Iced 预览大幅静图时，如果显示长边不超过 2048 个物理像素，会先将纹理长边缩至 2048 像素。放大或切换显示器后，显示长边超过这个值会恢复原始纹理。
 当前画面、渲染资源和解码临时内存会增加实际用量。
 
 Rust 为非交错静态 PNG 生成缩略图和限宽预览时，可以逐行解码并缩小，避免在内存中保留整张原图。
@@ -153,7 +126,7 @@ Qt 图库按可见区域读取部分 JPEG 长图。分段边界按原图宽度�
 
 对于宽度不超过 2048 像素、最多七次扫描且无需系数细化的部分渐进式 JPEG，解码器同步推进各次扫描，只保留输出附近的系数行。首次跳到深处仍需处理前面的压缩数据，此时可先显示低频预览，随后替换为清晰图像。临时预览不写入缓存。其他渐进式 JPEG 沿用分段或 Qt 解码。可用 `-DIMAGEVIEWER_JPEG_BANDS=OFF` 关闭按行解码，Qt 仍可裁剪部分顺序编码长图。
 
-六端支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
+Qt 和 Slint 支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
 这项限制会拦截超大渐进式 JPEG 和部分多扫描 JPEG。缩小解码的输出和其他格式的单帧像素预算均为 256 MiB。
 缩小解码时，状态栏会标注原始尺寸。对于解码后仍超过单张纹理边长限制的全景图，Rust 保留解码尺寸，按可见区域裁剪并上传纹理。裁剪边界尽量对齐到 128 像素的网格，让小幅平移复用同一张纹理。
 
@@ -165,38 +138,33 @@ cargo test --workspace --locked
 # Linux 桌面测试使用独立的虚拟显示器、临时配置和图片副本
 sudo apt install xvfb xauth x11-utils xdotool xclip i3-wm imagemagick python3 g++ libxfixes-dev
 cargo build --workspace --locked
-tools/rust-smoke.sh --all
-# 也可只测试一个目标
-tools/rust-smoke.sh target/debug/imageviewer-gpui
+tools/rust-smoke.sh
 ```
 
 桌面测试在 Linux X11 下检查五种图片格式、独立预览、旋转、缩放、全屏、取消删除、单图打开和设置保存。
-运行全部测试需要本机的 OpenGL 和 Vulkan 驱动，虚拟机可使用 Mesa 软件渲染。
 
-构建 `build/ImageViewer` 和五个 Rust 调试程序后，在仓库根目录运行 `tools/ui-parity.sh`。
+构建 `build/ImageViewer` 和 `target/debug/imageviewer-slint` 后，在仓库根目录运行 `tools/ui-parity.sh`。
 脚本检查重启前后两个窗口的位置和尺寸，验证全屏时按 `Q`、关闭窗口或重启应用后能否保留全屏，以及按 `Esc` 能否恢复普通窗口。脚本还会对临时副本连续执行两次回收站删除，检查回车打开的图片。脚本还会在确认期间移走目标文件，检查失败提示是否阻止误翻图。
 安装 `netpbm` 后可运行 `LARGE_JPEG=1 tools/ui-parity.sh`，额外核对 18432×16384 JPEG 的预览尺寸。
-安装 `python3-xlib` 后，可运行 `tools/ui-switch.sh` 检查 Iced 和 GPUI 在两张已缓存的图片间翻页时是否闪现背景色。脚本也接受可执行文件路径。
-运行 `tools/ui-playback.sh` 可验证预览菜单暂停计时和图库菜单操作目标。运行 `tools/ui-settings.sh` 可验证 Qt 与 egui 双向迁移设置。要检查其他界面，可执行 `tools/ui-settings.sh build/ImageViewer target/debug/imageviewer-iced` 等命令。
+安装 `python3-xlib` 后，可运行 `tools/ui-switch.sh` 检查 Slint 在两张已缓存的图片间翻页时是否闪现背景色。脚本也接受可执行文件路径。
+运行 `tools/ui-playback.sh` 可验证预览菜单暂停计时和图库菜单操作目标。运行 `tools/ui-settings.sh` 可验证 Qt 与 Slint 双向迁移设置。
 运行 `tools/ui-formats.sh` 可对照单图格式、扩展名错误的 SVG、多图层 ICO、CUR 及带方向标记的 TIFF。脚本还会用八张 PNG 和 WebP 样图核对 EXIF 方向及四角颜色。需要 Qt 的图像格式和 SVG 插件。安装 Qt PDF 图像插件后，可设置 `CHECK_QT_PDF=1` 同时检查 Qt 的 PDF 首页。
 运行 `tools/ui-gallery.sh` 可检查以短横线开头的路径、最近图片快捷键、预览窗口复用、图库拖动、横向滚动、窗口调整和指针缩放。脚本还会测量 18000×100 全景图旋转前后的色块尺寸。
-运行 `tools/ui-open.sh` 可在 Qt 和五个 Rust 界面验证统一打开入口、双击浏览、取消和切换图库。
+运行 `tools/ui-open.sh` 可在 Qt 和 Slint 验证统一打开入口、双击浏览、取消和切换图库。
 运行 `tools/ui-theme.sh` 可在隔离的 X11 桌面上通过右键菜单切换四套主题，对照 Qt 调色板采样标题栏、图库、预览和弹窗，并检查重启恢复。
 运行 `tools/ui-layout.sh` 可对照图库分页、`J` 和 `K` 的滚动步长，以及预览切图或删除临时副本后返回图库的定位。脚本还检查窄窗选图、快捷键表滚动、全屏工具栏、指针隐藏与恢复、长文件名和缩放比例。
-运行 `tools/ui-accessibility.sh` 可用隔离的 D-Bus 会话检查五个 Rust 界面的读屏按钮名称、翻页与关闭后重开预览。需要安装 `python3-dbus`、`at-spi2-core` 和 `dbus-daemon`。
+运行 `tools/ui-accessibility.sh` 可用隔离的 D-Bus 会话检查 Slint 的读屏按钮名称、翻页与关闭后重开预览。需要安装 `python3-dbus`、`at-spi2-core` 和 `dbus-daemon`。
 这些脚本都可以传入已构建的程序路径。
 
 ### Rust 候选包
 
 Cargo 编译程序，CMake 3.20 及以上版本的 CPack 负责打包。`imageviewer-rs` 可与 Qt 包共存。
-Linux 包包含五个界面。Windows 和 macOS 包含 egui、GPUI、iced 和 Slint。
+Linux、Windows 和 macOS 均打包同一个 Slint 应用。
 
 ```sh
 # Linux
 sudo apt install cmake dpkg-dev rpm rpm2cpio cpio desktop-file-utils
 cargo build --release --workspace --locked
-# Windows 或 macOS 用下面的命令替代上面的 Cargo 命令
-# cargo build --release --workspace --locked --exclude imageviewer-gtk4
 
 cmake -S packaging/rust -B target/package
 cpack --config target/package/CPackConfig.cmake -C Release -B dist/rust
@@ -206,7 +174,7 @@ tools/release/verify-rust.sh dist/rust/*.deb dist/rust/*.rpm
 ```
 
 自定义 Cargo 输出目录时，在 CMake 配置命令中加上 `-DRUST_BIN_DIR=/path/to/release`。
-Windows 使用 WiX 生成 MSI，macOS 生成包含四个应用的 ZIP。
+Windows 使用 WiX 生成 MSI，macOS 生成包含一个 Slint 应用的 ZIP。
 手动运行 [Rust 构建与测试](.github/workflows/rust.yml) 可在三个系统上分别生成并检查候选包。
 
 ### 功能模糊测试
@@ -230,12 +198,12 @@ Linux 桌面测试沿用上面的 Xvfb 环境。脚本在临时目录里打乱�
 省略 `SEED` 时会随机选取并打印种子。用相同的种子和步数可重放操作序列。
 
 ```sh
-# 默认检查五个 Rust 可执行文件
+# 默认检查 Slint
 cargo build --workspace --locked
 SEED=371 STEPS=100 tools/ui-fuzz.sh
 
 # 可指定一个或多个已构建的程序，使用相同的操作序列
-SEED=371 STEPS=100 tools/ui-fuzz.sh build/ImageViewer target/debug/imageviewer-gpui
+SEED=371 STEPS=100 tools/ui-fuzz.sh build/ImageViewer target/debug/imageviewer-slint
 ```
 
 ### C++ 版

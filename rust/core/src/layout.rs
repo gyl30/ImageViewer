@@ -64,18 +64,9 @@ impl BarHeights {
             Self::GALLERY
         }
     }
-
-    pub fn total(self) -> f32 {
-        self.toolbar + self.status
-    }
-
-    pub fn menu_y(self) -> f32 {
-        self.toolbar - 4.
-    }
 }
 
 pub const CURSOR_HIDE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
-pub const FRAME: f32 = 5.;
 pub const SCROLLBAR: f32 = 10.;
 const GAP: f32 = 10.0;
 const MIN_WIDTH: f32 = 200.0;

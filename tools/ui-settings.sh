@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "${1:-}" != --inside-xvfb ]; then
-    exec sh tools/viewer-xvfb.sh "$0" "${1:-build/ImageViewer}" "${2:-target/debug/imageviewer}"
+    exec sh tools/viewer-xvfb.sh "$0" "${1:-build/ImageViewer}" "${2:-target/debug/imageviewer-slint}"
 fi
 binary=$2
 rust=$3

@@ -17,13 +17,13 @@ for package do
         *) echo "不支持的包格式 $package" >&2; exit 2 ;;
     esac
     test -f "$root/usr/share/icons/hicolor/scalable/apps/imageviewer-rs.svg"
-    desktop-file-validate "$root"/usr/share/applications/*.desktop
-    for ui in egui gpui iced slint gtk4; do
-        binary=imageviewer-$ui
-        if [ "$ui" = egui ]; then binary=imageviewer; fi
-        desktop="$root/usr/share/applications/io.github.gyl30.ImageViewerRust.$ui.desktop"
-        grep -Fxq "Exec=$binary %f" "$desktop"
-        "$root/usr/bin/$binary" --version | grep '^ImageViewer '
-    done
+    binary="$root/usr/bin/imageviewer-slint"
+    desktop="$root/usr/share/applications/io.github.gyl30.ImageViewerRust.slint.desktop"
+    test "$(find "$root/usr/bin" -mindepth 1 -maxdepth 1)" = "$binary"
+    test "$(find "$root/usr/share/applications" -name '*.desktop')" = "$desktop"
+    desktop-file-validate "$desktop"
+    grep -Fxq 'Exec=imageviewer-slint %f' "$desktop"
+    grep -Fxq 'TryExec=imageviewer-slint' "$desktop"
+    "$binary" --version | grep '^ImageViewer '
     echo "通过 $package"
 done

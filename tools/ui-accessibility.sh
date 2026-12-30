@@ -3,8 +3,7 @@ set -eu
 
 if [ "${1:-}" != --inside-xvfb ]; then
     if [ "$#" -eq 0 ]; then
-        set -- target/debug/imageviewer target/debug/imageviewer-gpui target/debug/imageviewer-gtk4 \
-            target/debug/imageviewer-iced target/debug/imageviewer-slint
+        set -- target/debug/imageviewer-slint
     fi
     bus=$(mktemp -d /tmp/imageviewer-bus.XXXXXXXX)
     trap 'rm -r "$bus"' EXIT
@@ -29,7 +28,7 @@ fi
 binary=$2
 session=$DBUS_SESSION_BUS_ADDRESS
 . tools/viewer-x11.sh
-export DBUS_SESSION_BUS_ADDRESS="$session" GIO_USE_VFS=local GTK_USE_PORTAL=0 NO_AT_BRIDGE=0
+export DBUS_SESSION_BUS_ADDRESS="$session" NO_AT_BRIDGE=0
 probe() {
     /usr/bin/python3 tools/atspi.py "$@"
 }

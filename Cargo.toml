@@ -1,6 +1,5 @@
 [workspace]
-members = ["rust/core", "rust/egui", "rust/gpui", "rust/iced", "rust/slint", "rust/gtk4"]
-default-members = ["rust/egui", "rust/core"]
+members = ["rust/core", "rust/slint"]
 resolver = "3"
 
 [workspace.package]

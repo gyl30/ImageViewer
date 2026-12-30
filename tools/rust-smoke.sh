@@ -1,17 +1,8 @@
 #!/bin/sh
 set -eu
 
-if [ "${1:-}" = "--all" ]; then
-    for suffix in '' -gpui -iced -slint -gtk4; do
-        binary="${2:-target/debug}/imageviewer$suffix"
-        echo "检查 $binary"
-        sh "$0" "$binary"
-    done
-    exit 0
-fi
-
 if [ "${1:-}" != "--inside-xvfb" ]; then
-    exec sh tools/viewer-xvfb.sh "$0" "${1:-target/debug/imageviewer}"
+    exec sh tools/viewer-xvfb.sh "$0" "${1:-target/debug/imageviewer-slint}"
 fi
 
 binary=$2
@@ -35,18 +26,13 @@ w, h = max(xs)-min(xs)+1, max(ys)-min(ys)+1
 sys.exit(abs(w-int(sys.argv[1]))>4 or abs(h-int(sys.argv[2]))>4)
 ' "$1" "$2"
 }
-case "${binary##*/}" in
-    imageviewer-gpui|imageviewer-iced|imageviewer-slint|imageviewer-gtk4)
-        launch_viewer
-        # 最近菜单等待确认，不能直接加载第一项。
-        xdotool key --delay 120 ctrl+alt+o
-        sleep 0.4
-        if thumbnails_ready; then echo "最近菜单提前打开了目录" >&2; exit 1; fi
-        xdotool key Return
-        wait_for thumbnails_ready
-        ;;
-    *) start_viewer ;;
-esac
+launch_viewer
+# 最近菜单等待确认，不能直接加载第一项。
+xdotool key --delay 120 ctrl+alt+o
+sleep 0.4
+if thumbnails_ready; then echo "最近菜单提前打开了目录" >&2; exit 1; fi
+xdotool key Return
+wait_for thumbnails_ready
 xdotool key --delay 140 Home space
 for entry in 'bmp 1' 'gif 2' 'jpg 3' 'png 4' 'webp 5'; do
     if [ "${entry#* }" != 1 ]; then xdotool key Right; fi
@@ -67,10 +53,7 @@ for entry in 'bmp 1' 'gif 2' 'jpg 3' 'png 4' 'webp 5'; do
     fi
 done
 xdotool key Delete
-case "${binary##*/}" in
-    imageviewer-gtk4) wait_for focused '移到回收站' ;;
-    *) sleep 0.4 ;;
-esac
+sleep 0.4
 xdotool key Escape
 test -f "$work/photos/color.webp"
 wait_for focused "$title"

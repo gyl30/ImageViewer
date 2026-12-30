@@ -1,4 +1,4 @@
-//! Qt 和五个 Rust 前端内嵌同一份说明。图库展示全部操作，预览只展示当前可用的操作。
+//! Qt 和 Slint内嵌同一份说明。图库展示全部操作，预览只展示当前可用的操作。
 pub type Row = (&'static str, &'static str, &'static str);
 
 pub fn rows(preview: bool) -> impl Iterator<Item = Row> {

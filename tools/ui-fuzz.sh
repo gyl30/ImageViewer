@@ -3,8 +3,7 @@ set -eu
 
 if [ "${1:-}" != --inside-xvfb ]; then
     if [ "$#" -eq 0 ]; then
-        set -- target/debug/imageviewer target/debug/imageviewer-gpui target/debug/imageviewer-iced \
-               target/debug/imageviewer-slint target/debug/imageviewer-gtk4
+        set -- target/debug/imageviewer-slint
     fi
     seed=${SEED:-$(python3 -c 'import secrets; print(secrets.randbits(64))')}
     steps=${STEPS:-64}
@@ -140,7 +139,7 @@ while read -r width height first last; do
     xdotool key --delay 150 shift+F10
     wait_for focused "Viewer - $first (128x96) [1/5]"
     case "${binary##*/}" in
-        imageviewer-gtk4|ImageViewer)
+        ImageViewer)
             wait_for window_count 3
             xdotool key Escape
             wait_for window_count 2
