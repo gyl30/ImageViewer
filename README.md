@@ -125,7 +125,7 @@ Qt 和五个 Rust 界面共用最近记录、上次打开的目录、明暗偏�
 六端共用缩略图目录。源文件路径、大小、修改时间和目标尺寸一致时可以复用缓存。旧版 Qt 的独立缓存目录不会自动删除。
 Linux 上的默认路径是 `~/.config/imageviewer-rs/settings.json` 和
 `~/.cache/imageviewer-rs/thumbnails/`，遵循 XDG 目录设置。同时运行多个界面时，最后退出的进程会写入设置。
-缩略图按 64 MiB 目标淘汰非可见项，磁盘缓存目标为 128 MiB 和 1000 个文件。
+Rust 缩略图按 64 MiB 目标淘汰非可见项。Qt 的缩略图内存缓存通常保留 8 MiB，单张较大的缩略图可扩展至 64 MiB。缩小窗口时，Qt 可以直接复用同一版本、覆盖所需区域且宽度不超过目标 1.5 倍的较大缩略图。磁盘缓存目标为 128 MiB 和 1000 个文件。
 Qt 在后台并行查询缩略图。待写像素预算用满后，图库继续显示图片，最多保留 64 个待重试的缓存键。重试时已从内存淘汰的图片会跳过写入。清空缓存会同时撤销这些重试。
 Qt 还会在同一缓存目录的 `image-sizes.bin` 中保存图片尺寸，重新打开图库时无需逐张读取。大型图库的少量改动暂存到 `image-sizes.bin.delta`，超过 1024 条再合并。已保存的记录远多于当前图库的图片时，不载入也不更新尺寸缓存，尺寸只在本次运行中复用。
 Rust 图库滚动时优先加载可见图片，再沿滚动方向预取一张缩略图。
@@ -146,7 +146,9 @@ Rust 为非交错静态 PNG 生成缩略图和限宽预览时，可以逐行解�
 图片需要先校正方向、逐行处理占用更多内存或坐标超出精确采样范围时，仍按整帧处理。查看原始大小时仍需保存完整的显示像素。
 逐行解码沿用原有的单帧大小限制。
 
-Qt 图库对部分顺序编码的长 JPEG 按可见区域读取，为向上和向下滚动分别多读一屏和三屏。连续阅读接近分段边缘时会改用完整缩略图，避免反复读取前面的数据。目标高度至少 4096 像素、卡片至少四屏高且无需方向校正时才尝试分段。渐进 JPEG、超出单帧像素预算或解码器不支持裁剪时沿用完整缩略图。分段缓存单独标记，不用作整图预览占位。跳到长图底部仍可能需要从头读取压缩数据。
+Qt 图库按可见区域读取部分 JPEG 长图。跳到不同区域时会取消过期的分段请求，分段缓存只用于图库。普通缩略图并发解码按 30 MiB 估算预算调度，允许单个任务超出预算，也允许一张超大图与小图并行。这个预算只用于安排解码，进程还要为窗口、图像缓存和解码器分配内存。
+
+检测到支持跳行和 ICC 的 libjpeg-turbo 时，Qt 会为至少 629 万像素、文件不超过 16 MiB 且无需方向校正的长 JPEG 尝试按行解码。目标高度至少 2400 像素、卡片至少三屏高时才请求分段。顺序编码图可以从上一段继续读取。部分渐进式 JPEG 只保留显示区域及相邻行的完整系数，跳到深处仍需扫描前面的压缩数据。超出适用范围或按行解码失败时使用 Qt 解码器。可在配置时用 `-DIMAGEVIEWER_JPEG_BANDS=OFF` 关闭此功能，Qt 仍可裁剪部分顺序编码长图。
 
 六端支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
 这项限制会拦截超大渐进式 JPEG 和部分多扫描 JPEG。缩小解码的输出和其他格式的单帧像素预算均为 256 MiB。
@@ -249,7 +251,7 @@ cmake --build build --target ImageViewer --parallel 4
 ./build/ImageViewer
 ```
 
-配置时加上 `-DIMAGEVIEWER_USE_LIBJPEG=ON`，可分块显示大幅 JPEG，减少放大查看时的等待和内存占用。该选项默认关闭，需要 libjpeg-turbo 开发文件，Debian 和 Ubuntu 可安装 `libjpeg-dev`：
+配置时加上 `-DIMAGEVIEWER_USE_LIBJPEG=ON`，可在独立预览窗口分块显示大幅 JPEG，减少放大查看时的等待和内存占用。该选项默认关闭，需要 libjpeg-turbo 开发文件，Debian 和 Ubuntu 可安装 `libjpeg-dev`：
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DIMAGEVIEWER_USE_LIBJPEG=ON
@@ -260,6 +262,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DIM
 手工安装可在配置时设置 `-DCMAKE_INSTALL_PREFIX=/usr/local`，再执行 `sudo cmake --install build --strip`。
 运行回归测试时使用 `-DBUILD_TESTING=ON`，构建 `imageviewer_tests` 后执行 `ctest --test-dir build --output-on-failure`。
 Linux 下还可以构建 `imageviewer_benchmark`。其 `latency.stages` 分列排队、磁盘查询、图片头探测、像素读取、后处理、写入提交和视口绘制耗时。`submit_to_paint` 计到绘制开始，`stages.submit_to_painted` 计到 Qt 视口绘制返回，两者都不含显示器刷新等待。
+`latency.viewport_coverage` 记录可见图片区域中已有像素的面积比例，空视口记为 -1。`stages.scroll_to_content` 和 `stages.scroll_to_full` 分别统计最近一次滚动到可见区域有图片和完全覆盖的时间。连续滚动会更新起点，`stages.incomplete_viewport` 另计连续缺图的时长。
 排查内存错误和未定义行为时再加 `-DIMAGEVIEWER_SANITIZE=ON`，发现错误的测试会直接失败；CI 也运行这一配置。
 测试和 benchmark 不会被安装进正式包。
 

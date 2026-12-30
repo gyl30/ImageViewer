@@ -641,7 +641,9 @@ static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, Q
     if (target.height() < (incremental ? 2400 : 4096) || model.layout_rect.height() < 3 * viewport.height()) { return {}; }
     // 连续阅读越过首段时转为整图，避免每隔一屏就从头解码。跨段跳转仍按需读取。
     if (!incremental && !previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
-    auto area = incremental ? source_rows(model, viewport, 0.20, 0.68) : source_rows(model, viewport, 1, 3);
+    // 首段优先填满各列，继续滚动时再加大前方的预读范围。
+    const bool first = previous.isEmpty() && viewport.top() <= model.layout_rect.top();
+    auto area = incremental ? source_rows(model, viewport, 0.20, first ? 0.28 : 0.68) : source_rows(model, viewport, 1, 3);
     if (area.isEmpty() || area.height() == model.original_size.height()) { return {}; }
     // 对齐到 JPEG 宏块边界，避免因起点不同而丢掉缩小解码。
     area.setTop(area.top() / 16 * 16);
