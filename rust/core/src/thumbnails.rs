@@ -57,19 +57,28 @@ impl Request {
         let height = ((u64::from(width) * u64::from(photo.height))
             .div_ceil(u64::from(photo.width.max(1))) as u32)
             .clamp(1, side);
-        if let Some(tile) = tile
-            && width as f32 <= tile.requested as f32 * 1.1
-            && tile.band.is_none_or(|band| band.covers(&visible))
-        {
-            return None;
-        }
-        // 首次只解可见段。继续阅读时补全一次，避免每翻一屏都重扫 JPEG。
-        let window =
-            if tile.is_none() && height > 4096 && aspect <= crate::layout::MAX_ASPECT as f64 {
-                RowWindow::around(&visible)
+        let mut window = if height > 4096 && aspect <= crate::layout::MAX_ASPECT as f64 {
+            RowWindow::around(&visible)
+        } else {
+            RowWindow::FULL
+        };
+        if let Some(tile) = tile {
+            let enlarge = width as f32 > tile.requested as f32 * 1.1;
+            if let Some(band) = tile.band {
+                let wanted = window.rows(band.full);
+                if !enlarge && band.first <= wanted.start && band.end >= wanted.end {
+                    return None;
+                }
+                // 连续阅读补全一次。跳到不相邻的区段时，仍然只解目标附近的行。
+                if wanted.start <= band.end && wanted.end >= band.first {
+                    window = RowWindow::FULL;
+                }
+            } else if !enlarge {
+                return None;
             } else {
-                RowWindow::FULL
-            };
+                window = RowWindow::FULL;
+            }
+        }
         Some(Self {
             generation,
             path: photo.path.clone(),
@@ -911,12 +920,22 @@ mod tests {
             }),
         };
         assert!(request(Some(&tile), 0.0..0.06).is_none());
-        for visible in [0.06..0.12, 0.9..1.0] {
-            assert_eq!(
-                request(Some(&tile), visible).unwrap().window,
-                RowWindow::FULL
-            );
-        }
+        assert_eq!(
+            request(Some(&tile), 0.06..0.12).unwrap().window,
+            RowWindow::FULL
+        );
+        let bottom = request(Some(&tile), 0.9..1.0).unwrap();
+        assert_eq!(bottom.window, RowWindow::around(&(0.9..1.0)));
+        let rows = bottom.window.rows(bottom.height);
+        tile.band = Some(Band {
+            first: rows.start,
+            end: rows.end,
+            full: bottom.height,
+        });
+        assert_eq!(
+            request(Some(&tile), 0.0..0.06).unwrap().window,
+            initial.window
+        );
         tile.band = None;
         assert!(request(Some(&tile), 0.9..1.0).is_none());
     }

@@ -47,13 +47,6 @@ pub struct Band {
     pub full: u32,
 }
 
-impl Band {
-    pub(crate) fn covers(self, visible: &Range<f32>) -> bool {
-        let needed = RowWindow::around(visible).rows(self.full);
-        self.first <= needed.start && self.end >= needed.end
-    }
-}
-
 pub(crate) struct Thumbnail {
     pub pixels: RgbaImage,
     pub band: Option<Band>,
