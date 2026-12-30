@@ -21,9 +21,11 @@ bool supports_band(const load_task& task, const image_header& header)
     if (!header.jpeg || task.target_size.isEmpty() || task.clip.top() % 16 != 0) { return false; }
     const bool progressive = use_band_reader(header.size) && header.jpeg->progressive_height_offset >= 0 &&
                              header.version.bytes <= 16 * 1024 * 1024;
+    // 顺序 JPEG 只为请求的行分配像素，渐进图还需限制整幅系数的规模。
+    const auto extent = header.jpeg->sequential ? task.clip.size() : header.size;
     return header.can_clip && (header.jpeg->sequential || progressive) && header.size == task.original_size &&
            task.clip.width() == header.size.width() && QRect(QPoint(), header.size).contains(task.clip) &&
-           qint64{header.size.width()} * header.size.height() <= kMaxImageAllocMB * 1024LL * 1024 / 4;
+           qint64{extent.width()} * extent.height() <= kMaxImageAllocMB * 1024LL * 1024 / 4;
 }
 
 qint64 estimate_stream_bytes(const load_task& task, const image_header& header)

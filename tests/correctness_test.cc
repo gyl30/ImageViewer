@@ -181,6 +181,7 @@ class correctness_test : public QObject
     void scrolling_retains_adjacent_rows();
 #endif
     void jump_replaces_pending_band();
+    void large_sequential_band();
     void gallery_bands_data();
     void gallery_bands();
     void panorama_is_requested_data();
@@ -1340,6 +1341,23 @@ void correctness_test::jump_replaces_pending_band()
     auto* card = dynamic_cast<waterfall_item*>(scene.itemAt(QPointF(100, 4400), QTransform()));
     QVERIFY(card);
     QCOMPARE(card->pixmap().toImage().pixelColor(50, 50), QColor(Qt::blue));
+}
+
+void correctness_test::large_sequential_band()
+{
+    image_header header{};
+    header.size = QSize(1242, 63588);
+    header.can_clip = true;
+    header.jpeg.emplace();
+    header.jpeg->sequential = true;
+    load_task task{1, "strip.jpg", {242, 12390}, 1, header.size, {0, 48000, 1242, 4096}};
+    QVERIFY(supports_band(task, header));
+    task.clip.setRect(0, 0, 1242, 63588);
+    QVERIFY(!supports_band(task, header));
+    task.clip.setRect(0, 48000, 1242, 4096);
+    header.jpeg->sequential = false;
+    header.jpeg->progressive_height_offset = 10;
+    QVERIFY(!supports_band(task, header));
 }
 
 void correctness_test::gallery_bands_data()
