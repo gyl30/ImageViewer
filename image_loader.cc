@@ -20,8 +20,8 @@
 namespace
 {
 constexpr int kMaxParallelDecodes = 4;
-// 普通任务合计最多 96 MiB，另允许一张超大图。可用内存不足时两者共用缩减后的额度。
-constexpr qint64 kDecodeBudgetBytes = 96 * 1024 * 1024;
+// 普通并发任务合计最多 30 MiB，另允许一张超大图。可用内存不足时两者共用缩减后的额度。
+constexpr qint64 kDecodeBudgetBytes = 30 * 1024 * 1024;
 qint64 thread_cpu_ns()
 {
 #ifdef Q_OS_LINUX
@@ -45,7 +45,7 @@ qint64 decode_budget()
         }
     }
 #endif
-    return kDecodeBudgetBytes;
+    return kDecodeBudgetBytes + kExclusiveDecodeBytes;
 }
 
 // 固定 mmap 阈值，避免各解码线程的 arena 滞留大块像素内存。
@@ -488,6 +488,11 @@ void image_loader::finish_decode(const QString& cache_key, const QImage& image, 
     if (valid && job.cache_generation == cache_generation_)
     {
         locker.relock();
+        if (!job.task.clip.isEmpty())
+        {
+            cache_.setMaxCost(7 * 1024 * 1024);
+            cache_.setMaxCost(kThumbnailCacheMiB * 1024 * 1024);
+        }
         cache_.insert(cache_key, new QImage(image), image.sizeInBytes());
         locker.unlock();
     }

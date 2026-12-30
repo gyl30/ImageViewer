@@ -174,6 +174,10 @@ class correctness_test : public QObject
     void clear_cache_during_decode();
     void stop_discards_unfinished_decode();
     void scanner_cancel_during_batch();
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    void jpeg_band_pixels_data();
+    void jpeg_band_pixels();
+#endif
     void jump_replaces_pending_band();
     void gallery_bands_data();
     void gallery_bands();
@@ -1154,6 +1158,64 @@ void correctness_test::scanner_cancel_during_batch()
     QVERIFY(finished.isEmpty());
 }
 
+#ifdef IMAGEVIEWER_JPEG_BANDS
+void correctness_test::jpeg_band_pixels_data()
+{
+    QTest::addColumn<bool>("progressive");
+    QTest::addColumn<int>("divisor");
+    QTest::newRow("sequential") << false << 1;
+    QTest::newRow("progressive") << true << 1;
+    QTest::newRow("sequential-half") << false << 2;
+    QTest::newRow("progressive-half") << true << 2;
+}
+
+void correctness_test::jpeg_band_pixels()
+{
+    QFETCH(bool, progressive);
+    QFETCH(int, divisor);
+    QTemporaryDir dir;
+    const auto path = dir.filePath("rows.jpg");
+    const QSize original(512, 12800);
+    QImage source(original, QImage::Format_RGB32);
+    for (int y = 0; y < source.height(); ++y)
+    {
+        auto* line = reinterpret_cast<QRgb*>(source.scanLine(y));
+        for (int x = 0; x < source.width(); ++x) { line[x] = qRgb(x + y / 5, y / 3, x / 3 + y); }
+    }
+    {
+        QImageWriter writer(path);
+        writer.setProgressiveScanWrite(progressive);
+        QVERIFY(writer.write(source));
+    }
+    source = {};
+    const auto target = original / divisor;
+    QImageReader reader(path);
+    reader.setScaledSize(target);
+    const auto full = reader.read();
+    QCOMPARE(full.size(), target);
+    image_loader loader;
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    quint64 id = 0;
+    jpeg_band_cache bands;
+    image_file file(path, {});
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto layout = read_jpeg_layout(file);
+    const auto version = image_version::read(path);
+    for (const int top : {0, 768, 3328, 11264, 1024})
+    {
+        const QRect rows(0, top, original.width(), 1536);
+        const load_task task{++id, path, target, 1, original, rows};
+        QCOMPARE(bands.read(file, task, version, layout), full.copy(0, top / divisor, target.width(), rows.height() / divisor));
+        loader.request_thumbnails({task});
+        QTRY_COMPARE(loaded.size(), qsizetype(id));
+        const auto result = loaded.last();
+        QCOMPARE(result[6].toRect(), rows);
+        const auto image = result[2].value<QImage>();
+        QCOMPARE(image, full.copy(0, top / divisor, target.width(), rows.height() / divisor));
+    }
+}
+#endif
+
 void correctness_test::jump_replaces_pending_band()
 {
     waterfall_scene scene;
@@ -1587,24 +1649,24 @@ void correctness_test::decode_budget_tracks_available_memory()
     loader.decoding_.insert("large", {{1, "large.jpg", {80, 80}, 1}, {}, "large", 64 * kMiB});
     QVERIFY(!loader.has_decode_budget(kMiB));
 
-    loader.decode_budget_ = 96 * kMiB;
-    QVERIFY(loader.has_decode_budget(32 * kMiB));
-    QVERIFY(!loader.has_decode_budget(32 * kMiB + 1));
+    loader.decode_budget_ = 80 * kMiB;
+    QVERIFY(loader.has_decode_budget(16 * kMiB));
+    QVERIFY(!loader.has_decode_budget(16 * kMiB + 1));
     loader.decode_budget_ = 160 * kMiB;
-    QVERIFY(loader.has_decode_budget(48 * kMiB));
+    QVERIFY(loader.has_decode_budget(15 * kMiB));
     QVERIFY(!loader.has_decode_budget(64 * kMiB));
 
-    // 内存充足也不能让普通任务合计超过 96 MiB。
+    // 内存充足也不能让普通任务合计超过 30 MiB。
     loader.decoding_.clear();
-    loader.decoding_.insert("regular", {{2, "regular.png", {80, 80}, 1}, {}, "regular", 48 * kMiB});
-    QVERIFY(loader.has_decode_budget(48 * kMiB));
-    QVERIFY(!loader.has_decode_budget(48 * kMiB + 1));
+    loader.decoding_.insert("regular", {{2, "regular.png", {80, 80}, 1}, {}, "regular", 15 * kMiB});
+    QVERIFY(loader.has_decode_budget(15 * kMiB));
+    QVERIFY(!loader.has_decode_budget(15 * kMiB + 1));
 }
 
 void correctness_test::decode_budget_is_bounded()
 {
     constexpr qint64 kExclusive = 64 * 1024 * 1024;
-    constexpr qint64 kBudget = 96 * 1024 * 1024;
+    constexpr qint64 kBudget = 30 * 1024 * 1024;
     QTemporaryDir dir;
     QList<load_task> tasks;
     const auto add = [&](const QString& name) { tasks.append({quint64(tasks.size() + 1), dir.filePath(name), {60, 600}, 1}); };
@@ -1617,7 +1679,7 @@ void correctness_test::decode_budget_is_bounded()
         add(QString::number(i) + ".png");
         QVERIFY(QFile::copy(tasks[0].path, tasks.last().path));
     }
-    QImage tall(1200, 12000, QImage::Format_RGB32);
+    QImage tall(1600, 16000, QImage::Format_RGB32);
     tall.fill(Qt::blue);
     for (const bool progressive : {true, false, true, false})
     {

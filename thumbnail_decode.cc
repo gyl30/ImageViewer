@@ -20,7 +20,10 @@ qint64 bounded_decode_bytes(const QSize& size, qint64 bytes_per_pixel)
 
 bool supports_band(const load_task& task, const image_header& header)
 {
-    return header.can_clip && header.streaming.value_or(false) && header.size == task.original_size &&
+    if (!header.jpeg || task.target_size.isEmpty() || task.clip.top() % 16 != 0) { return false; }
+    const bool progressive = use_band_reader(header.size) && header.jpeg->progressive_height_offset >= 0 &&
+                             header.version.bytes <= 16 * 1024 * 1024;
+    return header.can_clip && (header.jpeg->sequential || progressive) && header.size == task.original_size &&
            task.clip.width() == header.size.width() && QRect(QPoint(), header.size).contains(task.clip) &&
            qint64{header.size.width()} * header.size.height() <= kMaxImageAllocMB * 1024LL * 1024 / 4;
 }
@@ -36,9 +39,18 @@ qint64 estimate_decode_bytes(const load_task& task, const image_header& header)
     if (header.orientation.swaps_axes) { target.transpose(); }
     const QSize decoded = reduced_jpeg_size(size, QSizeF(size).scaled(target, Qt::KeepAspectRatio));
     const qint64 output = bounded_decode_bytes(decoded, 4);
-    if (header.streaming.value_or(false)) { return output; }
-    // 渐进 JPEG 会缓存全图系数，每像素最多 3 个 16 位分量。
-    return std::min(kExclusiveDecodeBytes, output + bounded_decode_bytes(size, 6));
+    if (!header.jpeg) { return kExclusiveDecodeBytes; }
+    if (header.jpeg->sequential) { return output; }
+    auto extent = header.size;
+    if (!task.clip.isEmpty()) { extent.setHeight(std::min(extent.height(), task.clip.bottom() + 17)); }
+    const auto& layout = *header.jpeg;
+    qint64 bytes = layout.coefficient_bytes(extent);
+    if (task.clip.top() >= 64 && layout.block_height > 0)
+    {
+        const int skipped = (task.clip.top() / layout.block_height - 2) * layout.block_height;
+        bytes -= layout.coefficient_bytes({extent.width(), skipped}) / 16 * 15;
+    }
+    return std::min(kExclusiveDecodeBytes, output + bytes);
 }
 
 QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_file& file, const load_task& task,
@@ -95,6 +107,22 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
     QImage image;
     QElapsedTimer read;
     read.start();
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    if (!task.clip.isEmpty() && use_band_reader(header.size) && version.bytes <= 16 * 1024 * 1024)
+    {
+        const auto layout = header.jpeg ? header.jpeg : pipeline.header(task.path, version).jpeg;
+        if (layout && (layout->sequential || layout->progressive_height_offset >= 0))
+        {
+            image = pipeline.bands.read(file, task, version, *layout);
+            if (!image.isNull() && !interrupted)
+            {
+                timing.read_ns = read.nsecsElapsed();
+                timing.after_read.start();
+                return image.scaled(reader.scaledSize(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            }
+        }
+    }
+#endif
 #ifdef IMAGEVIEWER_USE_LIBDEFLATE
     // 需要旋转时先还原整图，保持先旋转后缩放的取样顺序。
     if (png) { image = read_png_thumbnail(reader, orientation.correction.isIdentity() ? task.target_size : QSize(), kPngThumbnailBytes, interrupted); }

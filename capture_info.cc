@@ -235,26 +235,55 @@ QByteArray chunked_exif(QFile& file, bool png, qint64 end)
 }
 }    // namespace
 
-bool is_streaming_jpeg(QIODevice& device)
+qint64 jpeg_layout::coefficient_bytes(QSize size) const
 {
-    // 顺序编码且首次扫描包含全部分量，才无需缓存整图系数。
+    if (!blocks || size.isEmpty() || size.width() > 65535 || size.height() > 65535) { return 64LL << 20; }
+    const qint64 across = (size.width() + block_width - 1) / block_width;
+    const qint64 down = (size.height() + block_height - 1) / block_height;
+    return across * down * blocks * 128;
+}
+
+jpeg_layout read_jpeg_layout(QIODevice& device)
+{
+    jpeg_layout result;
     int components = 0;
-    bool streaming = false;
+    bool baseline = false;
     visit_jpeg_header(device, [&](uchar code, qint64 length)
     {
-        if ((code == 0xC0 || code == 0xC1) && length >= 6)
+        if ((code == 0xC0 || code == 0xC1 || code == 0xC2) && length >= 6)
         {
-            const auto frame = device.read(6);
-            if (frame.size() == 6) { components = static_cast<uchar>(frame.at(5)); }
+            if (components) { result = {}; return true; }
+            const auto offset = device.pos();
+            const auto frame = device.read(std::min<qint64>(length, 18));
+            if (frame.size() < 6) { return true; }
+            components = uchar(frame[5]);
+            baseline = code != 0xC2;
+            if ((components != 1 && components != 3) || length != 6 + components * 3 ||
+                frame.size() != length || frame[0] != 8) { return false; }
+            for (int i = 0; i < components; ++i)
+            {
+                const int sampling = uchar(frame[7 + 3 * i]);
+                const int x = sampling >> 4, y = sampling & 15;
+                if (x < 1 || x > 2 || y < 1 || y > 2) { result = {}; return false; }
+                result.blocks += x * y;
+                result.block_width = std::max(result.block_width, 8 * x);
+                result.block_height = std::max(result.block_height, 8 * y);
+            }
+            if (!baseline) { result.progressive_height_offset = offset + 1; }
         }
         else if (code == 0xDA && length >= 1 && components > 0)
         {
             const auto scan = device.read(1);
-            streaming = scan.size() == 1 && static_cast<uchar>(scan.at(0)) == components;
+            result.sequential = baseline && scan.size() == 1 && uchar(scan[0]) == components;
         }
         return false;
     });
-    return streaming;
+    return result;
+}
+
+bool is_streaming_jpeg(QIODevice& device)
+{
+    return read_jpeg_layout(device).sequential;
 }
 
 capture_info read_capture_info(const QString& path)

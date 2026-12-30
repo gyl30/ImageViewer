@@ -24,6 +24,18 @@ struct image_orientation
 };
 
 image_orientation read_orientation(QImageReader& reader, const QString& path);
+struct jpeg_layout
+{
+    bool sequential = false;
+    qint64 progressive_height_offset = -1;
+    int blocks = 0;
+    int block_width = 0;
+    int block_height = 0;
+
+    qint64 coefficient_bytes(QSize size) const;
+};
+
+jpeg_layout read_jpeg_layout(QIODevice& device);
 bool is_streaming_jpeg(QIODevice& device);
 capture_info read_capture_info(const QString& path);
 

@@ -10,6 +10,9 @@
 #include <optional>
 #include "capture_info.h"
 #include "common_types.h"
+#ifdef IMAGEVIEWER_JPEG_BANDS
+#include "jpeg_band.h"
+#endif
 
 class image_file;
 
@@ -21,13 +24,16 @@ struct image_header
     image_orientation orientation{};
     int pixel_bytes = 0;
     bool can_clip = false;
-    std::optional<bool> streaming;
+    std::optional<jpeg_layout> jpeg;
 };
 
 // 同一窗口的扫描、图库和预览共享。只在工作线程读像素，不持有 QPixmap。
 class image_pipeline
 {
    public:
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    jpeg_band_cache bands;
+#endif
     image_header inspect(QImageReader& reader, const QString& path, image_version version);
     image_header header(const QString& path, image_version version);
     void clear();

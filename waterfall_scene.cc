@@ -487,8 +487,10 @@ void waterfall_scene::on_layout_finished()
         for (auto it = active_items_.cbegin(); it != active_items_.cend(); ++it)
         {
             const QRectF rect = all_models_[it.key()].layout_rect;
-            const std::pair<qreal, qreal> candidate{std::abs(rect.center().y() - visible.center().y()),
-                                                  std::abs(rect.center().x() - visible.center().x())};
+            // 长图贯穿视口时，以正在阅读的行定位，避免换列后跳到另一张的中间。
+            const bool spans_view = rect.top() <= visible.top() && rect.bottom() >= visible.bottom();
+            const std::pair<qreal, qreal> candidate{spans_view ? 0 : std::abs(rect.center().y() - visible.center().y()),
+                                                   std::abs(rect.center().x() - visible.center().x())};
             const bool selected = it.value()->isSelected();
             const bool visible_anchor = rect.intersects(visible) ||
                 (selected && rect.bottom() > visible.top() && rect.top() < visible.bottom());
@@ -635,10 +637,11 @@ static QRect source_rows(const layout_model& model, const QRectF& viewport, qrea
 
 static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, QSize target, const QRect& previous)
 {
-    if (target.height() < 4096 || model.layout_rect.height() < 4 * viewport.height()) { return {}; }
+    const bool incremental = use_band_reader(model.original_size);
+    if (target.height() < (incremental ? 2400 : 4096) || model.layout_rect.height() < 3 * viewport.height()) { return {}; }
     // 连续阅读越过首段时转为整图，避免每隔一屏就从头解码。跨段跳转仍按需读取。
-    if (!previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
-    auto area = source_rows(model, viewport, 1, 3);
+    if (!incremental && !previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
+    auto area = incremental ? source_rows(model, viewport, 0.20, 0.68) : source_rows(model, viewport, 1, 3);
     if (area.isEmpty() || area.height() == model.original_size.height()) { return {}; }
     // 对齐到 JPEG 宏块边界，避免因起点不同而丢掉缩小解码。
     area.setTop(area.top() / 16 * 16);
@@ -671,7 +674,8 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const bool enlarge = needed_width(it.key()) > item->requested_width() * kThumbnailRefreshRatio &&
                              item->pixmap().width() < model.original_size.width();
         const auto region = item->displayed_region();
-        const bool near_edge = !region.isEmpty() && !region.contains(source_rows(model, visible_rect, 0.5, 0.5));
+        const auto margin = use_band_reader(model.original_size) ? 0.08 : 0.5;
+        const bool near_edge = !region.isEmpty() && !region.contains(source_rows(model, visible_rect, margin, margin));
         if (state == waterfall_item::load_state::empty || enlarge || near_edge)
         {
             pending.push_back(it.key());

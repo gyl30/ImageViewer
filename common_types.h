@@ -73,6 +73,16 @@ const int kMinColWidth = 200;
 const int kMaxCardAspect = 100;
 const int kMaxImageAllocMB = 256;
 const int kQtImageReaderAllocMB = 1024;
+inline bool use_band_reader(QSize size)
+{
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    return qint64{size.width()} * size.height() >= 6 * 1024 * 1024;
+#else
+    Q_UNUSED(size);
+    return false;
+#endif
+}
+
 inline constexpr int kThumbnailCacheMiB = 64;
 inline constexpr int kMaxThumbnailTasks = 64;
 

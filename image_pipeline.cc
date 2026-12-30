@@ -45,12 +45,12 @@ image_header image_pipeline::header(const QString& path, image_version version)
         result = inspect(reader, path, version);
     }
     // 扫描文件夹时无需检查每个 JPEG 的扫描段。
-    if (result.format == "jpeg" && !result.streaming.has_value())
+    if (result.format == "jpeg" && !result.jpeg)
     {
-        result.streaming = (file.isOpen() ? file.seek(0) : file.open(QIODevice::ReadOnly)) && is_streaming_jpeg(file);
+        if (file.isOpen() ? file.seek(0) : file.open(QIODevice::ReadOnly)) { result.jpeg = read_jpeg_layout(file); }
         QMutexLocker lock(&mutex_);
         auto* known = headers_.object(path);
-        if (known && known->version == version) { known->streaming = result.streaming; }
+        if (known && known->version == version) { known->jpeg = result.jpeg; }
     }
     return result;
 }
@@ -58,6 +58,9 @@ image_header image_pipeline::header(const QString& path, image_version version)
 void image_pipeline::clear()
 {
     QMutexLocker lock(&mutex_);
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    bands.clear();
+#endif
     headers_.clear();
     reads_.clear();
 }
