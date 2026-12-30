@@ -186,6 +186,7 @@ class correctness_test : public QObject
     void disk_cache_store_evicts_oldest_data();
     void disk_cache_store_evicts_oldest();
     void disk_cache_pending_budget();
+    void saturated_writer_keeps_delivering();
     void disk_cache_clear_drops_pending();
     void clear_cache_after_decode();
     void shared_thumbnail_cache();
@@ -1764,13 +1765,36 @@ void correctness_test::disk_cache_store_evicts_oldest()
     }
     const auto image = noise_image({16, 16});
     if (order == "trim_first") { cache->trim_later(); }
-    for (int i = 1000; i < 1010; ++i) { cache->store(path(i), image, false); }
+    for (int i = 1000; i < 1010; ++i) { QVERIFY(cache->try_store(path(i), image, false)); }
     if (order == "store_first") { cache->trim_later(); }
     cache.reset();
     // 第 1001 个文件触发淘汰，留下 800 个；其余写入不再触发。
     for (int i = 0; i < 1010; ++i) { QCOMPARE(QFileInfo::exists(path(i)), i >= 201); }
     for (int i = 1000; i < 1010; ++i) { QCOMPARE(QImage(path(i), "PNG").convertToFormat(image.format()), image); }
     for (const auto& name : unrelated) { QVERIFY(QFileInfo::exists(name)); }
+}
+
+void correctness_test::saturated_writer_keeps_delivering()
+{
+    QTemporaryDir dir;
+    image_loader loader;
+    const auto path = dir.filePath("pending.png");
+    QVERIFY(noise_image({120, 120}).save(path));
+    auto& budget = loader.disk_cache_.budget_;
+    const int all = budget.available();
+    budget.acquire(all);
+    QSignalSpy loaded(&loader, &image_loader::thumbnail_loaded);
+    const load_task first{1, path, {60, 60}, 1};
+    const load_task second{2, path, {80, 80}, 1};
+    const auto version = image_version::read(path);
+    loader.request_thumbnails({first, second});
+    QTRY_COMPARE(loaded.size(), 2);
+    loader.clear_cache();
+    loader.request_thumbnails({second});
+    QTRY_COMPARE(loaded.size(), 3);
+    budget.release(all);
+    QTRY_VERIFY(QFileInfo::exists(loader.disk_cache_path(second, version)));
+    QVERIFY(!QFileInfo::exists(loader.disk_cache_path(first, version)));
 }
 
 void correctness_test::disk_cache_pending_budget()
@@ -1783,17 +1807,18 @@ void correctness_test::disk_cache_pending_budget()
     const int budget = cache.budget_.available();
     // 持有写锁时任务无法完成，占用的预算保持不变。
     QMutexLocker locker(&cache.mutex_);
-    cache.store(path(0), noise_image({2, 2}), false);
+    QVERIFY(cache.try_store(path(0), noise_image({2, 2}), false));
     QCOMPARE(cache.budget_.available(), budget - 1);
-    cache.store(path(1), noise_image({257, 1}), false);
+    QVERIFY(cache.try_store(path(1), noise_image({257, 1}), false));
     QCOMPARE(cache.budget_.available(), budget - 3);
     locker.unlock();
     QVERIFY(cache.pool_.waitForDone(5000));
     QCOMPARE(cache.budget_.available(), budget);
 
     locker.relock();
-    cache.store(path(2), large, true);
+    QVERIFY(cache.try_store(path(2), large, true));
     QCOMPARE(cache.budget_.available(), 0);
+    QVERIFY(!cache.try_store(path(3), noise_image({2, 2}), false));
     locker.unlock();
     QVERIFY(cache.pool_.waitForDone(5000));
     QCOMPARE(cache.budget_.available(), budget);
@@ -1808,14 +1833,15 @@ void correctness_test::disk_cache_clear_drops_pending()
     const auto image = noise_image({400, 400});
     {
         thumbnail_disk_cache cache(dir.path());
-        for (int i = 0; i < 20; ++i) { cache.store(path(i), image, false); }
+        for (int i = 0; i < 20; ++i) { QVERIFY(cache.try_store(path(i), image, false)); }
         cache.clear();
         QCOMPARE(files(), QStringList());
         // 超过待写上限的单张图片也必须能写入，且清空后仍可继续使用。
         QImage large(2100, 2100, QImage::Format_RGB32);
         large.fill(Qt::blue);
-        cache.store(path(20), large, true);
-        cache.store(path(21), image, false);
+        QVERIFY(cache.try_store(path(20), large, true));
+        QVERIFY(cache.pool_.waitForDone(5000));
+        QVERIFY(cache.try_store(path(21), image, false));
     }
     QCOMPARE(files(), QStringList({QFileInfo(path(20)).fileName(), QFileInfo(path(21)).fileName()}));
 }

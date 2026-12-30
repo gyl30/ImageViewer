@@ -74,10 +74,10 @@ thumbnail_disk_cache::thumbnail_disk_cache(const QString& directory) : directory
 
 thumbnail_disk_cache::~thumbnail_disk_cache() { pool_.waitForDone(); }
 
-void thumbnail_disk_cache::store(const QString& path, const QImage& image, bool jpeg)
+bool thumbnail_disk_cache::try_store(const QString& path, const QImage& image, bool jpeg)
 {
     const int cost = pending_cost(image.sizeInBytes());
-    budget_.acquire(cost);
+    if (!budget_.tryAcquire(cost)) { return false; }
     pool_.start([this, path, image, jpeg, cost]()
     {
         if (!discard_)
@@ -87,6 +87,7 @@ void thumbnail_disk_cache::store(const QString& path, const QImage& image, bool 
         }
         budget_.release(cost);
     });
+    return true;
 }
 
 void thumbnail_disk_cache::trim_later()

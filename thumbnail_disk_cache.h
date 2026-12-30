@@ -9,7 +9,7 @@
 #include <atomic>
 
 // 在后台编码并写入缩略图；析构时写完已提交的内容。
-// 待写像素有上限，超出时 store 会等待。达到或超过上限的单张图片会独占全部预算，实际占用可能高于上限。
+// 待写像素有上限，超出时由调用方稍后重试。达到或超过上限的单张图片会独占全部预算，实际占用可能高于上限。
 class thumbnail_disk_cache
 {
     friend class correctness_test;
@@ -18,7 +18,7 @@ class thumbnail_disk_cache
     explicit thumbnail_disk_cache(const QString& directory);
     ~thumbnail_disk_cache();
 
-    void store(const QString& path, const QImage& image, bool jpeg);
+    [[nodiscard]] bool try_store(const QString& path, const QImage& image, bool jpeg);
     void trim_later();
     // 不得与 store 并发调用。返回后，此前提交的缩略图不会再写入。
     void clear();

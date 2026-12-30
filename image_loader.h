@@ -13,6 +13,7 @@
 #include <atomic>
 #include <memory>
 #include <QElapsedTimer>
+#include <QTimer>
 #include "common_types.h"
 #include "thumbnail_disk_cache.h"
 
@@ -54,6 +55,9 @@ class image_loader : public QObject
         QElapsedTimer waiting;
         qint64 queue_ns = 0;
         std::shared_ptr<std::atomic_bool> interrupted;
+        quint64 probe = 0;
+        bool ready = false;
+        thumbnail_source source = thumbnail_source::failed;
     };
 
     // 须持有 mutex_ 时调用。
@@ -61,13 +65,18 @@ class image_loader : public QObject
     [[nodiscard]] bool has_decode_budget(qint64 cost) const;
     void load_next();
     [[nodiscard]] QString disk_cache_path(const load_task& task, image_version version) const;
-    [[nodiscard]] QImage prepare(decode_job& job, thumbnail_source& source);
+    void start_probe(decode_job& job);
+    void finish_probe(const decode_job& job, const QImage& disk_image);
+    void flush_writes();
     void start_decode(const decode_job& job);
     void finish_decode(const QString& cache_key, const QImage& image, bool jpeg);
 
    private:
     QElapsedTimer budget_age_;
     qint64 decode_budget_ = 0;
+    QThreadPool probe_pool_{this};
+    quint64 next_probe_ = 0;
+    int probing_ = 0;
     QThreadPool decode_pool_;
     QHash<QString, decode_job> decoding_;
     QCache<QString, QImage> cache_;
@@ -76,6 +85,8 @@ class image_loader : public QObject
     QList<decode_job> task_queue_;
     const QString disk_cache_dir_;
     thumbnail_disk_cache disk_cache_;
+    QTimer retry_writes_{this};
+    QList<QPair<QString, bool>> pending_writes_;
 
     QMutex mutex_;
     bool is_loading_ = false;
