@@ -263,9 +263,12 @@ bool image_loader::has_decode_budget(qint64 cost) const
         if (job.cost >= kExclusiveDecodeBytes) { ++oversized; }
         else { regular += job.cost; }
     }
-    const auto preview = pipeline_->preview_bytes();
-    return oversized <= 1 && regular <= kDecodeBudgetBytes &&
-           regular + oversized * kExclusiveDecodeBytes <= decode_budget_ - preview;
+    auto retained = pipeline_->preview_bytes();
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    retained += pipeline_->spectral.bytes();
+#endif
+    return oversized <= 1 && regular <= kDecodeBudgetBytes - std::min<qint64>(retained, kDecodeBudgetBytes) &&
+           regular + oversized * kExclusiveDecodeBytes + retained <= decode_budget_;
 }
 
 void image_loader::load_next()
@@ -348,7 +351,7 @@ void image_loader::load_next()
         locker.unlock();
 
         emit stage_sample(QStringLiteral("queue_wait"), job.queue_ns);
-        if (job.pass != thumbnail_pass::retry_qt) { emit thumbnail_started(task.id, task.session_id); }
+        if (job.pass != thumbnail_pass::retry) { emit thumbnail_started(task.id, task.session_id); }
         if (decode) { start_decode(job); }
         else { emit thumbnail_loaded(task.id, task.path, image, task.session_id, job.source, image.isNull() ? image_version{} : job.version, task.clip); }
         return;
@@ -433,13 +436,13 @@ void image_loader::start_probe(decode_job& pending)
                 {
                     const auto& info = probe_header();
                     job.cost = estimate_decode_bytes(job.task, info);
-                    if (job.pass != thumbnail_pass::retry_qt)
+                    if (job.pass != thumbnail_pass::retry)
                     {
                         job.pass = thumbnail_pass::normal;
                         const auto bytes = estimate_stream_bytes(job.task, info);
                         if (bytes > 0 && bytes < job.cost)
                         {
-                            job.pass = thumbnail_pass::stream_png;
+                            job.pass = thumbnail_pass::stream;
                             job.fallback_cost = std::exchange(job.cost, bytes);
                         }
                     }
@@ -522,10 +525,10 @@ void image_loader::finish_decode(const QString& cache_key, const QImage& image, 
     QMutexLocker locker(&mutex_);
     auto job = decoding_.take(cache_key);
     schedule_load();
-    // 不支持的 PNG 必须先归还逐行预算，再排队申请完整像素空间。
-    if (image.isNull() && job.pass == thumbnail_pass::stream_png && !abort_ && !job.cancelled)
+    // 流式读取不适用时先归还预算，再排队申请常规解码空间。
+    if (image.isNull() && job.pass == thumbnail_pass::stream && !abort_ && !job.cancelled)
     {
-        job.pass = thumbnail_pass::retry_qt;
+        job.pass = thumbnail_pass::retry;
         job.cost = job.fallback_cost;
         job.queue_ns = 0;
         job.waiting.start();

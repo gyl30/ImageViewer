@@ -6,7 +6,7 @@
 
 inline constexpr qint64 kExclusiveDecodeBytes = 64 * 1024 * 1024;
 
-enum class thumbnail_pass { normal, stream_png, retry_qt };
+enum class thumbnail_pass { normal, stream, retry };
 
 struct thumbnail_timing
 {

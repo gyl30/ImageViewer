@@ -273,8 +273,14 @@ jpeg_layout read_jpeg_layout(QIODevice& device)
         }
         else if (code == 0xDA && length >= 1 && components > 0)
         {
-            const auto scan = device.read(1);
-            result.sequential = baseline && scan.size() == 1 && uchar(scan[0]) == components;
+            const auto start = device.pos() - 4;
+            const auto scan = device.read(std::min<qint64>(length, 10));
+            result.sequential = baseline && !scan.isEmpty() && uchar(scan[0]) == components;
+            if (!baseline && components == 3 && start <= 65536 && length == 10 && scan.size() == 10 &&
+                scan[0] == 3 && !scan[7] && !scan[8] && !scan[9])
+            {
+                result.spectral_scan = int(start);
+            }
         }
         return false;
     });

@@ -12,6 +12,7 @@
 #include "common_types.h"
 #ifdef IMAGEVIEWER_JPEG_BANDS
 #include "jpeg_band.h"
+#include "jpeg_spectral.h"
 #endif
 
 class image_file;
@@ -33,6 +34,7 @@ class image_pipeline
    public:
 #ifdef IMAGEVIEWER_JPEG_BANDS
     jpeg_band_cache bands;
+    jpeg_spectral_cache spectral;
 #endif
     image_header inspect(QImageReader& reader, const QString& path, image_version version);
     image_header header(const QString& path, image_version version);

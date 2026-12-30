@@ -60,6 +60,7 @@ void image_pipeline::clear()
     QMutexLocker lock(&mutex_);
 #ifdef IMAGEVIEWER_JPEG_BANDS
     bands.clear();
+    spectral.clear();
 #endif
     headers_.clear();
     reads_.clear();

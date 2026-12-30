@@ -28,6 +28,7 @@ struct jpeg_layout
 {
     bool sequential = false;
     qint64 progressive_height_offset = -1;
+    int spectral_scan = 0;
     int blocks = 0;
     int block_width = 0;
     int block_height = 0;
