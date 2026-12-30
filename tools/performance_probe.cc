@@ -153,6 +153,8 @@ class performance_probe : public QObject
             const auto now = clock_ns();
             for (const auto submitted : painting_) { stages_["submit_to_painted"].add(now - submitted); }
             painting_.clear();
+            for (const auto submitted : preview_painting_) { stages_["submit_to_preview"].add(now - submitted); }
+            preview_painting_.clear();
             if (coverage_ > 0 && scroll_first_ >= 0)
             {
                 stages_["scroll_to_content"].add(now - scroll_first_);
@@ -965,6 +967,23 @@ class performance_probe : public QObject
             for (auto* item : window_.scene_->active_items_)
             {
                 const QPair<int, quint64> key{window_.scene_->current_session_id_, item->get_request_id()};
+                const auto preview = item->preview_region();
+                if (!preview.isEmpty())
+                {
+                    const auto card = item->sceneBoundingRect();
+                    const auto scale = card.width() / item->get_original_size().width();
+                    const QRectF area(card.left(), card.top() + preview.y() * scale, card.width(), preview.height() * scale);
+                    if (area.intersects(visible) && dirty.intersects(window_.view_->mapFromScene(area.intersected(visible)).boundingRect()))
+                    {
+                        QMutexLocker lock(&timing_mutex_);
+                        auto request = pending_.find(key);
+                        if (request != pending_.end() && !request->previewed)
+                        {
+                            request->previewed = true;
+                            preview_painting_.append(request->submitted);
+                        }
+                    }
+                }
                 auto it = display_pending_.find(key);
                 if (it == display_pending_.end() || item->state() != waterfall_item::load_state::ready ||
                     !dirty.intersects(window_.view_->mapFromScene(content_rect(item).intersected(visible)).boundingRect()))
@@ -1025,7 +1044,7 @@ class performance_probe : public QObject
                 {"pending_tasks", pending_.size() - cancelled_count_}, {"pending_paint", display_pending_.size()}};
     }
 
-    struct task_timing { QString path; qint64 submitted; qint64 started = 0; bool cancelled = false; };
+    struct task_timing { QString path; qint64 submitted; qint64 started = 0; bool cancelled = false; bool previewed = false; };
 
     // 须持有 timing_mutex_，并在加载器处理完同一取消信号后调用（主窗口先连接，已满足）。
     // 此后只有加载线程正在执行的那次事件和已投递的回调还会交付；依次经过加载线程和
@@ -1053,6 +1072,7 @@ class performance_probe : public QObject
     }
 
     struct paint_timing { QString path; qint64 submitted; qint64 ready; };
+    QList<qint64> preview_painting_;
     QHash<QPair<int, quint64>, task_timing> pending_;
     qsizetype cancelled_count_ = 0;
     QHash<QPair<int, quint64>, paint_timing> display_pending_;

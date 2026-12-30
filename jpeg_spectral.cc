@@ -229,6 +229,26 @@ struct jpeg_spectral_cache::session
         return true;
     }
 
+    QImage overview(image_file& file, QSize size, QRect clip) const
+    {
+        // 独立的 DC 读取器不改变最终画质的扫描进度。只生成跳转目标覆盖的行。
+        if (!file.seek(0)) { return {}; }
+        auto draft = std::make_unique<session>();
+        draft->divisor = 8;
+        draft->count = 1;
+        auto& dc = draft->scans[0];
+        dc.rows = &draft->rows;
+        dc.position = scans[0].position;
+        dc.end = scans[0].end;
+        std::array<int, 3> next{};
+        if (!dc.open(file.read(dc.position), size, draft->divisor, true, next)) { return {}; }
+        const auto top = clip.top() / 8;
+        QImage result(dc.info.output_width, clip.bottom() / 8 + 1 - top, QImage::Format_RGB32);
+        if (result.isNull() || !draft->read(file, result, top)) { return {}; }
+        result.setColorSpace(color);
+        return result;
+    }
+
     bool read(image_file& file, QImage& output, int top)
     {
         for (int i = 0; i < count; ++i) { scans[i].file = &file; }
@@ -278,7 +298,8 @@ qsizetype jpeg_spectral_cache::bytes() const
     return entries_.totalCost();
 }
 
-QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_version version, int first_scan)
+QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_version version, int first_scan,
+                                 const std::function<void(const QImage&)>& preview)
 {
     const auto size = task.original_size;
     const auto clip = task.clip;
@@ -301,6 +322,11 @@ QImage jpeg_spectral_cache::read(image_file& file, const load_task& task, image_
         d->version = version;
         d->divisor = divisor;
         if (!d->open(file, size, first_scan)) { return {}; }
+        if (preview && clip.top() >= 8 * size.width())
+        {
+            const auto draft = d->overview(file, size, clip);
+            if (!draft.isNull() && !file.cancelled()) { preview(draft); }
+        }
     }
     const auto& info = d->scans[0].info;
     if (end > int(info.output_height)) { return {}; }

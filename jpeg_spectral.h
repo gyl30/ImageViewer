@@ -1,6 +1,7 @@
 #ifndef IMAGE_VIEWER_JPEG_SPECTRAL_H
 #define IMAGE_VIEWER_JPEG_SPECTRAL_H
 
+#include <functional>
 #include <QCache>
 #include <QImage>
 #include <QMutex>
@@ -14,7 +15,8 @@ class jpeg_spectral_cache
    public:
     jpeg_spectral_cache();
     ~jpeg_spectral_cache();
-    QImage read(image_file& file, const load_task& task, image_version version, int first_scan);
+    QImage read(image_file& file, const load_task& task, image_version version, int first_scan,
+                const std::function<void(const QImage&)>& preview = {});
     void clear();
     qsizetype bytes() const;
 

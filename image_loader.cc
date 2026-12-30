@@ -496,7 +496,11 @@ void image_loader::start_decode(const decode_job& job)
             jpeg = format == "jpeg" || format == "jpg";
             // 16 位结果在交付前转换，减少等待期间占用的内存。
             thumbnail_timing timing;
-            image = to_display_format(decode_thumbnail(*pipeline_, reader, file, task, version, pass, *interrupted, timing));
+            const auto preview = [&](const QImage& draft)
+            {
+                if (!*interrupted && version == image_version::read(task.path)) { emit thumbnail_preview(task, draft); }
+            };
+            image = to_display_format(decode_thumbnail(*pipeline_, reader, file, task, version, pass, *interrupted, timing, preview));
             emit stage_sample(QStringLiteral("pixel_read"), timing.read_ns);
             emit stage_sample(QStringLiteral("scale_convert"), timing.after_read.isValid() ? timing.after_read.nsecsElapsed() : 0);
         }

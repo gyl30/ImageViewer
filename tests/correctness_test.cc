@@ -180,6 +180,7 @@ class correctness_test : public QObject
     void jpeg_band_retry();
     void scrolling_retains_adjacent_rows();
 #endif
+    void preview_does_not_complete_request();
     void jump_replaces_pending_band();
     void large_sequential_band();
     void gallery_bands_data();
@@ -1313,6 +1314,40 @@ void correctness_test::jpeg_band_retry()
     QCOMPARE(file.pos(), 0);
 }
 #endif
+
+void correctness_test::preview_does_not_complete_request()
+{
+    waterfall_scene scene;
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    scene.add_images({{"strip.jpg", {384, 18432}}});
+    scene.layout_models(212);
+    QTRY_COMPARE(scene.sceneRect().width(), 212);
+    const QRectF viewport(0, 4300, 212, 300);
+    scene.update_viewport(viewport);
+    const auto task = requests.last().first().value<QList<load_task>>().first();
+    const auto* item = dynamic_cast<waterfall_item*>(scene.itemAt(viewport.center(), QTransform()));
+    QVERIFY(item);
+    QImage draft(48, 128, QImage::Format_RGB32);
+    draft.fill(Qt::red);
+    scene.on_preview(task, draft);
+    QCOMPARE(item->state(), waterfall_item::load_state::loading);
+    QVERIFY(item->displayed_region().isEmpty());
+    const auto center = [&]()
+    {
+        QImage frame(212, 300, QImage::Format_RGB32);
+        QPainter painter(&frame);
+        scene.render(&painter, frame.rect(), viewport);
+        return frame.pixelColor(106, 150);
+    };
+    QCOMPARE(center(), QColor(Qt::red));
+    QImage final(192, task.clip.height() / 2, QImage::Format_RGB32);
+    final.fill(Qt::green);
+    scene.on_image_loaded(task.id, task.path, final, task.session_id, image_loader::thumbnail_source::decoded, {}, task.clip);
+    scene.on_preview(task, draft);
+    QCOMPARE(item->state(), waterfall_item::load_state::ready);
+    QVERIFY(item->preview_region().isEmpty());
+    QCOMPARE(center(), QColor(Qt::green));
+}
 
 void correctness_test::jump_replaces_pending_band()
 {

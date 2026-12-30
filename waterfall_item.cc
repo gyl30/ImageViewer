@@ -39,6 +39,7 @@ void waterfall_item::bind_model(const layout_model& model, int index, const QStr
     {
         setPixmap(get_placeholder());
         bands_.clear();
+        preview_ = {};
         clip_ = {};
         state_ = request_id == 0 ? load_state::empty : load_state::loading;
     }
@@ -61,6 +62,7 @@ void waterfall_item::bind_model(const layout_model& model, int index, const QStr
 bool waterfall_item::cancel_outside(const QRect& visible)
 {
     if (requested_region_.isEmpty() || visible.isEmpty() || requested_region_.intersects(visible)) { return false; }
+    preview_ = {};
     current_request_id_ = 0;
     requested_region_ = {};
     state_ = state_ == load_state::refreshing ? load_state::ready : load_state::empty;
@@ -70,6 +72,7 @@ bool waterfall_item::cancel_outside(const QRect& visible)
 QRect waterfall_item::start_request(quint64 id, int width, QRect region)
 {
     // 保留整个请求范围用于跳屏取消。仅一端缺行时只解码相邻的新段。
+    preview_ = {};
     requested_region_ = region;
     request_time_.start();
     if (state_ == load_state::ready && width == requested_width_ && version_.bytes >= 0 &&
@@ -89,6 +92,7 @@ void waterfall_item::reset()
     index_ = -1;
     path_.clear();
     original_size_ = QSize();
+    preview_ = {};
     current_request_id_ = 0;
     decode_ms_ = 0;
     requested_width_ = 0;
@@ -113,8 +117,16 @@ gallery_thumbnail waterfall_item::thumbnail(image_version version) const
     return {pixmap(), original_size_};
 }
 
+void waterfall_item::set_preview(QRect clip, const QPixmap& pixmap)
+{
+    if (clip.isEmpty() || pixmap.isNull() || !requested_region_.contains(clip)) { return; }
+    preview_ = {clip, pixmap};
+    update();
+}
+
 void waterfall_item::set_pixmap_safe(const QPixmap& pixmap, image_version version, QRect clip)
 {
+    preview_ = {};
     const auto requested = std::exchange(requested_region_, {});
     state_ = pixmap.isNull() && (state_ != load_state::refreshing || !clip_.isEmpty()) ? load_state::failed : load_state::ready;
     if (pixmap.isNull())
@@ -147,8 +159,8 @@ void waterfall_item::set_pixmap_safe(const QPixmap& pixmap, image_version versio
 qint64 waterfall_item::displayed_bytes() const
 {
     const auto bytes = [](const QPixmap& p) { return qint64{p.width()} * p.height() * p.depth() / 8; };
-    if (bands_.isEmpty()) { return bytes(pixmap()); }
-    qint64 total = 0;
+    qint64 total = bytes(preview_.pixels);
+    if (bands_.isEmpty()) { return total + bytes(pixmap()); }
     for (const auto& part : bands_) { total += bytes(part.pixels); }
     return total;
 }
@@ -204,17 +216,19 @@ void waterfall_item::paint(QPainter* painter, const QStyleOptionGraphicsItem* op
     painter->setRenderHint(QPainter::SmoothPixmapTransform, transformationMode() == Qt::SmoothTransformation);
     painter->setClipPath(clip);
     const bool loaded = state_ == load_state::ready || state_ == load_state::refreshing;
-    if (loaded && !clip_.isEmpty())
+    if ((loaded && !clip_.isEmpty()) || !preview_.rows.isEmpty())
     {
         painter->fillRect(bounds, palette.alternateBase());
         const qreal ratio = bounds.width() / original_size_.width();
         // 各段共用原图坐标系，避免累计舍入误差或重复缩放旧像素。
         painter->setRenderHint(QPainter::Antialiasing, false);
-        for (const auto& part : bands_)
+        const auto draw = [&](const band& part)
         {
             const QRectF dest(0, part.rows.y() * ratio, bounds.width(), part.rows.height() * ratio);
             painter->drawPixmap(dest, part.pixels, part.pixels.rect());
-        }
+        };
+        if (!preview_.rows.isEmpty()) { draw(preview_); }
+        for (const auto& part : bands_) { draw(part); }
     }
     else if (loaded)
     {

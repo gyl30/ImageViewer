@@ -26,6 +26,8 @@ class waterfall_item : public QGraphicsPixmapItem
     [[nodiscard]] QSize get_original_size() const { return original_size_; }
     [[nodiscard]] quint64 get_request_id() const { return current_request_id_; }
     [[nodiscard]] load_state state() const { return state_; }
+    void set_preview(QRect clip, const QPixmap& pixmap);
+    [[nodiscard]] QRect preview_region() const { return preview_.rows; }
     void set_pixmap_safe(const QPixmap& pixmap, image_version version = {}, QRect clip = {});
     [[nodiscard]] qint64 displayed_bytes() const;
     [[nodiscard]] QRect displayed_region() const { return clip_; }
@@ -52,6 +54,7 @@ class waterfall_item : public QGraphicsPixmapItem
         QPixmap pixels;
     };
     QList<band> bands_;
+    band preview_;
     QRect clip_;
     QRect requested_region_;
     QElapsedTimer request_time_;

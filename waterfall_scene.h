@@ -62,6 +62,7 @@ class waterfall_scene : public QGraphicsScene
     void request_sort(int mode, bool descending);
 
    public slots:
+    void on_preview(const load_task& task, const QImage& image);
     void on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id,
                          image_loader::thumbnail_source source = image_loader::thumbnail_source::decoded,
                          image_version version = {}, QRect clip = {});

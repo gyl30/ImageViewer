@@ -75,8 +75,12 @@ qint64 estimate_decode_bytes(const load_task& task, const image_header& header)
 }
 
 QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_file& file, const load_task& task,
-                        image_version version, thumbnail_pass pass, const std::atomic_bool& interrupted, thumbnail_timing& timing)
+                        image_version version, thumbnail_pass pass, const std::atomic_bool& interrupted, thumbnail_timing& timing,
+                        const std::function<void(const QImage&)>& preview)
 {
+#ifndef IMAGEVIEWER_JPEG_BANDS
+    Q_UNUSED(preview);
+#endif
     reader.setAutoTransform(true);
 
     if (!fits_decode_budget(reader, reader.size()))
@@ -137,7 +141,7 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
         if (layout && (layout->sequential || layout->progressive_height_offset >= 0))
         {
             image = pass == thumbnail_pass::stream
-                        ? pipeline.spectral.read(file, task, version, layout->spectral_scan)
+                        ? pipeline.spectral.read(file, task, version, layout->spectral_scan, preview)
                         : pipeline.bands.read(file, task, version, *layout);
             if (!image.isNull() && !interrupted)
             {

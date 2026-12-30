@@ -40,6 +40,7 @@ class image_loader : public QObject
 
    signals:
     void stage_sample(QString stage, qint64 nanoseconds);
+    void thumbnail_preview(const load_task& task, const QImage& image);
     void thumbnail_started(quint64 id, int session_id);
     void thumbnail_loaded(quint64 id, QString path, QImage image, int session_id, thumbnail_source source,
                           image_version version = {}, QRect clip = {});

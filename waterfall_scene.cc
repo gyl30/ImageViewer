@@ -793,6 +793,19 @@ void waterfall_scene::recycle_item(waterfall_item* item)
     pool_.push(item);
 }
 
+void waterfall_scene::on_preview(const load_task& task, const QImage& image)
+{
+    if (task.session_id != current_session_id_) { return; }
+    for (auto* item : std::as_const(active_items_))
+    {
+        if (item->get_request_id() == task.id && item->get_path() == task.path)
+        {
+            item->set_preview(task.clip, QPixmap::fromImage(image));
+            return;
+        }
+    }
+}
+
 void waterfall_scene::on_image_loaded(quint64 id, const QString& path, const QImage& image, int session_id,
                                       image_loader::thumbnail_source source, image_version version, QRect clip)
 {
