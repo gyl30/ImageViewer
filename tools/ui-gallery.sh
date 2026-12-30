@@ -115,11 +115,11 @@ convert -size 1600x1800 gradient:red-blue "$work/grad.bmp"
 "$binary" "$work/grad.bmp" &
 app=$!
 wait_for focused 'Viewer - grad.bmp (1600x1800) [1/1]'
-preview=$(xdotool getwindowfocus)
-xdotool windowsize "$preview" 1200 800 windowmove "$preview" 30 40
-xdotool mousemove --window "$preview" 350 233
+window=$(xdotool getwindowfocus)
+xdotool windowsize "$window" 1200 800 windowmove "$window" 30 40
+xdotool mousemove --window "$window" 350 233
 center_color() {
-    import -window "$preview" -crop "1x1+${3:-600}+408" -depth 8 rgb:- | python3 -c '
+    import -window "$window" -crop "1x1+${3:-600}+408" -depth 8 rgb:- | python3 -c '
 import sys
 r, g, b = sys.stdin.buffer.read()
 if g != 0 or abs(r + b - 255) > 2 or abs(r - int(sys.argv[1])) > int(sys.argv[2]):
@@ -141,10 +141,10 @@ check_key ctrl+0 127 2
 check_key equal 138 2
 check_key ctrl+1 127 2
 check_key Next 50 3
-xdotool windowsize "$preview" 1000 800
+xdotool windowsize "$window" 1000 800
 wait_for center_color 127 2 500
 xdotool key ctrl+r
-xdotool mousemove --window "$preview" 500 408
+xdotool mousemove --window "$window" 500 408
 sleep 0.5
 xdotool click 7
 wait_for center_color 144 10 500
@@ -153,6 +153,23 @@ wait_for center_color 128 2 500
 echo "预览滚动、调整窗口和缩放通过 $binary"
 xdotool key Escape
 wait_for focused ImageViewer
+xdotool key alt+F4
+wait "$app"
+app=
+
+mkdir "$work/tall"
+convert -size 200x4000 xc:red xc:blue -append "$work/tall/long.bmp"
+"$binary" "$work/tall" &
+app=$!
+wait_for focused ImageViewer
+window=$(xdotool getwindowfocus)
+xdotool windowsize "$window" 1280 800
+wait_for center_color 255 2 110
+xdotool key --repeat 12 --delay 70 Next
+wait_for center_color 0 2 110
+xdotool key Home
+wait_for center_color 255 2 110
+echo "长图首尾显示通过 $binary"
 xdotool key alt+F4
 wait "$app"
 app=
