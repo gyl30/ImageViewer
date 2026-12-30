@@ -178,6 +178,7 @@ class correctness_test : public QObject
     void jpeg_band_pixels_data();
     void jpeg_band_pixels();
     void jpeg_band_retry();
+    void scrolling_retains_adjacent_rows();
 #endif
     void jump_replaces_pending_band();
     void gallery_bands_data();
@@ -1219,6 +1220,55 @@ void correctness_test::jpeg_band_pixels()
         const auto image = result[2].value<QImage>();
         QCOMPARE(image, full.copy(0, top / divisor, target.width(), rows.height() / divisor));
     }
+}
+
+void correctness_test::scrolling_retains_adjacent_rows()
+{
+    QGraphicsScene scene;
+    waterfall_item item;
+    scene.addItem(&item);
+    const QSize size(731, 12000);
+    const int width = 241;
+    item.bind_model({size, QRectF(0, 0, width, 3956)}, 0, "strip.jpg", width, 0);
+    const auto rows = [&](int y, int height) { return QRect(0, y, size.width(), height); };
+    image_version version{4000, 1, 0};
+    const auto deliver = [&](QRect clip, QColor color)
+    {
+        QPixmap pixels(width, qRound(clip.height() * qreal(width) / size.width()));
+        pixels.fill(color);
+        item.set_pixmap_safe(pixels, version, clip);
+    };
+
+    QCOMPARE(item.start_request(1, width, rows(0, 2048)), rows(0, 2048));
+    deliver(rows(0, 2048), Qt::red);
+    QCOMPARE(item.start_request(2, width, rows(1024, 2048)), rows(2048, 1024));
+    deliver(rows(2048, 1024), Qt::green);
+    QCOMPARE(item.start_request(3, width, rows(2048, 2048)), rows(3072, 1024));
+    deliver(rows(3072, 1024), Qt::blue);
+    QCOMPARE(item.displayed_region(), rows(2048, 2048));
+    QCOMPARE(item.start_request(4, width, rows(1024, 2048)), rows(1024, 1024));
+    deliver(rows(1024, 1024), Qt::red);
+    QCOMPARE(item.displayed_region(), rows(1024, 2048));
+
+    // 非整数缩放下，拼接处也只能看到相邻两段的像素。
+    QImage rendered(width, 120, QImage::Format_RGB32);
+    rendered.fill(Qt::black);
+    QPainter painter(&rendered);
+    scene.render(&painter, rendered.rect(), QRectF(0, 615, width, 120));
+    painter.end();
+    QCOMPARE(rendered.pixelColor(120, 0), QColor(Qt::red));
+    QCOMPARE(rendered.pixelColor(120, 119), QColor(Qt::green));
+    for (int y = 0; y < rendered.height(); ++y)
+    {
+        const auto color = rendered.pixelColor(120, y);
+        QVERIFY(color == Qt::red || color == Qt::green);
+    }
+
+    QCOMPARE(item.start_request(5, width, rows(2048, 2048)), rows(3072, 1024));
+    ++version.seconds;
+    deliver(rows(3072, 1024), Qt::blue);
+    QCOMPARE(item.displayed_region(), rows(3072, 1024));
+    QCOMPARE(item.start_request(6, width * 2, rows(2048, 2048)), rows(2048, 2048));
 }
 
 void correctness_test::jpeg_band_retry()

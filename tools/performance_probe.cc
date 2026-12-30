@@ -383,8 +383,7 @@ class performance_probe : public QObject
         qint64 pixel_bytes = 0;
         for (auto* item : scene->active_items_)
         {
-            const auto pixmap = item->pixmap();
-            pixel_bytes += static_cast<qint64>(pixmap.width()) * pixmap.height() * pixmap.depth() / 8;
+            pixel_bytes += item->displayed_bytes();
         }
         row["active_pixmap_logical_bytes"] = pixel_bytes;
         {

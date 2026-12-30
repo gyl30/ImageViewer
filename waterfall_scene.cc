@@ -642,7 +642,7 @@ static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, Q
     // 连续阅读越过首段时转为整图，避免每隔一屏就从头解码。跨段跳转仍按需读取。
     if (!incremental && !previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
     // 首段优先填满各列，继续滚动时再加大前方的预读范围。
-    const bool first = previous.isEmpty() && viewport.top() <= model.layout_rect.top();
+    const bool first = viewport.top() <= model.layout_rect.top();
     auto area = incremental ? source_rows(model, viewport, 0.20, first ? 0.28 : 0.68) : source_rows(model, viewport, 1, 3);
     if (area.isEmpty() || area.height() == model.original_size.height()) { return {}; }
     // 对齐到 JPEG 宏块边界，避免因起点不同而丢掉缩小解码。
@@ -723,8 +723,8 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
         const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
         const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region());
-        item->start_request(id, column, region);
-        tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size, region});
+        const auto missing = item->start_request(id, column, region);
+        tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size, missing});
         priority.append(id);
     }
     if (!tasks.isEmpty())
