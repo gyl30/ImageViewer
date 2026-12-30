@@ -1,3 +1,4 @@
+#include <QElapsedTimer>
 #include <QScrollBar>
 #include <QScreen>
 #include <QResizeEvent>
@@ -42,6 +43,14 @@ bool waterfall_view::event(QEvent* event)
         schedule_viewport_update();
     }
     return result;
+}
+
+void waterfall_view::paintEvent(QPaintEvent* event)
+{
+    QElapsedTimer timer;
+    timer.start();
+    QGraphicsView::paintEvent(event);
+    emit painted(timer.nsecsElapsed());
 }
 
 void waterfall_view::resizeEvent(QResizeEvent* event)

@@ -15,10 +15,12 @@ class waterfall_view : public QGraphicsView
     void check_visible_area();
 
    signals:
+    void painted(qint64 elapsed_ns);
     void view_resized(int new_width);
 
    protected:
     bool event(QEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void scrollContentsBy(int dx, int dy) override;
 

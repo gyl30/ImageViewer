@@ -37,6 +37,7 @@ class image_loader : public QObject
     void clear_cache();
 
    signals:
+    void stage_sample(QString stage, qint64 nanoseconds);
     void thumbnail_started(quint64 id, int session_id);
     void thumbnail_loaded(quint64 id, QString path, QImage image, int session_id, thumbnail_source source, image_version version = {});
 
@@ -50,6 +51,8 @@ class image_loader : public QObject
         quint64 cache_generation = 0;
         bool cancelled = false;
         int bypasses = 0;
+        QElapsedTimer waiting;
+        qint64 queue_ns = 0;
         std::shared_ptr<std::atomic_bool> interrupted;
     };
 

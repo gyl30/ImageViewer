@@ -136,6 +136,19 @@ class performance_probe : public QObject
     {
         timer_.start();
         window_.view_->viewport()->installEventFilter(this);
+        QObject::connect(window_.image_loader_, &image_loader::stage_sample, this, [this](const QString& stage, qint64 ns)
+        {
+            QMutexLocker lock(&timing_mutex_);
+            stages_[stage].add(ns);
+        }, Qt::DirectConnection);
+        QObject::connect(window_.view_, &waterfall_view::painted, this, [this](qint64 ns)
+        {
+            QMutexLocker lock(&timing_mutex_);
+            stages_["view_paint"].add(ns);
+            const auto now = clock_ns();
+            for (const auto submitted : painting_) { stages_["submit_to_painted"].add(now - submitted); }
+            painting_.clear();
+        });
         // 先记录提交，再调用原有槽；避免很快的缓存命中先于探针记时。
         QObject::disconnect(window_.scene_, &waterfall_scene::request_load_batch,
                             window_.image_loader_, &image_loader::request_thumbnails);
@@ -926,6 +939,7 @@ class performance_probe : public QObject
                 {
                     continue;
                 }
+                painting_.append(it->submitted);
                 paint_latency_.add(now - it->ready);
                 visible_latency_.add(now - it->submitted);
                 display_pending_.erase(it);
@@ -938,7 +952,9 @@ class performance_probe : public QObject
     QJsonObject latency_json()
     {
         QMutexLocker lock(&timing_mutex_);
-        return {{"queue", queue_latency_.json()}, {"worker_to_callback", ready_latency_.json()},
+        QJsonObject stages;
+        for (auto it = stages_.cbegin(); it != stages_.cend(); ++it) { stages[it.key()] = it->json(); }
+        return {{"stages", stages}, {"queue", queue_latency_.json()}, {"worker_to_callback", ready_latency_.json()},
                 {"submit_to_callback", callback_latency_.json()}, {"callback_to_paint", paint_latency_.json()},
                 {"submit_to_paint", visible_latency_.json()}, {"gui_timer_delay", heartbeat_delay_.json()},
                 {"pending_tasks", pending_.size() - cancelled_count_}, {"pending_paint", display_pending_.size()}};
@@ -976,6 +992,8 @@ class performance_probe : public QObject
     qsizetype cancelled_count_ = 0;
     QHash<QPair<int, quint64>, paint_timing> display_pending_;
     QMutex timing_mutex_;
+    QHash<QString, latency_stats> stages_;
+    QList<qint64> painting_;
     latency_stats queue_latency_, ready_latency_, callback_latency_, paint_latency_, visible_latency_, heartbeat_delay_;
     std::array<int, 4> source_counts_{};
     QTimer heartbeat_;
