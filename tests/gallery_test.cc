@@ -128,6 +128,8 @@ class gallery_test : public QObject
     void saved_sizes_merge_between_instances();
     void saved_sizes_merge_small_changes();
     void scroll_burst_loads_only_final_viewport();
+    void page_prefetch_waits_for_visible_cards();
+    void page_bands_cover_the_reading_direction();
     void context_menu_keeps_path_data();
     void context_menu_keeps_path();
     void content_near_viewport_height_is_stable();
@@ -803,6 +805,104 @@ void gallery_test::scroll_burst_loads_only_final_viewport()
         QVERIFY(card->sceneBoundingRect().intersects(visible_rect(view)));
     }
     QVERIFY(cards.isEmpty());
+}
+
+void gallery_test::page_prefetch_waits_for_visible_cards()
+{
+    waterfall_scene scene;
+    QGraphicsView view(&scene);
+    view.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    view.resize(400, 580);
+    view.show();
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    QList<image_meta> images;
+    for (int i = 0; i < 80; ++i) { images.append({image_path(i), QSize(400, 100)}); }
+    scene.add_images(images);
+    scene.layout_models(view.viewport()->width());
+    auto* bar = view.verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 6 * view.height());
+    const int page = view.viewport()->height();
+    bar->setValue(0);
+    scene.update_viewport(visible_rect(view));
+    for (const auto& task : all_tasks(requests)) { finish_task(scene, task, task.target_size); }
+    requests.clear();
+    bar->setValue(page);
+    scene.update_viewport(visible_rect(view));
+    const auto visible = all_tasks(requests);
+    QVERIFY(visible.size() > 2);
+    requests.clear();
+    for (const auto& task : visible)
+    {
+        QVERIFY(requests.isEmpty());
+        finish_task(scene, task, task.target_size);
+    }
+
+    const auto ahead = all_tasks(requests);
+    QCOMPARE(ahead.size(), 2);
+    const auto cards = visible_cards(scene);
+    for (const auto& task : ahead) { QVERIFY(!cards.contains(task.path)); }
+    QSignalSpy cancelled(&scene, &waterfall_scene::request_cancel_batch);
+    requests.clear();
+    bar->setValue(2 * page);
+    scene.update_viewport(visible_rect(view));
+    const auto next = all_tasks(requests);
+    for (const auto& task : ahead)
+    {
+        QVERIFY(std::any_of(next.cbegin(), next.cend(), [&](const load_task& current)
+        {
+            return current.path == task.path && current.target_size == task.target_size && current.id != task.id;
+        }));
+        finish_task(scene, task, task.target_size);
+        const auto* card = visible_cards(scene).value(task.path);
+        QVERIFY(card);
+        QCOMPARE(card->state(), waterfall_item::load_state::loading);
+    }
+    for (const auto& task : next) { finish_task(scene, task, task.target_size); }
+    QVERIFY(!requests.isEmpty());
+    const auto pending = requests.last().first().value<QList<load_task>>();
+    QCOMPARE(pending.size(), 2);
+    cancelled.clear();
+    requests.clear();
+    bar->setValue(5 * page);
+    scene.update_viewport(visible_rect(view));
+    QCOMPARE(cancelled.size(), 1);
+    const auto paths = cancelled.first().first().toStringList();
+    for (const auto& task : pending) { QVERIFY(paths.contains(task.path)); }
+    const auto jumped = all_tasks(requests);
+    requests.clear();
+    for (const auto& task : jumped) { finish_task(scene, task, task.target_size); }
+    QVERIFY(requests.isEmpty());
+}
+
+void gallery_test::page_bands_cover_the_reading_direction()
+{
+    waterfall_scene scene;
+    if (!use_band_reader({384, 18432})) { QSKIP("当前构建未启用 JPEG 分段读取"); }
+    scene.add_images({{"strip.jpg", {384, 18432}}});
+    scene.layout_models(212);
+    QTRY_COMPARE(scene.sceneRect().width(), 212);
+    QSignalSpy requests(&scene, &waterfall_scene::request_load_batch);
+    const auto read_page = [&](int page)
+    {
+        scene.update_viewport({0, 10.0 + page * 400, 212, 400});
+        const auto tasks = all_tasks(requests);
+        requests.clear();
+        for (const auto& task : tasks)
+        {
+            QImage band(192, task.clip.height() / 2, QImage::Format_RGB32);
+            band.fill(Qt::green);
+            scene.on_image_loaded(task.id, task.path, band, task.session_id,
+                                  image_loader::thumbnail_source::decoded, {1, 0, 0}, task.clip);
+        }
+    };
+    read_page(0);
+    read_page(1);
+    const auto* card = visible_cards(scene).value("strip.jpg");
+    QVERIFY(card);
+    QVERIFY(card->displayed_region().contains(QRect(0, 800, 384, 1600)));
+    read_page(6);
+    read_page(5);
+    QVERIFY(card->displayed_region().contains(QRect(0, 3200, 384, 1600)));
 }
 
 void gallery_test::context_menu_keeps_path_data()

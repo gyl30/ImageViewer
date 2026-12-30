@@ -80,6 +80,7 @@ class waterfall_scene : public QGraphicsScene
     [[nodiscard]] int neighbor_index(int from, direction towards) const;
     waterfall_item* obtain_item();
     void recycle_item(waterfall_item* item);
+    void prefetch_next_page(qreal dpr);
     void request_visible_images(const QRectF& visible_rect, request_mode mode);
 
    private:
@@ -104,6 +105,8 @@ class waterfall_scene : public QGraphicsScene
     QRectF previous_viewport_;
     QElapsedTimer motion_clock_;
     qreal screens_per_ms_ = 0;
+    int page_direction_ = 0;
+    QStringList prefetch_paths_;
 
     QFutureWatcher<layout_result> layout_watcher_;
     bool is_laying_out_ = false;

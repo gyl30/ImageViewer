@@ -137,6 +137,9 @@ void waterfall_scene::clear_items()
 {
     emit request_cancel_all();
     motion_clock_.invalidate();
+    previous_viewport_ = {};
+    page_direction_ = 0;
+    prefetch_paths_.clear();
     screens_per_ms_ = 0;
     current_session_id_++;
     layout_generation_++;
@@ -562,7 +565,10 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
 
     const auto delta = visible_rect.top() - previous_viewport_.top();
     const auto elapsed = motion_clock_.isValid() ? motion_clock_.elapsed() : 0;
-    const bool continuous = previous_viewport_.size() == visible_rect.size() && std::abs(delta) < visible_rect.height();
+    const bool same_size = previous_viewport_.size() == visible_rect.size();
+    const bool continuous = same_size && std::abs(delta) < visible_rect.height();
+    const bool full_page = same_size && visible_rect.height() > 0 && std::abs(delta) == visible_rect.height();
+    page_direction_ = full_page ? (delta < 0 ? -1 : 1) : 0;
     screens_per_ms_ = continuous && elapsed > 0 && elapsed < 200 ? delta / (elapsed * visible_rect.height()) : 0;
     motion_clock_.start();
     previous_viewport_ = visible_rect;
@@ -585,7 +591,7 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
     }
 
     QSet<int> needed_indices;
-    QList<QString> paths_to_cancel;
+    auto paths_to_cancel = std::exchange(prefetch_paths_, {});
 
     for (int i = start_idx; i < end_idx; ++i)
     {
@@ -652,7 +658,7 @@ static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, Q
     if (!incremental && !previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
     // 首段优先填满各列，继续滚动时再加大前方的预读范围。
     const bool first = viewport.top() <= model.layout_rect.top();
-    const auto ahead = first ? 0.28 : 0.68;
+    const auto ahead = std::max(std::abs(lead), first ? 0.28 : 0.68);
     auto area = incremental ? source_rows(model, viewport, lead < 0 ? ahead : 0.20, lead < 0 ? 0.20 : ahead)
                             : source_rows(model, viewport, 1, 3);
     if (area.isEmpty() || area.height() == model.original_size.height()) { return {}; }
@@ -663,14 +669,44 @@ static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, Q
     return area;
 }
 
+static int thumbnail_width(const layout_model& model, qreal dpr)
+{
+    return std::max(1, qRound(model.layout_rect.width() * dpr));
+}
+
+static QSize thumbnail_size(const layout_model& model, int column)
+{
+    const int original_width = std::max(1, model.original_size.width());
+    const int width = std::min(column, original_width);
+    const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
+    return QSize(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
+}
+
+void waterfall_scene::prefetch_next_page(qreal dpr)
+{
+    if (!page_direction_ || !prefetch_paths_.isEmpty()) { return; }
+    const auto next = previous_viewport_.translated(0, page_direction_ * previous_viewport_.height());
+    const auto end = item_bottom_index_.begin() + last_layout_index_;
+    const auto first = std::upper_bound(item_bottom_index_.begin(), end, next.top());
+    // 只预热缓存，不创建屏外卡片。改变方向或跳页时与移出视口的请求一起取消。
+    QList<load_task> tasks;
+    for (int i = int(first - item_bottom_index_.begin()); i < int(last_layout_index_) && tasks.size() < 2; ++i)
+    {
+        const auto& model = all_models_[i];
+        if (model.layout_rect.top() >= next.bottom()) { break; }
+        if (active_items_.contains(i) || !model.layout_rect.intersects(next)) { continue; }
+        const auto size = thumbnail_size(model, thumbnail_width(model, dpr));
+        const auto region = thumbnail_band(model, next, size, {}, page_direction_);
+        tasks.append({++request_counter_, image_paths_.at(i), size, current_session_id_, model.original_size, region});
+        prefetch_paths_.append(image_paths_.at(i));
+    }
+    if (!tasks.isEmpty()) { emit request_load_batch(tasks); }
+}
+
 void waterfall_scene::request_visible_images(const QRectF& visible_rect, request_mode mode)
 {
     int available = kMaxThumbnailTasks;
     const qreal dpr = views().isEmpty() ? 1.0 : views().first()->devicePixelRatioF();
-    const auto needed_width = [&](int index)
-    {
-        return std::max(1, qRound(all_models_[index].layout_rect.width() * dpr));
-    };
     std::vector<int> pending;
     for (auto it = active_items_.begin(); it != active_items_.end(); ++it)
     {
@@ -685,11 +721,14 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const auto& model = all_models_[it.key()];
         if (!model.layout_rect.intersects(visible_rect) || state == waterfall_item::load_state::failed) { continue; }
         // 比较请求宽度，避免解码器返回偏小的图片时重复加载。
-        const bool enlarge = needed_width(it.key()) > item->requested_width() * kThumbnailRefreshRatio &&
+        const bool enlarge = thumbnail_width(model, dpr) > item->requested_width() * kThumbnailRefreshRatio &&
                              item->pixmap().width() < model.original_size.width();
         const auto region = item->displayed_region();
-        const auto margin = use_band_reader(model.original_size) ? 0.08 : 0.5;
-        const auto lead = std::clamp(screens_per_ms_ * item->decode_ms(), -0.20, 0.20);
+        const bool incremental = use_band_reader(model.original_size);
+        const auto margin = incremental ? 0.08 : 0.5;
+        // 整页阅读时让下一屏也落在已解码的行内，跳转和连续滚动仍按原来的小范围预读。
+        const auto lead = page_direction_ && incremental ? qreal(page_direction_) :
+            std::clamp(screens_per_ms_ * item->decode_ms(), -0.20, 0.20);
         const bool near_edge = !region.isEmpty() && !region.contains(
             source_rows(model, visible_rect, std::max(margin, -lead), std::max(margin, lead)));
         if (state == waterfall_item::load_state::empty || enlarge || near_edge)
@@ -697,10 +736,12 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
             pending.push_back(it.key());
         }
     }
-    if (pending.empty() || (available <= 0 && mode == request_mode::replenish))
+    if (pending.empty())
     {
+        if (available == kMaxThumbnailTasks && visible_rect == previous_viewport_) { prefetch_next_page(dpr); }
         return;
     }
+    if (available <= 0 && mode == request_mode::replenish) { return; }
     // 整屏都是长图时，先启动像素较多的列，避免最大的任务最后才开始。
     const bool all_long = std::all_of(pending.cbegin(), pending.cend(), [&](int index)
     {
@@ -744,12 +785,10 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         --available;
         const auto& model = all_models_[index];
         const quint64 id = ++request_counter_;
-        const int column = needed_width(index);
-        const int original_width = std::max(1, model.original_size.width());
-        const int width = std::min(column, original_width);
-        const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
-        const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
-        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region(), screens_per_ms_);
+        const int column = thumbnail_width(model, dpr);
+        const auto size = thumbnail_size(model, column);
+        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region(),
+                                           page_direction_ ? page_direction_ : screens_per_ms_);
         const auto missing = item->start_request(id, column, region);
         tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size, missing});
         priority.append(id);
