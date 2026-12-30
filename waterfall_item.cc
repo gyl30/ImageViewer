@@ -71,6 +71,7 @@ QRect waterfall_item::start_request(quint64 id, int width, QRect region)
 {
     // 保留整个请求范围用于跳屏取消。仅一端缺行时只解码相邻的新段。
     requested_region_ = region;
+    request_time_.start();
     if (state_ == load_state::ready && width == requested_width_ && version_.bytes >= 0 &&
         use_band_reader(original_size_) && clip_.intersects(region) && !region.contains(clip_))
     {
@@ -89,6 +90,7 @@ void waterfall_item::reset()
     path_.clear();
     original_size_ = QSize();
     current_request_id_ = 0;
+    decode_ms_ = 0;
     requested_width_ = 0;
     requested_region_ = {};
     bands_.clear();

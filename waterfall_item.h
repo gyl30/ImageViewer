@@ -2,6 +2,7 @@
 #define WATERFALL_ITEM_H
 
 #include <QSize>
+#include <QElapsedTimer>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsSceneHoverEvent>
 #include "common_types.h"
@@ -15,6 +16,8 @@ class waterfall_item : public QGraphicsPixmapItem
     void bind_model(const layout_model& model, int index, const QString& path, int display_width, quint64 request_id);
     void reset();
     [[nodiscard]] QRect start_request(quint64 id, int width, QRect region);
+    void record_decode_time() { if (request_time_.isValid()) { decode_ms_ = request_time_.elapsed(); } }
+    [[nodiscard]] qint64 decode_ms() const { return decode_ms_; }
     bool cancel_outside(const QRect& visible);
     [[nodiscard]] int requested_width() const { return requested_width_; }
 
@@ -51,6 +54,8 @@ class waterfall_item : public QGraphicsPixmapItem
     QList<band> bands_;
     QRect clip_;
     QRect requested_region_;
+    QElapsedTimer request_time_;
+    qint64 decode_ms_ = 0;
     int target_width_ = 0;
     int target_height_ = 0;
     quint64 current_request_id_ = 0;

@@ -263,11 +263,13 @@ bool image_loader::has_decode_budget(qint64 cost) const
         if (job.cost >= kExclusiveDecodeBytes) { ++oversized; }
         else { regular += job.cost; }
     }
-    auto retained = pipeline_->preview_bytes();
+    // 待写任务通常与内存缓存共享图像，按两者较大的占用预留空间。
+    const auto pixels = std::max<qint64>(cache_.totalCost(), disk_cache_.pending_bytes());
+    auto retained = pipeline_->preview_bytes() + pixels;
 #ifdef IMAGEVIEWER_JPEG_BANDS
     retained += pipeline_->spectral.bytes();
 #endif
-    return oversized <= 1 && regular <= kDecodeBudgetBytes - std::min<qint64>(retained, kDecodeBudgetBytes) &&
+    return oversized <= 1 && regular + retained <= kDecodeBudgetBytes &&
            regular + oversized * kExclusiveDecodeBytes + retained <= decode_budget_;
 }
 
@@ -305,9 +307,9 @@ void image_loader::load_next()
         }
         const auto& task = job.task;
         const bool decode = !job.cache_key.isEmpty() && !cache_.contains(job.cache_key) && job.source == thumbnail_source::failed;
-        if (decode && !job.task.clip.isEmpty() && !decoding_.isEmpty() && last_band_cancel_.isValid())
+        if (decode && !job.task.clip.isEmpty() && decoding_.size() >= 2 && last_band_cancel_.isValid())
         {
-            // 连续跳屏先读一张。停下后主动恢复并行，不等第一张长图读完。
+            // 连续跳屏保留两路读取。停下后主动恢复正常并发。
             const auto remaining = resume_delay_ms_ - last_band_cancel_.elapsed();
             if (remaining > 0)
             {

@@ -1319,7 +1319,7 @@ void correctness_test::jump_replaces_pending_band()
     waterfall_scene scene;
     QSignalSpy requested(&scene, &waterfall_scene::request_load_batch);
     QSignalSpy cancelled(&scene, &waterfall_scene::request_cancel_batch);
-    scene.add_images({{"strip.jpg", {384, 12288}}});
+    scene.add_images({{"strip.jpg", {384, 18432}}});
     scene.layout_models(212);
     QTRY_COMPARE(scene.sceneRect().width(), 212);
     const auto last = [&]() { return requested.last().first().value<QList<load_task>>().first(); };
@@ -1333,6 +1333,10 @@ void correctness_test::jump_replaces_pending_band()
     QCOMPARE(requested.size(), 2);
     const auto bottom = last();
     QVERIFY(bottom.id != top.id && bottom.clip.contains(QPoint(0, 8750)));
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    QCOMPARE(bottom.clip.top() % bottom.original_size.width(), 0);
+    QCOMPARE(bottom.clip.height() % bottom.original_size.width(), 0);
+#endif
     QImage image(192, 300, QImage::Format_RGB32);
     image.fill(Qt::blue);
     scene.on_image_loaded(bottom.id, bottom.path, image, bottom.session_id, image_loader::thumbnail_source::decoded, {}, bottom.clip);
@@ -1808,6 +1812,9 @@ void correctness_test::decode_budget_tracks_available_memory()
     loader.decoding_.insert("regular", {{2, "regular.png", {80, 80}, 1}, {}, "regular", 18 * kMiB});
     QVERIFY(loader.has_decode_budget(18 * kMiB));
     QVERIFY(!loader.has_decode_budget(18 * kMiB + 1));
+    loader.cache_.insert("cached", new QImage(512, 512, QImage::Format_RGB32), kMiB);
+    QVERIFY(loader.has_decode_budget(17 * kMiB));
+    QVERIFY(!loader.has_decode_budget(17 * kMiB + 1));
 }
 
 void correctness_test::decode_budget_is_bounded()

@@ -90,6 +90,11 @@ bool thumbnail_disk_cache::try_store(const QString& path, const QImage& image, b
     return true;
 }
 
+qint64 thumbnail_disk_cache::pending_bytes() const
+{
+    return qint64{kMaxPendingKiB - budget_.available()} * 1024;
+}
+
 void thumbnail_disk_cache::trim_later()
 {
     pool_.start([this]()

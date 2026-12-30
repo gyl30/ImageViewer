@@ -100,6 +100,9 @@ class waterfall_scene : public QGraphicsScene
     bool sort_descending_ = false;
     int layout_generation_ = 0;
     quint64 request_counter_ = 0;
+    QRectF previous_viewport_;
+    QElapsedTimer motion_clock_;
+    qreal screens_per_ms_ = 0;
 
     QFutureWatcher<layout_result> layout_watcher_;
     bool is_laying_out_ = false;

@@ -136,6 +136,8 @@ waterfall_scene::~waterfall_scene()
 void waterfall_scene::clear_items()
 {
     emit request_cancel_all();
+    motion_clock_.invalidate();
+    screens_per_ms_ = 0;
     current_session_id_++;
     layout_generation_++;
 
@@ -558,6 +560,13 @@ void waterfall_scene::update_viewport(const QRectF& visible_rect)
         return;
     }
 
+    const auto delta = visible_rect.top() - previous_viewport_.top();
+    const auto elapsed = motion_clock_.isValid() ? motion_clock_.elapsed() : 0;
+    const bool continuous = previous_viewport_.size() == visible_rect.size() && std::abs(delta) < visible_rect.height();
+    screens_per_ms_ = continuous && elapsed > 0 && elapsed < 200 ? delta / (elapsed * visible_rect.height()) : 0;
+    motion_clock_.start();
+    previous_viewport_ = visible_rect;
+
     int top_y = static_cast<int>(visible_rect.top());
     int bottom_y = static_cast<int>(visible_rect.bottom());
 
@@ -635,7 +644,7 @@ static QRect source_rows(const layout_model& model, const QRectF& viewport, qrea
     return QRect(0, top, size.width(), bottom - top);
 }
 
-static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, QSize target, const QRect& previous)
+static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, QSize target, const QRect& previous, qreal lead)
 {
     const bool incremental = use_band_reader(model.original_size);
     if (target.height() < (incremental ? 2400 : 4096) || model.layout_rect.height() < 3 * viewport.height()) { return {}; }
@@ -643,11 +652,14 @@ static QRect thumbnail_band(const layout_model& model, const QRectF& viewport, Q
     if (!incremental && !previous.isEmpty() && previous.intersects(source_rows(model, viewport, 0, 0))) { return {}; }
     // 首段优先填满各列，继续滚动时再加大前方的预读范围。
     const bool first = viewport.top() <= model.layout_rect.top();
-    auto area = incremental ? source_rows(model, viewport, 0.20, first ? 0.28 : 0.68) : source_rows(model, viewport, 1, 3);
+    const auto ahead = first ? 0.28 : 0.68;
+    auto area = incremental ? source_rows(model, viewport, lead < 0 ? ahead : 0.20, lead < 0 ? 0.20 : ahead)
+                            : source_rows(model, viewport, 1, 3);
     if (area.isEmpty() || area.height() == model.original_size.height()) { return {}; }
-    // 对齐到 JPEG 宏块边界，避免因起点不同而丢掉缩小解码。
-    area.setTop(area.top() / 16 * 16);
-    area.setBottom(std::min(model.original_size.height() - 1, area.bottom() | 15));
+    // 按原图宽度划分固定单元，连续缺块合并读取。每个边界都对齐 JPEG 宏块。
+    const int block = incremental ? (std::min(model.original_size.width(), 4096) + 15) / 16 * 16 : 16;
+    area.setTop(area.top() / block * block);
+    area.setBottom(int(std::min<qint64>(model.original_size.height(), (area.bottom() / block + 1LL) * block)) - 1);
     return area;
 }
 
@@ -677,7 +689,9 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
                              item->pixmap().width() < model.original_size.width();
         const auto region = item->displayed_region();
         const auto margin = use_band_reader(model.original_size) ? 0.08 : 0.5;
-        const bool near_edge = !region.isEmpty() && !region.contains(source_rows(model, visible_rect, margin, margin));
+        const auto lead = std::clamp(screens_per_ms_ * item->decode_ms(), -0.20, 0.20);
+        const bool near_edge = !region.isEmpty() && !region.contains(
+            source_rows(model, visible_rect, std::max(margin, -lead), std::max(margin, lead)));
         if (state == waterfall_item::load_state::empty || enlarge || near_edge)
         {
             pending.push_back(it.key());
@@ -735,7 +749,7 @@ void waterfall_scene::request_visible_images(const QRectF& visible_rect, request
         const int width = std::min(column, original_width);
         const qint64 height = (qint64{width} * model.original_size.height() + original_width - 1) / original_width;
         const QSize size(width, std::clamp<qint64>(height, 1, qint64{column} * kMaxCardAspect));
-        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region());
+        const auto region = thumbnail_band(model, visible_rect, size, item->displayed_region(), screens_per_ms_);
         const auto missing = item->start_request(id, column, region);
         tasks.append({id, image_paths_.at(index), size, current_session_id_, model.original_size, missing});
         priority.append(id);
@@ -792,6 +806,7 @@ void waterfall_scene::on_image_loaded(quint64 id, const QString& path, const QIm
         waterfall_item* item = it.value();
         if (item->get_request_id() == id && item->get_path() == path)
         {
+            if (source == image_loader::thumbnail_source::decoded && !clip.isEmpty()) { item->record_decode_time(); }
             item->set_pixmap_safe(source == image_loader::thumbnail_source::failed ? QPixmap() : QPixmap::fromImage(image), version, clip);
             if (!views().isEmpty())
             {

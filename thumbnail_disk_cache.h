@@ -19,6 +19,7 @@ class thumbnail_disk_cache
     ~thumbnail_disk_cache();
 
     [[nodiscard]] bool try_store(const QString& path, const QImage& image, bool jpeg);
+    [[nodiscard]] qint64 pending_bytes() const;
     void trim_later();
     // 不得与 store 并发调用。返回后，此前提交的缩略图不会再写入。
     void clear();
