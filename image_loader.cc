@@ -1,4 +1,8 @@
-#include <cmath>
+#include "image_pipeline.h"
+#include "thumbnail_decode.h"
+#ifdef Q_OS_LINUX
+#include <time.h>
+#endif
 #include <algorithm>
 #include <QCryptographicHash>
 #include <QFile>
@@ -8,11 +12,7 @@
 #include <QStandardPaths>
 #include <QThread>
 #include "image_loader.h"
-#include "capture_info.h"
 #include "image_decode.h"
-#ifdef IMAGEVIEWER_USE_LIBDEFLATE
-#include "png_thumbnail.h"
-#endif
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -21,9 +21,15 @@ namespace
 {
 constexpr int kMaxParallelDecodes = 4;
 // 普通任务合计最多 96 MiB，另允许一张超大图。可用内存不足时两者共用缩减后的额度。
-constexpr qint64 kExclusiveDecodeBytes = 64 * 1024 * 1024;
 constexpr qint64 kDecodeBudgetBytes = 96 * 1024 * 1024;
-constexpr quint64 kPngThumbnailBytes = 32 * 1024 * 1024;
+qint64 thread_cpu_ns()
+{
+#ifdef Q_OS_LINUX
+    timespec time{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0) { return time.tv_sec * 1000000000LL + time.tv_nsec; }
+#endif
+    return -1;
+}
 
 qint64 decode_budget()
 {
@@ -102,114 +108,11 @@ QImage read_thumbnail(const QString& path, const QSize& target)
     }
     return to_display_format(reader.read());
 }
-
-// 先比较再相乘，极端尺寸不会溢出；达到独占门槛的一律按门槛计。
-qint64 bounded_decode_bytes(const QSize& size, qint64 bytes_per_pixel)
-{
-    const qint64 pixels = qint64{size.width()} * size.height();
-    return pixels >= kExclusiveDecodeBytes / bytes_per_pixel ? kExclusiveDecodeBytes : pixels * bytes_per_pixel;
 }
 
-// 估算解码期间的像素内存。无法可靠估算时按独占门槛处理，这类图片彼此不会同时解码。
-qint64 estimate_decode_bytes(const load_task& task)
-{
-    QImageReader reader(task.path);
-    const QSize size = reader.size();
-    if (size.isEmpty()) { return kExclusiveDecodeBytes; }
-    const auto format = reader.format();
-    if (format == "png")
-    {
-        const auto pixel_format = reader.imageFormat();
-        if (pixel_format == QImage::Format_Invalid) { return kExclusiveDecodeBytes; }
-        return bounded_decode_bytes(size, std::max(4, QImage::toPixelFormat(pixel_format).bitsPerPixel() / 8));
-    }
-    if (format != "jpeg" || task.target_size.isEmpty()) { return kExclusiveDecodeBytes; }
-    QSize target = task.target_size;
-    if (reader.transformation().testFlag(QImageIOHandler::TransformationRotate90)) { target.transpose(); }
-    const QSize decoded = reduced_jpeg_size(size, QSizeF(size).scaled(target, Qt::KeepAspectRatio));
-    const qint64 output = bounded_decode_bytes(decoded, 4);
-    auto* device = reader.device();
-    if (device->seek(0) && is_streaming_jpeg(*device)) { return output; }
-    // 渐进 JPEG 会缓存全图系数，每像素最多 3 个 16 位分量。
-    return std::min(kExclusiveDecodeBytes, output + bounded_decode_bytes(size, 6));
-}
-
-QImage decode_thumbnail(QImageReader& reader, const load_task& task, const std::atomic_bool& interrupted, qint64& read_ns)
-{
-    reader.setAutoTransform(true);
-
-    const QSize source_size = reader.size();
-    if (!fits_decode_budget(reader, source_size))
-    {
-        return {};
-    }
-    const auto orientation = read_orientation(reader, task.path);
-    const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
-
-    if (source_size.isValid())
-    {
-        const double estimated_mb =
-            (static_cast<double>(source_size.width()) * source_size.height() * 4.0) / (1024.0 * 1024.0);
-        const bool exceeds_allocation_limit = estimated_mb > kMaxImageAllocMB;
-
-        if (supports_scaled_size && !task.target_size.isEmpty())
-        {
-            QSize scaled_size = task.target_size;
-            if (orientation.swaps_axes)
-            {
-                scaled_size.transpose();
-            }
-            scaled_size = source_size.scaled(scaled_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)).boundedTo(source_size);
-            if (exceeds_allocation_limit)
-            {
-                const double scale_factor = std::sqrt(kMaxImageAllocMB / estimated_mb);
-                const QSize safe_size = (source_size * scale_factor).expandedTo(QSize(1, 1));
-                scaled_size = scaled_size.boundedTo(safe_size).expandedTo(QSize(1, 1));
-            }
-            reader.setScaledSize(scaled_size);
-        }
-        else if (exceeds_allocation_limit)
-        {
-            return {};
-        }
-    }
-
-#ifdef Q_OS_LINUX
-    const bool png = reader.format() == "png";
-#endif
-    QImage image;
-    QElapsedTimer read;
-    read.start();
-#ifdef IMAGEVIEWER_USE_LIBDEFLATE
-    // 需要旋转时先还原整图，保持先旋转后缩放的取样顺序。
-    if (png) { image = read_png_thumbnail(reader, orientation.correction.isIdentity() ? task.target_size : QSize(), kPngThumbnailBytes, interrupted); }
-#endif
-    if (interrupted) { return {}; }
-    if (image.isNull()) { image = reader.read(); }
-    read_ns = read.nsecsElapsed();
-    if (interrupted) { return {}; }
-    image = image.transformed(orientation.correction);
-    if (!image.isNull() && !task.target_size.isEmpty() &&
-        (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
-    {
-        // 原地预乘可省去整图副本，但缩到一半或更大时会改变 Qt 的插值结果。
-        const auto size = image.size().scaled(task.target_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
-        if (2LL * size.width() < image.width() && 2LL * size.height() < image.height())
-        {
-            if (image.format() == QImage::Format_ARGB32) { image.convertTo(QImage::Format_ARGB32_Premultiplied); }
-            else if (image.format() == QImage::Format_RGBA64) { image.convertTo(QImage::Format_RGBA64_Premultiplied); }
-        }
-        auto thumbnail = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-#ifdef Q_OS_LINUX
-        if (png) { discard_decoded_pixels(std::move(image)); }
-#endif
-        return thumbnail;
-    }
-    return image;
-}
-}
-
-image_loader::image_loader(QObject* parent) : QObject(parent), decode_pool_(this), disk_cache_dir_(thumbnail_directory()), disk_cache_(disk_cache_dir_), abort_(false)
+image_loader::image_loader(QObject* parent, std::shared_ptr<image_pipeline> pipeline)
+    : QObject(parent), pipeline_(pipeline ? std::move(pipeline) : std::make_shared<image_pipeline>()),
+      decode_pool_(this), disk_cache_dir_(thumbnail_directory()), disk_cache_(disk_cache_dir_), abort_(false)
 {
     limit_arena_retention();
     probe_pool_.setMaxThreadCount(2);
@@ -317,6 +220,7 @@ void image_loader::clear_cache()
         ++cache_generation_;
     }
 
+    pipeline_->clear();
     pending_writes_.clear();
     retry_writes_.stop();
     disk_cache_.clear();
@@ -342,8 +246,9 @@ bool image_loader::has_decode_budget(qint64 cost) const
         if (job.cost >= kExclusiveDecodeBytes) { ++oversized; }
         else { regular += job.cost; }
     }
+    const auto preview = pipeline_->preview_bytes();
     return oversized <= 1 && regular <= kDecodeBudgetBytes &&
-           regular + oversized * kExclusiveDecodeBytes <= decode_budget_;
+           regular + oversized * kExclusiveDecodeBytes <= decode_budget_ - preview;
 }
 
 void image_loader::load_next()
@@ -445,7 +350,7 @@ void image_loader::start_probe(decode_job& pending)
                 if (disk_image.isNull())
                 {
                     timer.start();
-                    job.cost = estimate_decode_bytes(job.task);
+                    job.cost = estimate_decode_bytes(job.task, pipeline_->header(job.task.path, job.version));
                     emit stage_sample(QStringLiteral("header_probe"), timer.nsecsElapsed());
                 }
                 else { job.source = thumbnail_source::disk; }
@@ -479,10 +384,11 @@ void image_loader::finish_probe(const decode_job& job, const QImage& disk_image)
 
 void image_loader::start_decode(const decode_job& job)
 {
-    decode_pool_.start([this, task = job.task, key = job.cache_key, interrupted = job.interrupted]()
+    decode_pool_.start([this, task = job.task, key = job.cache_key, version = job.version, interrupted = job.interrupted]()
     {
         QElapsedTimer timer;
         timer.start();
+        const auto cpu_start = thread_cpu_ns();
         QImage image;
         bool jpeg = false;
         image_file file(task.path, [&interrupted]() { return interrupted->load(); });
@@ -492,13 +398,17 @@ void image_loader::start_decode(const decode_job& job)
             const auto format = reader.format();
             jpeg = format == "jpeg" || format == "jpg";
             // 16 位结果在交付前转换，减少等待期间占用的内存。
-            qint64 read_ns = 0;
-            image = to_display_format(decode_thumbnail(reader, task, *interrupted, read_ns));
-            const auto total = timer.nsecsElapsed();
-            emit stage_sample(QStringLiteral("pixel_read"), read_ns);
-            emit stage_sample(QStringLiteral("decode_other"), total - read_ns);
+            thumbnail_timing timing;
+            image = to_display_format(decode_thumbnail(*pipeline_, reader, file, task, version, *interrupted, timing));
+            emit stage_sample(QStringLiteral("pixel_read"), timing.read_ns);
+            emit stage_sample(QStringLiteral("scale_convert"), timing.after_read.isValid() ? timing.after_read.nsecsElapsed() : 0);
         }
-        if (*interrupted) { emit stage_sample(QStringLiteral("interrupted_work"), timer.nsecsElapsed()); }
+        if (*interrupted)
+        {
+            emit stage_sample(QStringLiteral("interrupted_work"), timer.nsecsElapsed());
+            const auto cpu_end = thread_cpu_ns();
+            if (cpu_start >= 0 && cpu_end >= cpu_start) { emit stage_sample(QStringLiteral("interrupted_cpu"), cpu_end - cpu_start); }
+        }
         QMetaObject::invokeMethod(this, [this, key, image, jpeg]() { finish_decode(key, image, jpeg); }, Qt::QueuedConnection);
     });
 }

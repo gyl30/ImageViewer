@@ -17,6 +17,8 @@
 #include "common_types.h"
 #include "thumbnail_disk_cache.h"
 
+class image_pipeline;
+
 class image_loader : public QObject
 {
     Q_OBJECT
@@ -26,7 +28,7 @@ class image_loader : public QObject
    public:
     enum class thumbnail_source { memory, disk, decoded, failed };
     Q_ENUM(thumbnail_source)
-    explicit image_loader(QObject* parent = nullptr);
+    explicit image_loader(QObject* parent = nullptr, std::shared_ptr<image_pipeline> pipeline = {});
     ~image_loader() override;
 
    public slots:
@@ -72,6 +74,7 @@ class image_loader : public QObject
     void finish_decode(const QString& cache_key, const QImage& image, bool jpeg);
 
    private:
+    std::shared_ptr<image_pipeline> pipeline_;
     QElapsedTimer budget_age_;
     qint64 decode_budget_ = 0;
     QThreadPool probe_pool_{this};

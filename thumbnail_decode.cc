@@ -1,0 +1,111 @@
+#include "thumbnail_decode.h"
+#include "image_decode.h"
+#include <QImageReader>
+#include <cmath>
+#ifdef IMAGEVIEWER_USE_LIBDEFLATE
+#include "png_thumbnail.h"
+#endif
+
+namespace
+{
+constexpr quint64 kPngThumbnailBytes = 32 * 1024 * 1024;
+
+// 先比较再相乘，极端尺寸不会溢出；达到独占门槛的一律按门槛计。
+qint64 bounded_decode_bytes(const QSize& size, qint64 bytes_per_pixel)
+{
+    const qint64 pixels = qint64{size.width()} * size.height();
+    return pixels >= kExclusiveDecodeBytes / bytes_per_pixel ? kExclusiveDecodeBytes : pixels * bytes_per_pixel;
+}
+
+}
+
+// 无法估算的图片独占大图解码通道。
+qint64 estimate_decode_bytes(const load_task& task, const image_header& header)
+{
+    const auto size = header.size;
+    if (size.isEmpty()) { return kExclusiveDecodeBytes; }
+    if (header.pixel_bytes > 0) { return bounded_decode_bytes(size, header.pixel_bytes); }
+    if (header.format != "jpeg" || task.target_size.isEmpty()) { return kExclusiveDecodeBytes; }
+    QSize target = task.target_size;
+    if (header.orientation.swaps_axes) { target.transpose(); }
+    const QSize decoded = reduced_jpeg_size(size, QSizeF(size).scaled(target, Qt::KeepAspectRatio));
+    const qint64 output = bounded_decode_bytes(decoded, 4);
+    if (header.streaming.value_or(false)) { return output; }
+    // 渐进 JPEG 会缓存全图系数，每像素最多 3 个 16 位分量。
+    return std::min(kExclusiveDecodeBytes, output + bounded_decode_bytes(size, 6));
+}
+
+QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_file& file, const load_task& task,
+                        image_version version, const std::atomic_bool& interrupted, thumbnail_timing& timing)
+{
+    reader.setAutoTransform(true);
+
+    const QSize source_size = reader.size();
+    if (!fits_decode_budget(reader, source_size))
+    {
+        return {};
+    }
+    const auto orientation = pipeline.inspect(reader, task.path, version).orientation;
+    const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
+
+    if (source_size.isValid())
+    {
+        const double estimated_mb =
+            (static_cast<double>(source_size.width()) * source_size.height() * 4.0) / (1024.0 * 1024.0);
+        const bool exceeds_allocation_limit = estimated_mb > kMaxImageAllocMB;
+
+        if (supports_scaled_size && !task.target_size.isEmpty())
+        {
+            QSize scaled_size = task.target_size;
+            if (orientation.swaps_axes)
+            {
+                scaled_size.transpose();
+            }
+            scaled_size = source_size.scaled(scaled_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1)).boundedTo(source_size);
+            if (exceeds_allocation_limit)
+            {
+                const double scale_factor = std::sqrt(kMaxImageAllocMB / estimated_mb);
+                const QSize safe_size = (source_size * scale_factor).expandedTo(QSize(1, 1));
+                scaled_size = scaled_size.boundedTo(safe_size).expandedTo(QSize(1, 1));
+            }
+            reader.setScaledSize(scaled_size);
+        }
+        else if (exceeds_allocation_limit)
+        {
+            return {};
+        }
+    }
+
+#if defined(Q_OS_LINUX) || defined(IMAGEVIEWER_USE_LIBDEFLATE)
+    const bool png = reader.format() == "png";
+#endif
+    QImage image;
+    QElapsedTimer read;
+    read.start();
+#ifdef IMAGEVIEWER_USE_LIBDEFLATE
+    // 需要旋转时先还原整图，保持先旋转后缩放的取样顺序。
+    if (png) { image = read_png_thumbnail(reader, orientation.correction.isIdentity() ? task.target_size : QSize(), kPngThumbnailBytes, interrupted); }
+#endif
+    if (!interrupted && image.isNull()) { image = pipeline.read_pixels(reader, file, version, false); }
+    timing.read_ns = read.nsecsElapsed();
+    timing.after_read.start();
+    if (interrupted) { return {}; }
+    image = image.transformed(orientation.correction);
+    if (!image.isNull() && !task.target_size.isEmpty() &&
+        (image.width() > task.target_size.width() || image.height() > task.target_size.height()))
+    {
+        // 原地预乘可省去整图副本，但缩到一半或更大时会改变 Qt 的插值结果。
+        const auto size = image.size().scaled(task.target_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
+        if (2LL * size.width() < image.width() && 2LL * size.height() < image.height())
+        {
+            if (image.format() == QImage::Format_ARGB32) { image.convertTo(QImage::Format_ARGB32_Premultiplied); }
+            else if (image.format() == QImage::Format_RGBA64) { image.convertTo(QImage::Format_RGBA64_Premultiplied); }
+        }
+        auto thumbnail = image.scaled(task.target_size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+#ifdef Q_OS_LINUX
+        if (png) { discard_decoded_pixels(std::move(image)); }
+#endif
+        return thumbnail;
+    }
+    return image;
+}

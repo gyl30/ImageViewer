@@ -1,4 +1,5 @@
 #include "file_scanner.h"
+#include "image_pipeline.h"
 #include "capture_info.h"
 #include "image_size_store.h"
 #include <algorithm>
@@ -193,7 +194,7 @@ bool is_settled(const file_stamp& stamp, qint64 scan_start_seconds)
 }
 
 // stamp 取自读取前的同一文件句柄，读取期间的改动会在下次扫描时被发现。
-QSize read_image_size(const QString& path, file_stamp& stamp)
+QSize read_image_size(const QString& path, file_stamp& stamp, image_pipeline* pipeline)
 {
     QFile file(path);
     QIODevice::OpenMode flags = QIODevice::ReadOnly;
@@ -215,7 +216,9 @@ QSize read_image_size(const QString& path, file_stamp& stamp)
     {
         return {};
     }
-    if (read_orientation(reader, path).swaps_axes)
+    const image_version version{stamp.bytes, stamp.modified_seconds, stamp.modified_nanos};
+    const auto orientation = pipeline ? pipeline->inspect(reader, path, version).orientation : read_orientation(reader, path);
+    if (orientation.swaps_axes)
     {
         size.transpose();
     }
@@ -223,7 +226,8 @@ QSize read_image_size(const QString& path, file_stamp& stamp)
 }
 }
 
-file_scanner::file_scanner(QString store_path, QObject* parent) : QObject(parent), store_path_(std::move(store_path)) {}
+file_scanner::file_scanner(QString store_path, QObject* parent, std::shared_ptr<image_pipeline> pipeline)
+    : QObject(parent), pipeline_(std::move(pipeline)), store_path_(std::move(store_path)) {}
 
 file_scanner::~file_scanner() { stop_scan(); }
 
@@ -320,7 +324,7 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
             image.reused = true;
             return;
         }
-        image.meta.original_size = read_image_size(image.meta.path, image.stamp);
+        image.meta.original_size = read_image_size(image.meta.path, image.stamp, pipeline_.get());
     };
 
     int total_count = 0;

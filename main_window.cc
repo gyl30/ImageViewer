@@ -30,6 +30,7 @@
 #include "open_dialog.h"
 #include "tooltip_text.h"
 #include "image_loader.h"
+#include "image_pipeline.h"
 #include "common_types.h"
 #include "waterfall_view.h"
 #include "waterfall_scene.h"
@@ -274,7 +275,8 @@ void main_window::setup_ui()
 void main_window::setup_worker()
 {
     worker_thread_ = new QThread(this);
-    image_loader_ = new image_loader();
+    pipeline_ = std::make_shared<image_pipeline>();
+    image_loader_ = new image_loader(nullptr, pipeline_);
     image_loader_->moveToThread(worker_thread_);
     connect(worker_thread_, &QThread::finished, image_loader_, &QObject::deleteLater);
     worker_thread_->start();
@@ -283,7 +285,7 @@ void main_window::setup_worker()
 void main_window::setup_scanner()
 {
     scan_thread_ = new QThread(this);
-    file_scanner_ = new file_scanner(image_size_store_path());
+    file_scanner_ = new file_scanner(image_size_store_path(), nullptr, pipeline_);
 
     file_scanner_->moveToThread(scan_thread_);
 
@@ -510,7 +512,7 @@ void main_window::show_image_viewer(const QStringList& image_list, qsizetype ind
         viewer_window_ = new image_viewer_window(this, [this](const QString& path, qsizetype index, image_version version)
         {
             return scene_->thumbnail_for(path, index, version);
-        }, worker_thread_);
+        }, worker_thread_, pipeline_);
         connect(scene_, &waterfall_scene::request_clear_thumbnail_cache, viewer_window_, &image_viewer_window::clear_preview_cache);
         connect(viewer_window_,
                 &image_viewer_window::current_image_changed,

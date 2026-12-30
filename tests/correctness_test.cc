@@ -1,4 +1,6 @@
 #include <array>
+#include <future>
+#include "image_pipeline.h"
 #include <QApplication>
 #include <QBuffer>
 #include <QColorSpace>
@@ -187,6 +189,8 @@ class correctness_test : public QObject
     void disk_cache_store_evicts_oldest();
     void disk_cache_pending_budget();
     void saturated_writer_keeps_delivering();
+    void shared_pixel_read_data();
+    void shared_pixel_read();
     void disk_cache_clear_drops_pending();
     void clear_cache_after_decode();
     void shared_thumbnail_cache();
@@ -1772,6 +1776,60 @@ void correctness_test::disk_cache_store_evicts_oldest()
     for (int i = 0; i < 1010; ++i) { QCOMPARE(QFileInfo::exists(path(i)), i >= 201); }
     for (int i = 1000; i < 1010; ++i) { QCOMPARE(QImage(path(i), "PNG").convertToFormat(image.format()), image); }
     for (const auto& name : unrelated) { QVERIFY(QFileInfo::exists(name)); }
+}
+
+void correctness_test::shared_pixel_read_data()
+{
+    QTest::addColumn<bool>("cancel_first");
+    QTest::newRow("shared") << false;
+    QTest::newRow("first_cancelled") << true;
+}
+
+void correctness_test::shared_pixel_read()
+{
+    QFETCH(bool, cancel_first);
+    QTemporaryDir dir;
+    const auto path = dir.filePath("shared.bmp");
+    const auto source = noise_image({512, 256});
+    QVERIFY(source.save(path));
+    const auto version = image_version::read(path);
+    image_pipeline pipeline;
+    QSemaphore reading, waiting, resume;
+    const auto read = [&](bool first) -> QImage
+    {
+        bool ready = false;
+        bool stopped = false;
+        image_file file(path, [&]()
+        {
+            if (!std::exchange(ready, false)) { return stopped; }
+            if (!first) { waiting.release(); return false; }
+            reading.release();
+            stopped = !resume.tryAcquire(1, 5000) || cancel_first;
+            return stopped;
+        });
+        if (!file.open(QIODevice::ReadOnly)) { return {}; }
+        QImageReader reader(&file);
+        reader.setAutoTransform(true);
+        if (reader.size() != source.size()) { return {}; }
+        ready = true;
+        return pipeline.read_pixels(reader, file, version, first);
+    };
+    auto first = std::async(std::launch::async, read, true);
+    QVERIFY(reading.tryAcquire(1, 5000));
+    QVERIFY(pipeline.preview_bytes() >= source.sizeInBytes());
+    auto second = std::async(std::launch::async, read, false);
+    QVERIFY(waiting.tryAcquire(1, 5000));
+    resume.release();
+    const auto a = first.get();
+    const auto b = second.get();
+    QCOMPARE(b, source);
+    if (!cancel_first) { QCOMPARE(a.constBits(), b.constBits()); }
+    QCOMPARE(pipeline.preview_bytes(), 0);
+
+    QCOMPARE(pipeline.header(path, version).size, source.size());
+    const QSize changed(180, 140);
+    QVERIFY(noise_image(changed).save(path));
+    QCOMPARE(pipeline.header(path, image_version::read(path)).size, changed);
 }
 
 void correctness_test::saturated_writer_keeps_delivering()

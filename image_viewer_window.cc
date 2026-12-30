@@ -3,9 +3,8 @@
 #include <memory>
 #include <QDir>
 #include <QScrollBar>
-#include <QtConcurrent>
+#include <QThreadPool>
 #include <QFutureWatcher>
-#include <QImageReader>
 #include <QGraphicsView>
 #include <QGraphicsScene>
 #include <QGraphicsPixmapItem>
@@ -31,7 +30,6 @@
 #include "capture_info.h"
 #include "image_decode.h"
 #include "common_types.h"
-#include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "window_title_bar.h"
 
@@ -49,7 +47,8 @@ constexpr int kBackgroundReleaseDelayMs = 2000;
 constexpr qreal kMinZoom = 0.05;
 constexpr qreal kMaxZoom = 32.0;
 constexpr int kDefaultSlideshowIntervalMs = 3000;
-constexpr qsizetype kPrefetchBytes = 64 * 1024 * 1024;
+constexpr auto kPrefetchBytes = preview_controller::kPrefetchBytes;
+constexpr auto kPreviewCacheBytes = preview_controller::kCacheBytes;
 
 qsizetype decoded_bytes(QSize size) { return qsizetype{size.width()} * size.height() * 4; }
 
@@ -81,9 +80,10 @@ class message_item : public QGraphicsTextItem
 
 }
 
-image_viewer_window::image_viewer_window(QWidget* parent, thumbnail_provider thumbnails, QThread* settings_thread)
+image_viewer_window::image_viewer_window(QWidget* parent, thumbnail_provider thumbnails, QThread* settings_thread,
+                                         std::shared_ptr<image_pipeline> pipeline)
     : QMainWindow(parent), settings_thread_(settings_thread), current_index_(-1), view_(nullptr), scene_(nullptr), image_item_(nullptr),
-      thumbnails_(std::move(thumbnails)), prev_action_(nullptr), next_action_(nullptr)
+      thumbnails_(std::move(thumbnails)), prev_action_(nullptr), next_action_(nullptr), previews_(std::move(pipeline))
 {
     setup_ui();
     load_settings();
@@ -225,32 +225,18 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
     load_image(path);
 }
 
-void image_viewer_window::decode_preview(QPromise<preview_result>& task, preview_result result, qsizetype prefetch_budget, QSize viewport,
-                                         QSize overview)
-{
-    result.decode(viewport, prefetch_budget, [&task]() { return task.isCanceled(); }, overview);
-    if (task.isCanceled()) { return; }
-    if (!result.image.isNull()) { result.status = image_status(result.source.filePath(), result.original_size); }
-    task.addResult(std::move(result));
-}
-
 void image_viewer_window::load_image(const QString& path, bool movie_fallback)
 {
-    if (const auto* cached = cached_preview(path))
+    if (const auto* cached = previews_.find(path, preview_viewport()))
     {
         display_preview(*cached);
         return;
     }
     preview_result request(path);
-    if (prefetched_preview_ && prefetched_preview_->path == path)
+    if (auto frame = previews_.take_prefetch(request))
     {
-        auto frame = std::move(*prefetched_preview_);
-        prefetched_preview_.reset();
-        if (frame.version == request.version)
-        {
-            display_preview(std::move(frame));
-            return;
-        }
+        display_preview(std::move(*frame));
+        return;
     }
     if (!movie_fallback && is_animated_image(path))
     {
@@ -282,30 +268,10 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
             return;
         }
         const preview_frame frame(std::move(result));
-        if (!movie_fallback) { cache_preview(frame); }
+        if (!movie_fallback) { previews_.insert(frame); }
         display_preview(frame);
     }, Qt::SingleShotConnection);
-    image_watcher_->setFuture(QtConcurrent::run(decode_preview, std::move(request), 0, preview_viewport(), overview_viewport()));
-}
-
-const preview_frame* image_viewer_window::cached_preview(const QString& path)
-{
-    if (const auto* full = preview_cache_.find(path)) { return full; }
-    const auto* reduced = reduced_cache_.find(path);
-    if (reduced && reduced->tile_correction) { return reduced; }
-    const QSize viewport = preview_viewport();
-    if (!reduced || viewport.isEmpty()) { return nullptr; }
-    // 窗口或查看模式变化后，不够清晰的分级帧不能代替重新解码。
-    const auto required = QSizeF(reduced->original_size).scaled(viewport, Qt::KeepAspectRatio);
-    const auto size = reduced->pixmap.size();
-    return size.width() >= required.width() && size.height() >= required.height() ? reduced : nullptr;
-}
-
-void image_viewer_window::cache_preview(const preview_frame& frame)
-{
-    if (frame.pixmap.size() == frame.original_size) { preview_cache_.insert_decoded(frame); }
-    // 单帧过大时保留已有的较小档位，不挤掉其他图片。
-    else if (frame.decoded_bytes <= kReducedCacheBytes / 4) { reduced_cache_.insert_decoded(frame); }
+    image_watcher_->setFuture(previews_.load(std::move(request), preview_viewport(), overview_viewport()));
 }
 
 void image_viewer_window::display_preview(preview_frame frame)
@@ -327,16 +293,9 @@ void image_viewer_window::clear_preview_cache()
 {
     if (prefetch_watcher_) { prefetch_watcher_->cancel(); }
     if (holding_frame_) { clear_scene(); }
-    drop_cached_previews();
+    previews_.clear();
     previous_path_.clear();
     prefetch_target_.clear();
-}
-
-void image_viewer_window::drop_cached_previews()
-{
-    prefetched_preview_.reset();
-    preview_cache_.clear();
-    reduced_cache_.clear();
 }
 
 void image_viewer_window::schedule_memory_release()
@@ -346,20 +305,9 @@ void image_viewer_window::schedule_memory_release()
 
 void image_viewer_window::release_idle_memory()
 {
-    if (isVisible() && !minimized_) { preview_cache_.make_room(kPreviewCacheBytes - kReducedCacheBytes - kIdleCacheBytes); }
-    else
-    {
-        // 最小化后仅保留上次翻过的小帧，回看时仍检查文件版本和所需分辨率。
-        if (minimized_ && !previous_path_.isEmpty())
-        {
-            constexpr qsizetype kBacktrackBytes = 8 * 1024 * 1024;
-            prefetched_preview_.reset();
-            if (preview_cache_.keep_only(previous_path_, kBacktrackBytes)) { reduced_cache_.clear(); }
-            else { reduced_cache_.keep_only(previous_path_, kBacktrackBytes); }
-        }
-        else { drop_cached_previews(); }
-        delete tiles_item_;
-    }
+    const bool foreground = isVisible() && !minimized_;
+    previews_.release_idle(foreground, minimized_ ? previous_path_ : QString());
+    if (!foreground) { delete tiles_item_; }
     QThreadPool::globalInstance()->start(release_free_memory, -1);
 }
 
@@ -385,8 +333,8 @@ void image_viewer_window::update_minimized_state()
 
 void image_viewer_window::prefetch(const QString& path)
 {
-    if (minimized_ || path.isEmpty() || path == loading_path_ || prefetch_watcher_ || detail_fills_budget() || cached_preview(path) ||
-        (prefetched_preview_ && prefetched_preview_->path == path))
+    if (minimized_ || path.isEmpty() || path == loading_path_ || prefetch_watcher_ || detail_fills_budget() || previews_.find(path, preview_viewport()) ||
+        previews_.has_prefetch(path))
     {
         return;
     }
@@ -413,19 +361,15 @@ void image_viewer_window::prefetch(const QString& path)
             return;
         }
         const preview_frame frame(std::move(result));
-        cache_preview(frame);
+        previews_.insert(frame);
         if (requested)
         {
             display_preview(frame);
             return;
         }
-        prefetched_preview_.reset();
-        if (!cached_preview(path)) { prefetched_preview_ = frame; }
+        previews_.remember_prefetch(frame, preview_viewport());
     });
-    watcher->setFuture(QtConcurrent::run([path, viewport = preview_viewport(), overview = overview_viewport()](QPromise<preview_result>& task)
-    {
-        decode_preview(task, preview_result(path), kPrefetchBytes, viewport, overview);
-    }));
+    watcher->setFuture(previews_.prefetch(path, preview_viewport(), overview_viewport()));
 }
 
 void image_viewer_window::display_error(const QString& error)
@@ -592,69 +536,6 @@ void image_viewer_window::update_position()
     update_title();
 }
 
-QString image_viewer_window::image_status(const QString& path, const QSize& image_size)
-{
-    QFileInfo file_info(path);
-    QImageReader reader(path);
-    QSize source_size = reader.size();
-    QString image_format = QString::fromLatin1(reader.format()).toUpper();
-    if (image_format.isEmpty())
-    {
-        image_format = file_info.suffix().toUpper();
-    }
-
-    capture_info info = read_capture_info(path);
-    info.fill_missing(reader);
-    const auto native = reader.transformation();
-    if (native.testFlag(QImageIOHandler::TransformationRotate90) ||
-        (native == QImageIOHandler::TransformationNone && info.orientation.m11() == 0))
-    {
-        source_size.transpose();
-    }
-
-    QStringList info_parts = {
-        file_info.fileName(),
-        image_format,
-        QString("%1x%2").arg(image_size.width()).arg(image_size.height()),
-        file_size_text(file_info.size())};
-
-    if (!info.time.isEmpty())
-    {
-        info_parts.append(info.time);
-    }
-
-    if (!info.model.isEmpty())
-    {
-        if (!info.make.isEmpty() && !info.model.startsWith(info.make, Qt::CaseInsensitive))
-        {
-            info_parts.append(QString("%1 %2").arg(info.make, info.model));
-        }
-        else
-        {
-            info_parts.append(info.model);
-        }
-    }
-    else if (!info.make.isEmpty())
-    {
-        info_parts.append(info.make);
-    }
-
-    if (source_size.isValid() && source_size != image_size)
-    {
-        const double estimated_mb =
-            (static_cast<double>(source_size.width()) * source_size.height() * 4.0) / (1024.0 * 1024.0);
-        if (estimated_mb > kMaxImageAllocMB)
-        {
-            info_parts.append(
-                QString("原图 %1x%2，已按内存限制缩小加载")
-                    .arg(source_size.width())
-                    .arg(source_size.height()));
-        }
-    }
-
-    return info_parts.join(" | ");
-}
-
 QSize image_viewer_window::preview_viewport() const
 {
     if (current_view_mode_ == view_mode::actual_size) { return {}; }
@@ -751,7 +632,7 @@ void image_viewer_window::ensure_resolution()
     detail_size_ = target;
     // 只停掉进行中的预取，已完成的缩小预览占用很少，留着保证翻页流畅。
     if (prefetch_watcher_ && detail_fills_budget()) { prefetch_watcher_->cancel(); }
-    preview_cache_.make_room(decoded_bytes(target) + kPrefetchBytes);
+    previews_.reserve_detail(decoded_bytes(target));
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher]()
     {
         watcher->deleteLater();
@@ -769,13 +650,13 @@ void image_viewer_window::ensure_resolution()
             return;
         }
         const preview_frame frame(std::move(result));
-        cache_preview(frame);
+        previews_.insert(frame);
         image_item_->setPixmap(frame.pixmap);
         update_item_transform();
         if (frame.pixmap.size() == original_size_) { image_item_->setTransformationMode(Qt::FastTransformation); }
         resume_prefetch(frame.decoded_bytes);
     });
-    watcher->setFuture(QtConcurrent::run(decode_preview, preview_result(current_path_), 0, target, QSize()));
+    watcher->setFuture(previews_.load(preview_result(current_path_), target));
 }
 
 void image_viewer_window::update_zoom_status()
@@ -857,7 +738,7 @@ void image_viewer_window::start_movie(const QString& path)
 
                 if (image_item_ == nullptr)
                 {
-                    display_image(pixmap, image_status(path, pixmap.size()), pixmap.size());
+                    display_image(pixmap, preview_controller::image_status(path, pixmap.size()), pixmap.size());
                     return;
                 }
 

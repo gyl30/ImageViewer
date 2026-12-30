@@ -14,6 +14,7 @@
 #include "common_types.h"
 
 class QImageReader;
+class image_pipeline;
 
 class image_file final : public QFile
 {
@@ -33,7 +34,7 @@ struct preview_result
 {
     explicit preview_result(const QString& path) : source(path), version(image_version::read(path)) {}
     // overview 非空时，可分块读取的大幅 JPEG 只按它解码底图，不受 viewport 影响。
-    void decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview = {});
+    void decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview = {}, image_pipeline* pipeline = nullptr);
     [[nodiscard]] bool is_current() const;
 
     QFileInfo source;

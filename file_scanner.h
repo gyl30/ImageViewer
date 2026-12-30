@@ -6,7 +6,10 @@
 #include <QList>
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include "common_types.h"
+
+class image_pipeline;
 
 Q_DECLARE_METATYPE(QList<image_meta>)
 
@@ -43,7 +46,7 @@ class file_scanner : public QObject
 
    public:
     // store_path 为空时只在内存中记住尺寸。
-    explicit file_scanner(QString store_path = {}, QObject* parent = nullptr);
+    explicit file_scanner(QString store_path = {}, QObject* parent = nullptr, std::shared_ptr<image_pipeline> pipeline = {});
     ~file_scanner() override;
 
    public slots:
@@ -59,6 +62,7 @@ class file_scanner : public QObject
     void scan_finished(int total_count, qint64 duration_ms, int session_id);
 
    private:
+    std::shared_ptr<image_pipeline> pipeline_;
     // 每条记录只含路径哈希而不含路径，满额约占 20 MiB。
     // 哈希冲突时 file_stamp 中的设备与 inode 仍能区分不同文件。
     static quint64 path_key(const QString& path) { return qHash(path, 0); }

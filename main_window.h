@@ -2,6 +2,7 @@
 #define MAIN_WINDOW_H
 
 #include <QMainWindow>
+#include <memory>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QThread>
@@ -83,6 +84,7 @@ class main_window : public QMainWindow
     waterfall_scene* scene_ = nullptr;
     gallery_empty_state* empty_state_ = nullptr;
     QThread* worker_thread_ = nullptr;
+    std::shared_ptr<image_pipeline> pipeline_;
     image_loader* image_loader_ = nullptr;
     QThread* scan_thread_ = nullptr;
     file_scanner* file_scanner_ = nullptr;

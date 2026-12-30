@@ -35,6 +35,8 @@ add_library(imageviewer_core OBJECT
     file_size_text.cc
     gallery_empty_state.cc
     image_decode.cc
+    image_pipeline.cc
+    thumbnail_decode.cc
     image_loader.cc
     image_size_store.cc
     image_viewer_window.cc
@@ -42,6 +44,7 @@ add_library(imageviewer_core OBJECT
     jpeg_tiles_item.cc
     main_window.cc
     open_dialog.cc
+    preview_controller.cc
     preview_toolbar.cc
     shared_preferences.cc
     shortcut_dialog.cc

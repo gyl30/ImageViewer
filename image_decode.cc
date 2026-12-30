@@ -1,4 +1,5 @@
 #include "image_decode.h"
+#include "image_pipeline.h"
 
 #include <QBuffer>
 #include <tuple>
@@ -323,7 +324,7 @@ bool is_animated_image(const QString& path)
 namespace
 {
 std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_budget, QSize viewport, QSize overview, QSize& original_size,
-                                        std::optional<QTransform>& tile_correction)
+                                        std::optional<QTransform>& tile_correction, image_pipeline* pipeline, image_version version)
 {
     if (!file.open(QIODevice::ReadOnly)) { return {{}, file.exists() ? file.errorString() : "文件不存在，可能已被移动或删除"}; }
     if (prefetch_budget && file.size() > prefetch_budget) { return {}; }
@@ -350,7 +351,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     const QSize size = reader.size();
     if (!size.isValid() && reader.error() != QImageReader::UnknownError) { return {{}, reader.errorString()}; }
     if (!fits_decode_budget(reader, size)) { return {{}, kTooLarge}; }
-    const auto orientation = read_orientation(reader, file.fileName());
+    const auto orientation = pipeline ? pipeline->inspect(reader, file.fileName(), version).orientation : read_orientation(reader, file.fileName());
     QSize decoded_size = size;
     if (!overview.isEmpty() && supports_tiles(file, format, size))
     {
@@ -392,7 +393,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
         }
     }
     if (file.cancelled()) { return {}; }
-    QImage image = reader.read();
+    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, true) : reader.read();
     if (file.cancelled()) { return {}; }
     if (image.isNull())
     {
@@ -405,11 +406,11 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
 }
 }
 
-void preview_result::decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview)
+void preview_result::decode(QSize viewport, qsizetype budget, const std::function<bool()>& cancelled, QSize overview, image_pipeline* pipeline)
 {
     image_file file(source.filePath(), cancelled);
     if (file.cancelled()) { return; }
-    std::tie(image, error) = decode_image(file, budget, viewport, overview, original_size, tile_correction);
+    std::tie(image, error) = decode_image(file, budget, viewport, overview, original_size, tile_correction, pipeline, version);
     if (file.cancelled())
     {
         image = {};
