@@ -12,7 +12,7 @@
 
 class QIODevice;
 
-// 按行向前读取顺序编码 JPEG 的一个解码档位，跳过的行只做熵解码；回退需要重新打开。
+// 按行向前读取顺序编码 JPEG 的一个解码档位，跳过的行只做熵解码；回退时复用压缩数据。
 class jpeg_region_reader
 {
    public:
@@ -31,6 +31,7 @@ class jpeg_region_reader
     [[nodiscard]] bool is_valid() const;
     [[nodiscard]] QSize size() const;
     [[nodiscard]] int row() const;
+    [[nodiscard]] QByteArray compressed_data() const;
     bool skip(int rows);
     // 行列越界时不读取并返回 false。
     // 从当前行起同时填满一排等高图块，lefts 是各图块在图中的起始列。

@@ -197,7 +197,7 @@ int jpeg_tiles_item::rows_above(int row) const
 {
     if (!reader_ || reader_->row() <= row * kTileSize || wanted_tiles_.isEmpty()) { return 0; }
     const auto spare = std::min(kBacktrackBytes, kTileCacheBytes - area_bytes(current_, wanted_tiles_));
-    const auto row_bytes = area_bytes(current_, {wanted_tiles_.left(), row, wanted_tiles_.width(), 1});
+    const auto row_bytes = area_bytes(current_, {wanted_tiles_.left(), 0, wanted_tiles_.width(), 1});
     return spare > 0 ? static_cast<int>(std::min<qsizetype>(row, spare / row_bytes)) : 0;
 }
 
@@ -219,9 +219,13 @@ void jpeg_tiles_item::load_missing()
         // 图块按整排解码，顺路带上左右预备列。
         decoding_tiles_.setLeft(wanted_tiles_.left());
         decoding_tiles_.setRight(wanted_tiles_.right());
-        decoding_tiles_.setTop(decoding_tiles_.top() - rows_above(decoding_tiles_.top()));
     }
     if (decoding_tiles_.isEmpty()) { return; }
+    // 向上预取和回拖都要从头跳行，一次多解几行，下一帧可以复用。
+    if (decoding_tiles_.top() <= visible_tiles_.bottom())
+    {
+        decoding_tiles_.setTop(decoding_tiles_.top() - rows_above(decoding_tiles_.top()));
+    }
     evict_distant(area_bytes(current_, decoding_tiles_));
     stopped_ = std::make_shared<std::atomic<bool>>(false);
     const decode_request request{path_, version_, correction_, current_.divisor, current_.raw_size, decoding_tiles_,
@@ -241,8 +245,9 @@ jpeg_tiles_item::decode_result jpeg_tiles_item::decode(const decode_request& req
     const int start = request.tiles.top() * kTileSize;
     if (!reader || reader->row() > start)
     {
+        auto data = reader ? reader->compressed_data()
+                           : jpeg_region_reader::load(request.path, request.version.bytes, *request.stopped);
         reader.reset();
-        auto data = jpeg_region_reader::load(request.path, request.version.bytes, *request.stopped);
         if (*request.stopped)
         {
             result.status = decode_status::done;

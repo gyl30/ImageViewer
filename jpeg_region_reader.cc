@@ -73,6 +73,8 @@ bool jpeg_region_reader::supports(QIODevice& device)
     return device.size() <= kMaxFileBytes && is_streaming_jpeg(device);
 }
 
+QByteArray jpeg_region_reader::compressed_data() const { return decoder_->data; }
+
 bool jpeg_region_reader::is_valid() const { return decoder_->valid; }
 
 QSize jpeg_region_reader::size() const
@@ -121,6 +123,7 @@ struct jpeg_region_reader::decoder
 jpeg_region_reader::jpeg_region_reader(QByteArray, int) {}
 jpeg_region_reader::~jpeg_region_reader() = default;
 bool jpeg_region_reader::supports(QIODevice&) { return false; }
+QByteArray jpeg_region_reader::compressed_data() const { return {}; }
 bool jpeg_region_reader::is_valid() const { return false; }
 QSize jpeg_region_reader::size() const { return {}; }
 int jpeg_region_reader::row() const { return 0; }
