@@ -126,7 +126,9 @@ Qt 图库按可见区域读取部分 JPEG 长图。分段边界按原图宽度�
 
 对于宽度不超过 2048 像素、最多七次扫描且无需系数细化的部分渐进式 JPEG，解码器同步推进各次扫描，只保留输出附近的系数行。首次跳到深处仍需处理前面的压缩数据，此时可先显示低频预览，随后替换为清晰图像。临时预览不写入缓存。其他渐进式 JPEG 沿用分段或 Qt 解码。可用 `-DIMAGEVIEWER_JPEG_BANDS=OFF` 关闭按行解码，Qt 仍可裁剪部分顺序编码长图。
 
-预览窗口也会尝试逐行解码这类渐进式 JPEG 长图。Slint 在“适应窗口”模式下先按原图宽高的八分之一解码，标题和缩放比例仍按原图尺寸计算。放大到预览分辨率以上时，窗口保留当前画面，等原图就绪后再替换。首次切换到原始大小需要等待解码。Slint 目前支持对 4:4:4 采样的原图逐行解码，需要色度上采样时会改用常规解码器。
+在预览窗口放大这类渐进式 JPEG 长图时，Qt 和 Slint 会保留缩小的底图，优先解码可见区域和相邻部分。返回“适应窗口”时可直接复用底图。跳到较远的位置时，可能会先看到放大的底图，等细节加载后再变清晰。
+
+Qt 按图块缓存细节，向下滚动时可以接着上次的扫描位置读取。Slint 在“适应窗口”模式下先按原图宽高的八分之一解码，标题和缩放比例仍按原图尺寸计算。放大 4:4:4 采样的长图时，Slint 按原图行号读取细节。需要色度上采样时，Slint 使用常规解码器读取整图。
 
 Qt 和 Slint 支持 JPEG 缩小解码。原图按每像素 4 字节估算超过 1 GiB 时，仅在解码器确认无需缓存整图系数时加载。
 这项限制会拦截超大渐进式 JPEG 和部分多扫描 JPEG。缩小解码的输出和其他格式的单帧像素预算均为 256 MiB。
@@ -230,7 +232,7 @@ cmake --build build --target ImageViewer --parallel 4
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DIMAGEVIEWER_USE_LIBJPEG=ON
 ```
 
-它只用于约 1678 万至 6710 万像素、文件不超过 64 MiB 的顺序编码 JPEG，渐进式 JPEG 和其他图片沿用原来的解码方式。快速向上拖动时画面可能短暂模糊，跳到较远位置也需要等待重新解码。
+它只用于约 1678 万至 6710 万像素、文件不超过 64 MiB 的顺序编码 JPEG，渐进式 JPEG 的按行解码由独立选项 `IMAGEVIEWER_JPEG_BANDS` 控制。快速向上拖动时画面可能短暂模糊，跳到较远位置也需要等待重新解码。
 
 手工安装可在配置时设置 `-DCMAKE_INSTALL_PREFIX=/usr/local`，再执行 `sudo cmake --install build --strip`。
 运行回归测试时使用 `-DBUILD_TESTING=ON`，构建 `imageviewer_tests` 后执行 `ctest --test-dir build --output-on-failure`。

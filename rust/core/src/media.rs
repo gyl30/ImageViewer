@@ -47,7 +47,17 @@ pub struct Frame<P = RgbaImage> {
     pub pixels: P,
     pub delay: Option<Duration>,
     pub status: String,
-    pub(crate) overview_of: Option<(u32, u32)>,
+    pub(crate) extent: FrameExtent,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FrameExtent {
+    Full,
+    Overview {
+        size: (u32, u32),
+        version: FileVersion,
+    },
+    Rows(Band),
 }
 
 enum Decoder {
@@ -443,6 +453,7 @@ pub fn preview(
 pub(crate) enum PreviewTarget {
     Fit,
     Limit(u32),
+    Rows { version: FileVersion, band: Band },
 }
 
 fn preview_versioned(
@@ -493,6 +504,12 @@ fn play(
     let mut remaining = source.plays(path)?;
     let format = source.format;
     let size = source.size;
+    let target = match target {
+        PreviewTarget::Rows { version, .. } if version != original => {
+            PreviewTarget::Limit(u32::MAX)
+        }
+        _ => target,
+    };
     if source.orientation == Orientation::NoTransforms
         && let Decoder::Jpeg(decoder) = &mut source.decoder
         && let Some(pixels) = jpeg::preview(decoder, size, target, &cancelled)
@@ -503,14 +520,21 @@ fn play(
                 pixels,
                 delay: None,
                 status: status::text(path, original.bytes, format, &capture, size, size),
-                overview_of: (target == PreviewTarget::Fit).then_some(size),
+                extent: match target {
+                    PreviewTarget::Fit => FrameExtent::Overview {
+                        size,
+                        version: original,
+                    },
+                    PreviewTarget::Rows { band, .. } => FrameExtent::Rows(band),
+                    PreviewTarget::Limit(_) => FrameExtent::Full,
+                },
             });
         }
         return Ok(());
     }
     let max_side = match target {
         PreviewTarget::Limit(limit) => limit,
-        PreviewTarget::Fit => u32::MAX,
+        PreviewTarget::Fit | PreviewTarget::Rows { .. } => u32::MAX,
     };
     loop {
         if cancelled() {
@@ -551,7 +575,7 @@ fn play(
                 pixels: frame.into_buffer(),
                 delay,
                 status: status.clone(),
-                overview_of: None,
+                extent: FrameExtent::Full,
             }) || cancelled()
             {
                 return Ok(());

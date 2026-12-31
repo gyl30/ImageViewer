@@ -1,5 +1,6 @@
 use super::{
-    Decoder, FileVersion, Frame, PreviewTarget, RgbaImage, Source, play, preview_versioned,
+    Decoder, FileVersion, Frame, FrameExtent, PreviewTarget, RgbaImage, Source, play,
+    preview_versioned,
 };
 use crate::worker::{Results, Worker};
 use lru::LruCache;
@@ -38,7 +39,7 @@ impl From<Frame> for SharedFrame {
             pixels: Arc::new(frame.pixels),
             delay: frame.delay,
             status: frame.status,
-            overview_of: frame.overview_of,
+            extent: frame.extent,
         }
     }
 }
@@ -369,7 +370,7 @@ impl PreviewDecoder {
                 (cache.limit, version.and_then(|v| cache.get(&path, v)))
             });
             let readable = |frame: &SharedFrame| {
-                (frame.overview_of.is_none() || target == PreviewTarget::Fit)
+                (matches!(frame.extent, FrameExtent::Full) || target == PreviewTarget::Fit)
                     && std::fs::File::open(&path).is_ok()
             };
             let mut next = next;
@@ -424,6 +425,7 @@ impl PreviewDecoder {
                     }
                     let frame = SharedFrame::from(frame);
                     if frame.delay.is_none()
+                        && !matches!(frame.extent, FrameExtent::Rows(_))
                         && let Some(cache) = cache.upgrade()
                     {
                         cache
@@ -456,7 +458,7 @@ mod tests {
             pixels: Arc::new(RgbaImage::new(width, 1)),
             delay: None,
             status: String::new(),
-            overview_of: None,
+            extent: FrameExtent::Full,
         }
     }
 

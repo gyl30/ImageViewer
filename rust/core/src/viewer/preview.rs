@@ -1,7 +1,7 @@
 use super::{Action, Card, Picture};
 use crate::{
     catalog::{Catalog, name},
-    media::PreviewStream,
+    media::{Band, FileVersion, FrameExtent, PreviewStream, PreviewTarget},
     source::Source,
     thumbnails::{PreviewThumbnail, Thumbnails},
     view::{Change, Mode, PreviewSettings, Region, View, zoom_label},
@@ -17,6 +17,46 @@ const TEXTURE_LIMIT: u32 = 8192;
 
 fn needs_region(image: &RgbaImage) -> bool {
     image.width().max(image.height()) > TEXTURE_LIMIT
+}
+
+struct Overview {
+    size: (u32, u32),
+    version: FileVersion,
+    scale: f32,
+    ready: Option<(Band, Arc<RgbaImage>)>,
+    pending: Option<Band>,
+}
+
+impl Overview {
+    fn detail(
+        &mut self,
+        region: Region,
+        request: impl FnOnce(PreviewTarget),
+    ) -> Option<(&RgbaImage, u32)> {
+        let rows = region.rows();
+        let covers = |band: Band| band.first <= rows.start && rows.end <= band.end;
+        let ready = self.ready.as_ref().filter(|(band, _)| covers(*band));
+        let full = self.size.1;
+        let margin = (rows.end - rows.start).min(1024);
+        // 当前行仍可显示时提前补齐下一屏，避免连续翻页时闪回底图。
+        let near_edge = ready.is_none_or(|(band, _)| {
+            (band.first > 0 && rows.start - band.first <= margin / 2)
+                || (band.end < full && band.end - rows.end <= margin / 2)
+        });
+        if near_edge && !self.pending.is_some_and(covers) {
+            let band = Band {
+                first: rows.start.saturating_sub(margin),
+                end: (rows.end + margin).min(full),
+                full,
+            };
+            request(PreviewTarget::Rows {
+                version: self.version,
+                band,
+            });
+            self.pending = Some(band);
+        }
+        ready.map(|(band, pixels)| (pixels.as_ref(), band.first))
+    }
 }
 
 pub(super) struct Preview {
@@ -41,7 +81,7 @@ pub(super) struct Preview {
     original: Vec2,
     viewport: Rect,
     scale: f32,
-    overview_scale: Option<f32>,
+    overview: Option<Overview>,
 }
 
 impl Preview {
@@ -68,7 +108,7 @@ impl Preview {
             original: Vec2::ZERO,
             viewport: Rect::ZERO,
             scale: 1.,
-            overview_scale: None,
+            overview: None,
         }
     }
 
@@ -158,14 +198,29 @@ impl Preview {
         }
         match self.frames.try_recv() {
             Ok(Ok(frame)) => {
-                let (w, h) = frame
-                    .overview_of
-                    .unwrap_or_else(|| frame.pixels.dimensions());
+                self.overview = match frame.extent {
+                    FrameExtent::Rows(band) => {
+                        if let Some(overview) = &mut self.overview {
+                            overview.ready = Some((band, frame.pixels));
+                            overview.pending = None;
+                        }
+                        return true;
+                    }
+                    FrameExtent::Overview { size, version } => Some(Overview {
+                        size,
+                        version,
+                        scale: (frame.pixels.width() as f32 / size.0 as f32)
+                            .min(frame.pixels.height() as f32 / size.1 as f32),
+                        ready: None,
+                        pending: None,
+                    }),
+                    FrameExtent::Full => None,
+                };
+                let (w, h) = self
+                    .overview
+                    .as_ref()
+                    .map_or_else(|| frame.pixels.dimensions(), |o| o.size);
                 self.original = vec2(w as f32, h as f32);
-                self.overview_scale = frame.overview_of.map(|_| {
-                    (frame.pixels.width() as f32 / self.original.x)
-                        .min(frame.pixels.height() as f32 / self.original.y)
-                });
                 self.cached_region = None;
                 let mut picture = Picture::new(if needs_region(&frame.pixels) {
                     frame.pixels
@@ -180,6 +235,7 @@ impl Preview {
                 }
             }
             Ok(Err(e)) => {
+                self.overview = None;
                 self.status = e;
             }
             Err(TryRecvError::Empty) => return false,
@@ -189,15 +245,6 @@ impl Preview {
         self.thumbnail = None;
         self.slide_start.get_or_insert(now);
         true
-    }
-
-    pub fn needs_detail(&self) -> bool {
-        self.overview_scale.is_some_and(|limit| self.scale > limit)
-    }
-
-    pub fn load_detail(&mut self, frames: PreviewStream) {
-        self.overview_scale = None;
-        self.frames = frames;
     }
 
     pub fn restart_slide(&mut self, now: Instant) {
@@ -229,24 +276,59 @@ impl Preview {
         ))
     }
 
-    pub fn card(&mut self, viewport: Rect, mode: Mode) -> Option<Card> {
+    pub fn card(
+        &mut self,
+        viewport: Rect,
+        mode: Mode,
+        request: impl FnOnce(&Source, usize, PreviewTarget) -> PreviewStream,
+    ) -> Option<Card> {
         self.viewport = viewport;
         let image = self.image.as_ref()?;
         self.scale = self.view.scale(mode, self.original, viewport.size());
         let size = self.view.size(self.original) * self.scale;
         let mut rect = self.view.bounds(viewport, size);
-        let image = if needs_region(&image.pixels) {
+        let pixels = if let Some(overview) = self.overview.as_mut().filter(|o| self.scale > o.scale)
+        {
+            let (region, destination) =
+                Region::for_size(overview.size, rect, viewport, self.view.uv(), TEXTURE_LIMIT);
+            overview
+                .detail(region, |target| {
+                    self.frames = request(&self.source, self.index, target);
+                })
+                .map(|(pixels, first)| (region, destination, pixels, first))
+        } else if needs_region(&image.pixels) {
             let (region, destination) =
                 Region::visible(&image.pixels, rect, viewport, self.view.uv(), TEXTURE_LIMIT);
+            Some((region, destination, image.pixels.as_ref(), 0))
+        } else {
+            None
+        };
+        let cropped;
+        let image = if let Some((region, destination, pixels, first)) = pixels {
             rect = destination;
             match &mut self.cached_region {
                 Some((previous, texture)) if *previous == region => texture,
                 cache => {
-                    let pixels = Arc::new(region.pixels(&image.pixels, TEXTURE_LIMIT));
+                    let pixels = Arc::new(region.relative_to(first).pixels(pixels, TEXTURE_LIMIT));
                     let picture = Picture::new(oriented(pixels, &self.view));
                     &cache.insert((region, picture)).1
                 }
             }
+        } else if rect.size().max_elem() > TEXTURE_LIMIT as f32 {
+            // 底图已经转正。等待细节时也要裁剪，否则放大后的矩形会溢出 Slint 的坐标范围。
+            let (region, destination) = Region::visible(
+                &image.pixels,
+                rect,
+                viewport,
+                View::default().uv(),
+                TEXTURE_LIMIT,
+            );
+            rect = destination;
+            cropped = Picture {
+                still: image.still,
+                ..Picture::new(region.pixels(&image.pixels, TEXTURE_LIMIT))
+            };
+            &cropped
         } else {
             image
         };

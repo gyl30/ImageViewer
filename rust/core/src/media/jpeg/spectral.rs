@@ -1,6 +1,6 @@
 // 无逐次逼近的渐进式 JPEG 可以同步推进各次扫描，只保留一行 MCU 的系数。
 use super::Decoder;
-use crate::media::{CORRUPT, RowWindow, Thumbnail, rows};
+use crate::media::{CORRUPT, Thumbnail, rows};
 use entropy::{Band, Bits, Table};
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 
@@ -129,8 +129,8 @@ pub(super) fn decode(
     data: &[u8],
     side: usize,
     (w, h): (u32, u32),
-    target: (u32, u32),
-    window: RowWindow,
+    output: (u32, u32),
+    range: std::ops::Range<u32>,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Thumbnail> {
     if decoder.input_colorspace()? != ColorSpace::YCbCr {
@@ -217,9 +217,6 @@ pub(super) fn decode(
         }
         Some(())
     };
-    let bounds = (target.0.min(w), target.1.min(h));
-    let output = rows::scaled_size((w, h), bounds);
-    let range = window.rows(output.1);
     let mut next = 0;
     let image = rows::band((w, h), output, range.clone(), |y, line| {
         let r = y % step;

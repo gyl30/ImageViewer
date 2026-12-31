@@ -545,13 +545,17 @@ impl Viewer {
     pub fn preview(&mut self, width: f32, height: f32) -> Option<Card> {
         let viewport = Rect::from_min_size(pos2(0., 0.), vec2(width.max(1.), height.max(1.)));
         let preview = self.preview.as_mut()?;
-        let card = preview.card(viewport, self.settings.preview.mode)?;
-        if preview.needs_detail() {
-            let wake = self.wake.clone();
-            let path = preview.source.path(&self.catalog, preview.index);
-            preview.load_detail(self.decoder.start(path, None, move || wake()));
-        }
-        Some(card)
+        preview.card(
+            viewport,
+            self.settings.preview.mode,
+            |source, index, target| {
+                let wake = self.wake.clone();
+                self.decoder
+                    .start_for(source.path(&self.catalog, index), None, target, move || {
+                        wake()
+                    })
+            },
+        )
     }
 
     /// 翻图时短暂保留上一帧，适应窗口模式优先显示目标图片的缩略图。

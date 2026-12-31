@@ -17,10 +17,20 @@ impl Region {
         uv: [Pos2; 4],
         texture_limit: u32,
     ) -> (Self, Rect) {
+        Self::for_size(image.dimensions(), rect, viewport, uv, texture_limit)
+    }
+
+    pub(crate) fn for_size(
+        (w, h): (u32, u32),
+        rect: Rect,
+        viewport: Rect,
+        uv: [Pos2; 4],
+        texture_limit: u32,
+    ) -> (Self, Rect) {
         let [origin, right, _, bottom] = uv;
         let dx = right - origin;
         let dy = bottom - origin;
-        let dimensions = vec2(image.width() as f32, image.height() as f32);
+        let dimensions = vec2(w as f32, h as f32);
         let pixel = |point: Pos2| {
             let t = (point - rect.min) / rect.size();
             ((origin + dx * t.x + dy * t.y).to_vec2() * dimensions).to_pos2()
@@ -28,7 +38,7 @@ impl Region {
         let visible = rect.intersect(viewport);
         let crop = Rect::from_two_pos(pixel(visible.min), pixel(visible.max));
         const GRID: u32 = 128;
-        let extent = |a: f32, b: f32, limit: u32| {
+        let extent = |a: f32, b: f32, limit: u32, span: f32| {
             let first = (a.floor() as u32).min(limit - 1);
             let end = (b.ceil() as u32).clamp(first + 1, limit);
             let start = first - first % GRID;
@@ -36,14 +46,17 @@ impl Region {
                 .checked_next_multiple_of(GRID)
                 .unwrap_or(limit)
                 .min(limit);
-            if stop - start <= texture_limit {
+            // 放大后网格外扩的像素也可能超出软件渲染器的坐标范围。
+            let displayed = (stop - start) as f32 * span / limit as f32;
+            if stop - start <= texture_limit && displayed <= texture_limit as f32 {
                 (start, stop - start)
             } else {
                 (first, end - first)
             }
         };
-        let (x, width) = extent(crop.min.x, crop.max.x, image.width());
-        let (y, height) = extent(crop.min.y, crop.max.y, image.height());
+        let span = (dx * rect.width() + dy * rect.height()).abs();
+        let (x, width) = extent(crop.min.x, crop.max.x, w, span.x);
+        let (y, height) = extent(crop.min.y, crop.max.y, h, span.y);
         let screen = |x: u32, y: u32| {
             let p = vec2(x as f32, y as f32) / dimensions - origin.to_vec2();
             rect.min + vec2(p.dot(dx), p.dot(dy)) * rect.size()
@@ -58,6 +71,17 @@ impl Region {
             },
             destination,
         )
+    }
+
+    pub(crate) fn rows(self) -> std::ops::Range<u32> {
+        self.y..self.y + self.height
+    }
+
+    pub(crate) fn relative_to(self, first: u32) -> Self {
+        Self {
+            y: self.y - first,
+            ..self
+        }
     }
 
     pub fn pixels(self, image: &RgbaImage, limit: u32) -> RgbaImage {

@@ -169,7 +169,16 @@ pub(super) fn row_thumbnail(
     if side > 4 || w * h > 6 * 1024 * 1024 || super::intermediate_size(scaled, target).is_some() {
         return None;
     }
-    row_image(decoder, side, scaled, target, window, cancelled)
+    let bounds = (target.0.min(scaled.0), target.1.min(scaled.1));
+    let output = super::rows::scaled_size(scaled, bounds);
+    row_image(
+        decoder,
+        side,
+        scaled,
+        output,
+        window.rows(output.1),
+        cancelled,
+    )
 }
 
 pub(super) fn preview(
@@ -188,7 +197,8 @@ pub(super) fn preview(
     }
     let (side, output) = match target {
         PreviewTarget::Fit => (1, (w.div_ceil(8), h.div_ceil(8))),
-        PreviewTarget::Limit(limit) if limit >= w.max(h) => {
+        PreviewTarget::Limit(limit) if limit < w.max(h) => return None,
+        PreviewTarget::Limit(_) | PreviewTarget::Rows { .. } => {
             // 原尺寸色度上采样需要相邻行，交给常规解码器处理。
             if decoder
                 .raw_output()
@@ -200,9 +210,17 @@ pub(super) fn preview(
             }
             (8, size)
         }
-        _ => return None,
     };
-    row_image(decoder, side, output, output, RowWindow::FULL, cancelled).map(|image| image.pixels)
+    let rows = match target {
+        PreviewTarget::Rows { band, .. } => {
+            if band.full != h || band.first >= band.end || band.end > h {
+                return None;
+            }
+            band.first..band.end
+        }
+        _ => 0..output.1,
+    };
+    row_image(decoder, side, output, output, rows, cancelled).map(|image| image.pixels)
 }
 
 fn row_image(
@@ -210,7 +228,7 @@ fn row_image(
     side: usize,
     size: (u32, u32),
     target: (u32, u32),
-    window: RowWindow,
+    rows: std::ops::Range<u32>,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Thumbnail> {
     // 各次扫描共享同一份压缩数据。回退整图解码时仍须从原来的扫描位置继续。
@@ -233,7 +251,7 @@ fn row_image(
     if cancelled() {
         return None;
     }
-    spectral::decode(decoder, &data, side, size, target, window, cancelled)
+    spectral::decode(decoder, &data, side, size, target, rows, cancelled)
 }
 
 #[cfg(test)]

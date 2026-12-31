@@ -217,6 +217,53 @@ fn row_previews_match_the_decoder_at_both_resolutions() {
 }
 
 #[test]
+fn detail_rows_match_full_pixels_and_reject_stale_geometry() {
+    use crate::media::{Band, FileVersion, FrameExtent, preview_versioned};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("detail.jpg");
+    let size = (33, 8193);
+    std::fs::write(&path, spectral_image(1)).unwrap();
+    let version = FileVersion::read(&path).unwrap();
+    let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+    let expected = decoder.decode().unwrap();
+    let request = |first, end, full| PreviewTarget::Rows {
+        version,
+        band: Band { first, end, full },
+    };
+    for (first, end) in [(4095, 4547), (8192, 8193), (0, 1), (77, 77), (8120, 8194)] {
+        let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+        let rows = preview(&mut decoder, size, request(first, end, size.1), &|| false);
+        if first >= end || end > size.1 {
+            assert!(rows.is_none());
+        } else {
+            let stride = size.0 as usize * 4;
+            assert!(
+                rows.unwrap().as_raw() == &expected[first as usize * stride..end as usize * stride]
+            );
+        }
+    }
+    // 尺寸和采样保持不变，仅更改文件版本，旧请求也不能复用新文件的行。
+    let mut changed = spectral_image(1);
+    changed.splice(2..2, [255, 254, 0, 2]);
+    std::fs::write(&path, changed).unwrap();
+    let mut received = None;
+    preview_versioned(
+        &path,
+        request(4095, 4547, size.1),
+        Some(version),
+        || false,
+        |_, frame| {
+            received = Some(frame);
+            false
+        },
+    )
+    .unwrap();
+    let frame = received.unwrap();
+    assert!(matches!(frame.extent, FrameExtent::Full));
+    assert_eq!(frame.pixels.dimensions(), size);
+}
+
+#[test]
 fn fitted_preview_keeps_source_geometry_and_upgrades_on_zoom() {
     use crate::{
         platform::Settings,
@@ -250,9 +297,28 @@ fn fitted_preview_keeps_source_geometry_and_upgrades_on_zoom() {
     let rotated = viewer.preview(500., 500.).unwrap().image.unwrap();
     assert_eq!(rotated.pixels.dimensions(), (1025, 5));
     viewer.dispatch(Action::Original);
-    assert!(viewer.preview(500., 500.).is_some());
+    let pending = viewer.preview(500., 500.).unwrap();
+    assert!(pending.w <= 8192. && pending.h <= 8192.);
     let full = wait(&mut viewer, 33);
     assert!(full.pixels.width() >= 500);
     assert_ne!(overview.id, full.id);
+    viewer.dispatch(Action::Pan(-2000., 0.));
+    let moved = wait(&mut viewer, 33);
+    assert_ne!(moved.id, full.id);
+    viewer.dispatch(Action::Fit);
+    let fit = wait(&mut viewer, 5);
+    assert_eq!(fit.id, rotated.id);
+    viewer.dispatch(Action::RotateLeft);
+    let restored = wait(&mut viewer, 1025);
+    assert!(restored.pixels == overview.pixels);
+    viewer.dispatch(Action::Original);
+    viewer.dispatch(Action::Zoom(32.));
+    for _ in 0..4 {
+        let card = viewer.preview(500., 500.).unwrap();
+        assert!(card.w <= 8192. && card.h <= 8192.);
+        assert!(card.x <= 0. && card.y <= 0.);
+        assert!(card.x + card.w >= 500. && card.y + card.h >= 500.);
+        viewer.dispatch(Action::RotateRight);
+    }
     assert!(viewer.title(true).contains("33x8193"));
 }
