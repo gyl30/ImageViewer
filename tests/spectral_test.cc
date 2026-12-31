@@ -1,5 +1,6 @@
 #include "image_decode.h"
 #include "image_loader.h"
+#include "image_pipeline.h"
 #include "jpeg_spectral.h"
 #include "jpeg_scan.h"
 #include <QColorSpace>
@@ -86,6 +87,35 @@ class spectral_test : public QObject
             QVERIFY(error.isEmpty());
             QCOMPARE(image.isNull(), mode == encoding::spectral);
             QCOMPARE(load_image_file(path, 0).first.size(), size);
+        }
+    }
+
+    void preview_matches_qt_at_native_and_reduced_sizes()
+    {
+        QTemporaryDir dir;
+        const QSize size(719, 9217);
+        for (const auto [sampling, mode] : {std::pair{1, encoding::spectral}, {2, encoding::spectral}, {1, encoding::extended}})
+        {
+            const auto path = dir.filePath("preview.jpg");
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            const auto data = make_jpeg(size, sampling, mode);
+            QCOMPARE(out.write(data), data.size());
+            out.close();
+            image_pipeline pipeline;
+            for (int scale : {8, 4, 2, 1})
+            {
+                const QSize target(size.width() / scale, size.height() / scale);
+                QImageReader reader(path);
+                reader.setScaledSize(target);
+                const auto reference = reader.read();
+                QVERIFY(!reference.isNull());
+                preview_result result(path);
+                result.decode(target, 0, [] { return false; }, {}, &pipeline);
+                QCOMPARE(result.image, reference);
+                QCOMPARE(result.image.colorSpace(), reference.colorSpace());
+                QCOMPARE(result.source_size, size);
+            }
         }
     }
 

@@ -115,7 +115,25 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
         pending->done = true;
         pending->finished.wakeAll();
     });
-    auto image = reader.read();
+    QImage image;
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    // 预览与图库共用扫描索引。Qt 缩放尺寸向下取整，libjpeg 在边缘补齐像素。
+    const auto original = reader.size();
+    if (preview && format == "jpeg" && use_band_reader(original) && original.width() <= 2048 &&
+        original.height() >= 8192 && version.bytes <= 16 * 1024 * 1024 &&
+        qint64{original.width()} * original.height() * 4 <= kMaxImageAllocMB * 1024LL * 1024 &&
+        reader.transformation() == QImageIOHandler::TransformationNone)
+    {
+        const auto layout = header(path, version).jpeg;
+        if (layout && layout->spectral_scan)
+        {
+            const load_task task{0, path, size, 0, original, QRect(QPoint(), original)};
+            const auto rows = spectral.read(file, task, version, layout->spectral_scan);
+            if (!rows.isNull()) { image = rows.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation); }
+        }
+    }
+#endif
+    if (image.isNull() && !file.cancelled()) { image = reader.read(); }
     if (!file.cancelled()) { pending->image = image; }
     return image;
 }
