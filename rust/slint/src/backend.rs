@@ -559,22 +559,21 @@ impl Controller {
                             return;
                         }
                         restore_geometry.set(None);
-                        if let Some(pos) = saved.position {
-                            imageviewer_core::platform::x11::restore_outer_position(
-                                native,
-                                scale as f32,
-                                pos,
-                            );
-                        }
-                        if !saved.maximized
-                            && !native.is_maximized()
-                            && let Some([w, h]) = saved.size
-                        {
-                            let size = slint::winit_030::winit::dpi::LogicalSize::new(w, h)
-                                .to_physical::<u32>(scale);
-                            if native.inner_size() != size {
-                                let _ = native.request_inner_size(size);
-                                return;
+                        if !saved.maximized && !native.is_maximized() {
+                            if let Some(pos) = saved.position {
+                                imageviewer_core::platform::x11::restore_outer_position(
+                                    native,
+                                    scale as f32,
+                                    pos,
+                                );
+                            }
+                            if let Some([w, h]) = saved.size {
+                                let size = slint::winit_030::winit::dpi::LogicalSize::new(w, h)
+                                    .to_physical::<u32>(scale);
+                                if native.inner_size() != size {
+                                    let _ = native.request_inner_size(size);
+                                    return;
+                                }
                             }
                         }
                     }
