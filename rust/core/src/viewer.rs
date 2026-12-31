@@ -17,7 +17,7 @@ mod tests;
 use crate::{
     catalog::{self, Catalog, SortKey, State, name},
     layout::{Layout, SelectionScroll},
-    media::PreviewDecoder,
+    media::{PreviewDecoder, PreviewTarget},
     platform::{self, Settings},
     source::{Removal, Source},
     thumbnails::Thumbnails,
@@ -220,7 +220,7 @@ impl Viewer {
         Ok(viewer)
     }
 
-    fn with_settings(settings: Settings, cache: Option<PathBuf>) -> io::Result<Self> {
+    pub(crate) fn with_settings(settings: Settings, cache: Option<PathBuf>) -> io::Result<Self> {
         Ok(Self {
             system_theme: None,
             wake: Arc::new(|| {}),
@@ -544,9 +544,14 @@ impl Viewer {
     /// 只返回已就绪的预览帧。加载期间不提供可缩放、旋转的原图。
     pub fn preview(&mut self, width: f32, height: f32) -> Option<Card> {
         let viewport = Rect::from_min_size(pos2(0., 0.), vec2(width.max(1.), height.max(1.)));
-        self.preview
-            .as_mut()?
-            .card(viewport, self.settings.preview.mode)
+        let preview = self.preview.as_mut()?;
+        let card = preview.card(viewport, self.settings.preview.mode)?;
+        if preview.needs_detail() {
+            let wake = self.wake.clone();
+            let path = preview.source.path(&self.catalog, preview.index);
+            preview.load_detail(self.decoder.start(path, None, move || wake()));
+        }
+        Some(card)
     }
 
     /// 翻图时短暂保留上一帧，适应窗口模式优先显示目标图片的缩略图。
@@ -630,9 +635,16 @@ impl Viewer {
             .filter(|_| !activate)
             .and_then(|p| source.adjacent(&self.catalog, p.index, i));
         let wake = self.wake.clone();
-        let frames = self
-            .decoder
-            .start(source.path(&self.catalog, i), adjacent, move || wake());
+        let target = if self.settings.preview.mode == crate::view::Mode::Fit {
+            PreviewTarget::Fit
+        } else {
+            PreviewTarget::Limit(u32::MAX)
+        };
+        let frames =
+            self.decoder
+                .start_for(source.path(&self.catalog, i), adjacent, target, move || {
+                    wake()
+                });
         self.selection_due = None;
         self.decoder.release_selection();
         let mut next = Preview::new(source, i, frames);

@@ -41,6 +41,7 @@ pub(super) struct Preview {
     original: Vec2,
     viewport: Rect,
     scale: f32,
+    overview_scale: Option<f32>,
 }
 
 impl Preview {
@@ -67,6 +68,7 @@ impl Preview {
             original: Vec2::ZERO,
             viewport: Rect::ZERO,
             scale: 1.,
+            overview_scale: None,
         }
     }
 
@@ -156,7 +158,14 @@ impl Preview {
         }
         match self.frames.try_recv() {
             Ok(Ok(frame)) => {
-                self.original = vec2(frame.pixels.width() as f32, frame.pixels.height() as f32);
+                let (w, h) = frame
+                    .overview_of
+                    .unwrap_or_else(|| frame.pixels.dimensions());
+                self.original = vec2(w as f32, h as f32);
+                self.overview_scale = frame.overview_of.map(|_| {
+                    (frame.pixels.width() as f32 / self.original.x)
+                        .min(frame.pixels.height() as f32 / self.original.y)
+                });
                 self.cached_region = None;
                 let mut picture = Picture::new(if needs_region(&frame.pixels) {
                     frame.pixels
@@ -180,6 +189,15 @@ impl Preview {
         self.thumbnail = None;
         self.slide_start.get_or_insert(now);
         true
+    }
+
+    pub fn needs_detail(&self) -> bool {
+        self.overview_scale.is_some_and(|limit| self.scale > limit)
+    }
+
+    pub fn load_detail(&mut self, frames: PreviewStream) {
+        self.overview_scale = None;
+        self.frames = frames;
     }
 
     pub fn restart_slide(&mut self, now: Instant) {

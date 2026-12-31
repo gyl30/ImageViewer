@@ -68,6 +68,63 @@ pub(super) fn idct(size: usize, block: &[i32; 64], dest: &mut [i16], stride: usi
                 [8192, -11190, 10033, -8192, 5793, -2998],
             ],
         ),
+        8 if block[1..] == [0; 63] => {
+            let dc = (((block[0] + 4) >> 3) + 128).clamp(0, 255) as i16;
+            for row in dest.chunks_mut(stride).take(8) {
+                row[..8].fill(dc);
+            }
+        }
+        8 => full(block, dest, stride),
         _ => unreachable!(),
+    }
+}
+
+// 原尺寸使用与整图解码相同的整数逆变换，列变换留下两位小数，行变换时一起舍入。
+fn pass(values: [i32; 8], shift: u32) -> [i32; 8] {
+    use std::num::Wrapping as W;
+    let [a, b, c, d, e, f, g, h] = values.map(W);
+    let base = a * W(8192) + W(1 << (shift - 1));
+    let even = e * W(8192);
+    let sum = (c + g) * W(4433);
+    let lo = sum + c * W(6270);
+    let hi = sum - g * W(15137);
+    let x = [
+        base + even + lo,
+        base - even + hi,
+        base - even - hi,
+        base + even - lo,
+    ];
+    let sum = (b + d + f + h) * W(9633);
+    let outer = sum - (b + h) * W(7373);
+    let inner = sum - (d + f) * W(20995);
+    let left = (b + f) * W(3196);
+    let right = (d + h) * W(16069);
+    let y = [
+        outer - left + b * W(12299),
+        inner - right + d * W(25172),
+        inner - left + f * W(16819),
+        outer - right + h * W(2446),
+    ];
+    let mut result = [0; 8];
+    for i in 0..4 {
+        result[i] = (x[i] + y[i]).0 >> shift;
+        result[7 - i] = (x[i] - y[i]).0 >> shift;
+    }
+    result
+}
+
+fn full(input: &[i32; 64], dest: &mut [i16], stride: usize) {
+    let mut tmp = [[0; 8]; 8];
+    for x in 0..8 {
+        let column = pass(std::array::from_fn(|y| input[y * 8 + x]), 11);
+        for y in 0..8 {
+            tmp[y][x] = column[y];
+        }
+    }
+    for (row, out) in tmp.into_iter().zip(dest.chunks_mut(stride)) {
+        let values = pass(row, 18);
+        for (pixel, v) in out.iter_mut().zip(values) {
+            *pixel = (v + 128).clamp(0, 255) as i16;
+        }
     }
 }

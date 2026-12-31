@@ -47,6 +47,7 @@ pub struct Frame<P = RgbaImage> {
     pub pixels: P,
     pub delay: Option<Duration>,
     pub status: String,
+    pub(crate) overview_of: Option<(u32, u32)>,
 }
 
 enum Decoder {
@@ -431,16 +432,22 @@ pub fn preview(
 ) -> Result<(), String> {
     preview_versioned(
         path,
-        max_side,
+        PreviewTarget::Limit(max_side),
         FileVersion::read(path),
         || false,
         |_, frame| emit(frame),
     )
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PreviewTarget {
+    Fit,
+    Limit(u32),
+}
+
 fn preview_versioned(
     path: &Path,
-    max_side: u32,
+    target: PreviewTarget,
     initial: Option<FileVersion>,
     cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
     mut emit: impl FnMut(FileVersion, Frame) -> bool,
@@ -458,17 +465,10 @@ fn preview_versioned(
             if cancelled() {
                 return Ok(());
             }
-            play(
-                path,
-                version,
-                max_side,
-                source,
-                cancelled.clone(),
-                |frame| {
-                    displayed = true;
-                    emit(version, frame)
-                },
-            )
+            play(path, version, target, source, cancelled.clone(), |frame| {
+                displayed = true;
+                emit(version, frame)
+            })
         });
         if cancelled() {
             return Ok(());
@@ -483,7 +483,7 @@ fn preview_versioned(
 fn play(
     path: &Path,
     original: FileVersion,
-    max_side: u32,
+    target: PreviewTarget,
     mut source: Source,
     cancelled: impl Fn() -> bool + Clone + Send + Sync + 'static,
     mut emit: impl FnMut(Frame) -> bool,
@@ -493,6 +493,25 @@ fn play(
     let mut remaining = source.plays(path)?;
     let format = source.format;
     let size = source.size;
+    if source.orientation == Orientation::NoTransforms
+        && let Decoder::Jpeg(decoder) = &mut source.decoder
+        && let Some(pixels) = jpeg::preview(decoder, size, target, &cancelled)
+    {
+        original.check(path)?;
+        if !cancelled() {
+            emit(Frame {
+                pixels,
+                delay: None,
+                status: status::text(path, original.bytes, format, &capture, size, size),
+                overview_of: (target == PreviewTarget::Fit).then_some(size),
+            });
+        }
+        return Ok(());
+    }
+    let max_side = match target {
+        PreviewTarget::Limit(limit) => limit,
+        PreviewTarget::Fit => u32::MAX,
+    };
     loop {
         if cancelled() {
             return Ok(());
@@ -532,6 +551,7 @@ fn play(
                 pixels: frame.into_buffer(),
                 delay,
                 status: status.clone(),
+                overview_of: None,
             }) || cancelled()
             {
                 return Ok(());

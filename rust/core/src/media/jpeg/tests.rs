@@ -190,3 +190,69 @@ fn prefetch_counts_padded_blocks_for_each_jpeg_component() {
     let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
     assert_eq!(coefficient_bytes(&mut decoder), Some(0));
 }
+
+#[test]
+fn row_previews_match_the_decoder_at_both_resolutions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preview.jpg");
+    for sampling in [1, 2] {
+        std::fs::write(&path, spectral_image(sampling)).unwrap();
+        for target in [PreviewTarget::Fit, PreviewTarget::Limit(u32::MAX)] {
+            let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+            let actual = preview(&mut decoder, (33, 8193), target, &|| false);
+            if target == PreviewTarget::Fit {
+                decoder.set_options(decoder.options().jpeg_set_scale(JpegScale::Eighth));
+            }
+            let expected = decoder.decode().unwrap();
+            if sampling == 2 && target != PreviewTarget::Fit {
+                assert!(actual.is_none());
+            } else {
+                let actual = actual.unwrap_or_else(|| {
+                    panic!("sampling={sampling}, fit={}", target == PreviewTarget::Fit)
+                });
+                assert!(actual.as_raw() == &expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_preview_keeps_source_geometry_and_upgrades_on_zoom() {
+    use crate::{
+        platform::Settings,
+        viewer::{Action, Viewer},
+    };
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.jpg");
+    std::fs::write(&path, spectral_image(1)).unwrap();
+    let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
+    viewer.dispatch(Action::Open(path));
+    let wait = |viewer: &mut Viewer, height| {
+        let start = Instant::now();
+        loop {
+            viewer.tick(false);
+            if let Some(card) = viewer.preview(500., 500.) {
+                let image = card.image.unwrap();
+                if image.pixels.height() == height {
+                    return image;
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let overview = wait(&mut viewer, 1025);
+    assert_eq!(overview.pixels.width(), 5);
+    assert!(viewer.title(true).contains("33x8193"));
+    assert!(viewer.status(true).contains("33x8193"));
+    viewer.dispatch(Action::RotateRight);
+    let rotated = viewer.preview(500., 500.).unwrap().image.unwrap();
+    assert_eq!(rotated.pixels.dimensions(), (1025, 5));
+    viewer.dispatch(Action::Original);
+    assert!(viewer.preview(500., 500.).is_some());
+    let full = wait(&mut viewer, 33);
+    assert!(full.pixels.width() >= 500);
+    assert_ne!(overview.id, full.id);
+    assert!(viewer.title(true).contains("33x8193"));
+}

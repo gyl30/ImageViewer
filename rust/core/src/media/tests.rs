@@ -157,7 +157,7 @@ fn cancellation_during_open_is_silent() {
     let check = opened.clone();
     preview_versioned(
         &path,
-        u32::MAX,
+        PreviewTarget::Limit(u32::MAX),
         FileVersion::read(&path),
         move || check.swap(true, Ordering::Relaxed),
         |_, _| panic!("已取消的预览不应产生图片"),
@@ -215,7 +215,7 @@ fn cancelling_during_png_decode_discards_partial_pixels() {
             let check = polls.clone();
             preview_versioned(
                 &path,
-                side,
+                PreviewTarget::Limit(side),
                 FileVersion::read(&path),
                 move || check.fetch_add(1, Ordering::Relaxed) >= 16,
                 |_, _| panic!("行间取消后不应发送图片"),
@@ -233,7 +233,7 @@ fn cancelling_animation_stops_after_the_displayed_frame() {
     let check = cancelled.clone();
     preview_versioned(
         &path,
-        u32::MAX,
+        PreviewTarget::Limit(u32::MAX),
         FileVersion::read(&path),
         move || check.load(Ordering::Relaxed),
         |_, _| {

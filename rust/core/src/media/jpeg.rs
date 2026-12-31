@@ -6,7 +6,9 @@ use zune_jpeg::{
     zune_core::{bytestream::ZSeekFrom, colorspace::ColorSpace, options::DecoderOptions},
 };
 
-use super::{CORRUPT, Input, MAX_BYTES, TOO_LARGE, read_error};
+use super::{
+    CORRUPT, Input, MAX_BYTES, PreviewTarget, RowWindow, TOO_LARGE, Thumbnail, read_error,
+};
 
 mod spectral;
 
@@ -148,14 +150,14 @@ pub(super) fn row_thumbnail(
     decoder: &mut Decoder,
     size: (u32, u32),
     target: (u32, u32),
-    window: super::RowWindow,
+    window: RowWindow,
     cancelled: &dyn Fn() -> bool,
-) -> Option<super::Thumbnail> {
+) -> Option<Thumbnail> {
     if size.0 > 2048
         || size.1 < 8192
         || target.0 == 0
         || target.1 == 0
-        || window == super::RowWindow::FULL && decoder.buffers_all_coefficients() != Some(true)
+        || window == RowWindow::FULL && decoder.buffers_all_coefficients() != Some(true)
         || cancelled()
     {
         return None;
@@ -163,12 +165,54 @@ pub(super) fn row_thumbnail(
     let ratio = scale(decoder, size, target).0?;
     let side = ratio.numerator() * 8 / ratio.denominator();
     let (w, h) = decoder.scaled_dimensions(ratio)?;
-    if side > 4
-        || w * h > 6 * 1024 * 1024
-        || super::intermediate_size((w as u32, h as u32), target).is_some()
+    let scaled = (w as u32, h as u32);
+    if side > 4 || w * h > 6 * 1024 * 1024 || super::intermediate_size(scaled, target).is_some() {
+        return None;
+    }
+    row_image(decoder, side, scaled, target, window, cancelled)
+}
+
+pub(super) fn preview(
+    decoder: &mut Decoder,
+    size: (u32, u32),
+    target: PreviewTarget,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<RgbaImage> {
+    let (w, h) = size;
+    if w > 2048
+        || h < 8192
+        || u64::from(w) * u64::from(h) > MAX_BYTES / 4
+        || decoder.buffers_all_coefficients() != Some(true)
     {
         return None;
     }
+    let (side, output) = match target {
+        PreviewTarget::Fit => (1, (w.div_ceil(8), h.div_ceil(8))),
+        PreviewTarget::Limit(limit) if limit >= w.max(h) => {
+            // 原尺寸色度上采样需要相邻行，交给常规解码器处理。
+            if decoder
+                .raw_output()
+                .layout()?
+                .iter()
+                .any(|p| p.horizontal_sampling_factor > 1 || p.vertical_sampling_factor > 1)
+            {
+                return None;
+            }
+            (8, size)
+        }
+        _ => return None,
+    };
+    row_image(decoder, side, output, output, RowWindow::FULL, cancelled).map(|image| image.pixels)
+}
+
+fn row_image(
+    decoder: &mut Decoder,
+    side: usize,
+    size: (u32, u32),
+    target: (u32, u32),
+    window: RowWindow,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Thumbnail> {
     // 各次扫描共享同一份压缩数据。回退整图解码时仍须从原来的扫描位置继续。
     let reader = decoder.inner_reader();
     let pos = reader.position().ok()?;
@@ -189,15 +233,7 @@ pub(super) fn row_thumbnail(
     if cancelled() {
         return None;
     }
-    spectral::decode(
-        decoder,
-        &data,
-        side,
-        (w as u32, h as u32),
-        target,
-        window,
-        cancelled,
-    )
+    spectral::decode(decoder, &data, side, size, target, window, cancelled)
 }
 
 #[cfg(test)]

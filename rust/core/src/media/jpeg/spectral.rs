@@ -137,7 +137,7 @@ pub(super) fn decode(
         return None;
     }
     let mut scans = Scans::parse(data, decoder.dimensions()?)?;
-    if !matches!(side * scans.sampling, 1 | 2 | 3 | 4 | 6) {
+    if !matches!((side, scans.sampling), (1..=4 | 8, 1) | (1..=3, 2)) {
         return None;
     }
     let quant = decoder.raw_output().quantization_tables()?;
@@ -227,12 +227,11 @@ pub(super) fn decode(
             stripe(next, next == y / step, &mut planes).ok_or(CORRUPT)?;
             next += 1;
         }
-        for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let i = r * stride + x;
-            let cb = i32::from(planes[1][i]) - 128;
-            let cr = i32::from(planes[2][i]) - 128;
-            let channel =
-                |n: i32| (i32::from(planes[0][i]) + ((n + 32768) >> 16)).clamp(0, 255) as u8;
+        let [luma, blue, red] = planes.each_ref().map(|plane| &plane[r * stride..][..width]);
+        for (x, pixel) in line.as_chunks_mut::<4>().0[..width].iter_mut().enumerate() {
+            let cb = i32::from(blue[x]) - 128;
+            let cr = i32::from(red[x]) - 128;
+            let channel = |n: i32| (i32::from(luma[x]) + ((n + 32768) >> 16)).clamp(0, 255) as u8;
             *pixel = [
                 channel(91881 * cr),
                 channel(-22554 * cb - 46802 * cr),

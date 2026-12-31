@@ -1,4 +1,6 @@
-use super::{Decoder, FileVersion, Frame, RgbaImage, Source, play, preview_versioned};
+use super::{
+    Decoder, FileVersion, Frame, PreviewTarget, RgbaImage, Source, play, preview_versioned,
+};
 use crate::worker::{Results, Worker};
 use lru::LruCache;
 use std::{
@@ -36,6 +38,7 @@ impl From<Frame> for SharedFrame {
             pixels: Arc::new(frame.pixels),
             delay: frame.delay,
             status: frame.status,
+            overview_of: frame.overview_of,
         }
     }
 }
@@ -243,17 +246,24 @@ impl Prefetch {
             return None;
         }
         self.active.upgrade()?;
-        play(path, version, u32::MAX, source, cancelled, |frame| {
-            if self.active.upgrade().is_some()
-                && let Some(cache) = self.cache.upgrade()
-            {
-                cache
-                    .lock()
-                    .unwrap()
-                    .insert(path.clone(), version, frame.into());
-            }
-            false
-        })
+        play(
+            path,
+            version,
+            PreviewTarget::Limit(u32::MAX),
+            source,
+            cancelled,
+            |frame| {
+                if self.active.upgrade().is_some()
+                    && let Some(cache) = self.cache.upgrade()
+                {
+                    cache
+                        .lock()
+                        .unwrap()
+                        .insert(path.clone(), version, frame.into());
+                }
+                false
+            },
+        )
         .ok()
     }
 }
@@ -322,6 +332,16 @@ impl PreviewDecoder {
         adjacent: Option<&Path>,
         wake: impl Fn() + Clone + Send + 'static,
     ) -> PreviewStream {
+        self.start_for(path, adjacent, PreviewTarget::Limit(u32::MAX), wake)
+    }
+
+    pub(crate) fn start_for(
+        &self,
+        path: &Path,
+        adjacent: Option<&Path>,
+        target: PreviewTarget,
+        wake: impl Fn() + Clone + Send + 'static,
+    ) -> PreviewStream {
         let path = path.to_owned();
         let (claim, wait_sender) = self
             .slot
@@ -348,7 +368,10 @@ impl PreviewDecoder {
                 cache.refresh_budget(Instant::now(), available_memory);
                 (cache.limit, version.and_then(|v| cache.get(&path, v)))
             });
-            let readable = |_: &SharedFrame| std::fs::File::open(&path).is_ok();
+            let readable = |frame: &SharedFrame| {
+                (frame.overview_of.is_none() || target == PreviewTarget::Fit)
+                    && std::fs::File::open(&path).is_ok()
+            };
             let mut next = next;
             let mut show = |frame: SharedFrame| {
                 let prefetch_allowed = frame.delay.is_none() && frame.pixels.len() <= limit / 2;
@@ -392,7 +415,7 @@ impl PreviewDecoder {
             }
             let result = preview_versioned(
                 &path,
-                u32::MAX,
+                target,
                 version,
                 cancelled.clone(),
                 |version, frame| {
@@ -433,6 +456,7 @@ mod tests {
             pixels: Arc::new(RgbaImage::new(width, 1)),
             delay: None,
             status: String::new(),
+            overview_of: None,
         }
     }
 
