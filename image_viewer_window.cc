@@ -288,7 +288,7 @@ void image_viewer_window::load_image(const QString& path, bool movie_fallback)
 void image_viewer_window::display_preview(preview_frame frame)
 {
     displayed_version_ = frame.version;
-    tile_correction_ = frame.tile_correction;
+    tile_source_ = frame.tile_source;
     display_image(frame.pixmap, frame.status, frame.original_size);
     resume_prefetch(frame.decoded_bytes);
     schedule_memory_release();
@@ -567,7 +567,8 @@ void image_viewer_window::show_tiles(int divisor)
     tile_divisor_ = divisor;
     if (!tiles_item_)
     {
-        tiles_item_ = new jpeg_tiles_item(current_path_, displayed_version_, original_size_, *tile_correction_);
+        tiles_item_ = new jpeg_tiles_item(current_path_, displayed_version_, original_size_, tile_source_->correction,
+                                          tile_source_->spectral_scan);
         tiles_item_->setTransform(orientation_);
         scene_->addItem(tiles_item_);
         // 以图层为接收者，图层删除后滚动不再触发。
@@ -596,7 +597,7 @@ void image_viewer_window::update_tiles()
 // 图块无法读取或可见范围超出预算时，这张图片退回整图解码。
 void image_viewer_window::abandon_tiles()
 {
-    tile_correction_.reset();
+    tile_source_.reset();
     delete tiles_item_;
     ensure_resolution();
 }
@@ -630,7 +631,7 @@ void image_viewer_window::ensure_resolution()
         return;
     }
     const QSize target = reduced_jpeg_size(original_size_, required);
-    if (tile_correction_)
+    if (tile_source_)
     {
         show_tiles(qRound(qreal(original_size_.width()) / target.width()));
         return;
@@ -837,7 +838,7 @@ bool image_viewer_window::event(QEvent* event)
         update_minimized_state();
         schedule_memory_release();
         // 不可见期间图块会停止解码或被释放，重新显示时补齐。
-        if (tile_correction_ && isVisible() && !minimized_) { ensure_resolution(); }
+        if (tile_source_ && isVisible() && !minimized_) { ensure_resolution(); }
     }
     return handled;
 }

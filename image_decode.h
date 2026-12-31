@@ -31,6 +31,12 @@ class image_file final : public QFile
     std::function<bool()> cancelled_;
 };
 
+struct jpeg_tile_source
+{
+    QTransform correction;
+    int spectral_scan = 0;
+};
+
 struct preview_result
 {
     explicit preview_result(const QString& path) : source(path), version(image_version::read(path)) {}
@@ -47,8 +53,8 @@ struct preview_result
     image_version version;
     QImage image;
     QSize original_size;
-    // 有值时图像是底图，细节可按区域读取，内容是显示前要做的方向校正。
-    std::optional<QTransform> tile_correction;
+    // 有值时图像是底图，细节可按区域读取。
+    std::optional<jpeg_tile_source> tile_source;
     QString status;
     QString error;
 };
@@ -61,7 +67,7 @@ struct preview_frame
     image_version version;
     QString status;
     QSize original_size;
-    std::optional<QTransform> tile_correction;
+    std::optional<jpeg_tile_source> tile_source;
     qsizetype decoded_bytes;
     QPixmap pixmap;
 };

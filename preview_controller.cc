@@ -52,7 +52,7 @@ const preview_frame* preview_controller::find(const QString& path, QSize viewpor
 {
     if (const auto* full = full_.find(path)) { return full; }
     const auto* reduced = reduced_.find(path);
-    if (reduced && reduced->tile_correction) { return reduced; }
+    if (reduced && reduced->tile_source) { return reduced; }
     if (!reduced || viewport.isEmpty()) { return nullptr; }
     // 窗口或查看模式变化后，不够清晰的分级帧不能代替重新解码。
     const auto required = QSizeF(reduced->original_size).scaled(viewport, Qt::KeepAspectRatio);

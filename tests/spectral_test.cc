@@ -2,9 +2,12 @@
 #include "image_loader.h"
 #include "image_pipeline.h"
 #include "jpeg_spectral.h"
+#include "jpeg_tiles_item.h"
 #include "jpeg_scan.h"
 #include <QColorSpace>
 #include <QImageReader>
+#include <QPainter>
+#include <QStyleOptionGraphicsItem>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <cstdio>
@@ -111,11 +114,55 @@ class spectral_test : public QObject
                 const auto reference = reader.read();
                 QVERIFY(!reference.isNull());
                 preview_result result(path);
-                result.decode(target, 0, [] { return false; }, {}, &pipeline);
+                result.decode(target, 0, [] { return false; }, target, &pipeline);
+                QCOMPARE(result.tile_source.has_value(), mode == encoding::spectral && scale != 1);
                 QCOMPARE(result.image, reference);
                 QCOMPARE(result.image.colorSpace(), reference.colorSpace());
                 QCOMPARE(result.source_size, size);
             }
+        }
+    }
+
+    void preview_tiles_match_full_image_after_jump_and_backtrack_data()
+    {
+        QTest::addColumn<int>("sampling");
+        QTest::newRow("444") << 1;
+        QTest::newRow("420") << 2;
+    }
+
+    void preview_tiles_match_full_image_after_jump_and_backtrack()
+    {
+        QFETCH(int, sampling);
+        QTemporaryDir dir;
+        const auto path = dir.filePath("tiles.jpg");
+        const QSize size(719, 9217);
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        const auto bytes = make_jpeg(size, sampling);
+        QCOMPARE(out.write(bytes), bytes.size());
+        out.close();
+        image_pipeline pipeline;
+        preview_result result(path);
+        result.decode({800, 600}, 0, [] { return false; }, {800, 600}, &pipeline);
+        QVERIFY(result.tile_source);
+        jpeg_tiles_item item(path, result.version, size, {}, result.tile_source->spectral_scan);
+        const auto full = QImageReader(path).read();
+        QVERIFY(!full.isNull());
+        for (int y : {4096, 4700, 8617, 0})
+        {
+            const QRect area(0, y, size.width(), 600);
+            QVERIFY(item.show_region(area, 1));
+            QTRY_VERIFY(item.is_complete());
+            QVERIFY(item.tile_bytes() < full.sizeInBytes());
+            QImage actual(area.size(), QImage::Format_RGB32);
+            actual.setColorSpace(full.colorSpace());
+            QPainter painter(&actual);
+            painter.translate(0, -y);
+            QStyleOptionGraphicsItem option;
+            option.exposedRect = area;
+            item.paint(&painter, &option, nullptr);
+            painter.end();
+            QCOMPARE(actual, full.copy(area));
         }
     }
 

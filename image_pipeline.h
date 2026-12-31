@@ -42,7 +42,8 @@ class image_pipeline
     image_header header(const QString& path, image_version version);
     void clear();
     [[nodiscard]] qint64 retained_bytes() const;
-    QImage read_pixels(QImageReader& reader, image_file& file, image_version version, bool preview);
+    QImage read_pixels(QImageReader& reader, image_file& file, image_version version, bool preview,
+                       int* spectral_scan = nullptr);
     [[nodiscard]] qint64 preview_bytes() const { return preview_bytes_.load(); }
 
    private:
@@ -55,6 +56,7 @@ class image_pipeline
         QWaitCondition finished;
         bool done = false;
         QImage image;
+        int spectral_scan = 0;
     };
 
     QMutex mutex_;

@@ -7,6 +7,10 @@
 #include <QStyleOptionGraphicsItem>
 #include <QtConcurrent>
 #include "jpeg_region_reader.h"
+#ifdef IMAGEVIEWER_JPEG_BANDS
+#include "image_decode.h"
+#include "jpeg_spectral.h"
+#endif
 #ifdef Q_OS_LINUX
 #include "discard_pages.h"
 #endif
@@ -28,9 +32,61 @@ int distance(const QRect& area, QPoint tile)
 }
 }
 
-jpeg_tiles_item::jpeg_tiles_item(QString path, image_version version, QSize original_size, const QTransform& correction)
+#ifdef IMAGEVIEWER_JPEG_BANDS
+struct jpeg_tiles_item::spectral_tiles
+{
+    QSize original;
+    int first_scan;
+    jpeg_spectral_cache cache;
+
+    spectral_tiles(QSize size, int scan) : original(size), first_scan(scan) {}
+
+    decode_result decode(const decode_request& request)
+    {
+        decode_result result;
+        result.divisor = request.divisor;
+        image_file file(request.path, [&]() { return request.stopped->load(); });
+        if (!file.open(QIODevice::ReadOnly)) { return result; }
+        const int divisor = request.divisor;
+        const QSize target(original.width() / divisor, original.height() / divisor);
+        const layer source{divisor, request.raw_size, {}};
+        // 逐排推进同一次扫描，整宽的中间像素最多只保留一排。
+        for (int y = request.tiles.top(); y <= request.tiles.bottom(); ++y)
+        {
+            const int top = y * kTileSize * divisor;
+            const QRect clip(0, top, original.width(), std::min(original.height() - top, kTileSize * divisor));
+            const load_task task{0, request.path, target, 0, original, clip};
+            const auto rows = cache.read(file, task, request.version, first_scan);
+            if (*request.stopped)
+            {
+                result.status = decode_status::done;
+                return result;
+            }
+            for (int x = request.tiles.left(); x <= request.tiles.right(); ++x)
+            {
+                const QPoint key(x, y);
+                if (request.present.contains(key)) { continue; }
+                const auto area = tile_rect(source, key).translated(0, -y * kTileSize);
+                if (!rows.rect().contains(area)) { return result; }
+                auto tile = rows.copy(area);
+                if (tile.isNull()) { return result; }
+                result.tiles.insert(key, std::move(tile));
+            }
+        }
+        result.status = decode_status::done;
+        return result;
+    }
+};
+#endif
+
+jpeg_tiles_item::jpeg_tiles_item(QString path, image_version version, QSize original_size, const QTransform& correction, int spectral_scan)
     : path_(std::move(path)), version_(version), original_size_(original_size), correction_(correction)
 {
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    if (spectral_scan) { spectral_ = std::make_shared<spectral_tiles>(original_size, spectral_scan); }
+#else
+    Q_UNUSED(spectral_scan)
+#endif
     setFlag(ItemUsesExtendedStyleOption);
     connect(&watcher_, &QFutureWatcherBase::finished, this, &jpeg_tiles_item::finish_decode);
 }
@@ -216,6 +272,8 @@ void jpeg_tiles_item::load_missing()
     }
     else
     {
+        // 渐进扫描不能回退，第一次读取时一并保留视口上方的行。
+        if (spectral_) { decoding_tiles_ = wanted_tiles_; }
         // 图块按整排解码，顺路带上左右预备列。
         decoding_tiles_.setLeft(wanted_tiles_.left());
         decoding_tiles_.setRight(wanted_tiles_.right());
@@ -229,7 +287,7 @@ void jpeg_tiles_item::load_missing()
     evict_distant(area_bytes(current_, decoding_tiles_));
     stopped_ = std::make_shared<std::atomic<bool>>(false);
     const decode_request request{path_, version_, correction_, current_.divisor, current_.raw_size, decoding_tiles_,
-                                 current_.tiles.keys(), stopped_};
+                                 current_.tiles.keys(), stopped_, spectral_};
     watcher_.setFuture(QtConcurrent::run(&jpeg_tiles_item::decode, request, std::exchange(reader_, nullptr)));
 }
 
@@ -242,6 +300,9 @@ jpeg_tiles_item::decode_result jpeg_tiles_item::decode(const decode_request& req
         result.status = decode_status::source_changed;
         return result;
     }
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    if (request.spectral) { return request.spectral->decode(request); }
+#endif
     const int start = request.tiles.top() * kTileSize;
     if (!reader || reader->row() > start)
     {
@@ -303,7 +364,7 @@ void jpeg_tiles_item::finish_decode()
         return;
     }
     // 换档前启动的解码结果不再适用。
-    if (result.reader && result.divisor == current_.divisor)
+    if ((result.reader || !result.tiles.isEmpty()) && result.divisor == current_.divisor)
     {
         reader_ = std::move(result.reader);
         current_.tiles.insert(result.tiles);

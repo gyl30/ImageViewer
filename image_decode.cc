@@ -192,7 +192,7 @@ preview_frame::preview_frame(preview_result&& result)
       version(result.version),
       status(std::move(result.status)),
       original_size(result.original_size.isEmpty() ? result.image.size() : result.original_size),
-      tile_correction(result.tile_correction),
+      tile_source(result.tile_source),
       decoded_bytes(result.image.sizeInBytes()),
       pixmap(QPixmap::fromImage(std::move(result.image)))
 {
@@ -364,7 +364,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     if (!overview.isEmpty() && supports_tiles(file, format, size))
     {
         viewport = overview;
-        result.tile_correction = tile_transform(reader.transformation());
+        result.tile_source = jpeg_tile_source{tile_transform(reader.transformation())};
     }
     if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels && pixels(size) <= kMaxPixels)
     {
@@ -403,7 +403,8 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
         }
     }
     if (file.cancelled()) { return {}; }
-    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, true) : reader.read();
+    int spectral_scan = 0;
+    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, true, &spectral_scan) : reader.read();
     if (file.cancelled()) { return {}; }
     if (image.isNull())
     {
@@ -412,6 +413,10 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     }
     if (pixels(image.size()) > kMaxPixels || image.sizeInBytes() > kMaxPixels * 4) { return {{}, kTooLarge}; }
     if (prefetch_budget && image.sizeInBytes() > prefetch_budget) { return {}; }
+    if (spectral_scan && !overview.isEmpty() && decoded_size != size)
+    {
+        result.tile_source = jpeg_tile_source{{}, spectral_scan};
+    }
     return {image.transformed(orientation.correction), {}};
 }
 }

@@ -76,7 +76,8 @@ void image_pipeline::clear()
     reads_.clear();
 }
 
-QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image_version version, bool preview)
+QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image_version version, bool preview,
+                                   int* spectral_scan)
 {
     const auto format = reader.format();
     const auto size = reader.scaledSize().isEmpty() ? reader.size() : reader.scaledSize();
@@ -97,7 +98,11 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
         if (pending->path != path || !(pending->version == version) || pending->size != size || pending->format != format) { continue; }
         while (!pending->done && !file.cancelled()) { pending->finished.wait(&mutex_, 10); }
         if (file.cancelled()) { return {}; }
-        if (!pending->image.isNull()) { return pending->image; }
+        if (!pending->image.isNull())
+        {
+            if (spectral_scan) { *spectral_scan = pending->spectral_scan; }
+            return pending->image;
+        }
         // 首个请求已取消或失败，其他请求仍有自己的文件和取消标记。
         break;
     }
@@ -129,11 +134,16 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
         {
             const load_task task{0, path, size, 0, original, QRect(QPoint(), original)};
             const auto rows = spectral.read(file, task, version, layout->spectral_scan);
-            if (!rows.isNull()) { image = rows.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation); }
+            if (!rows.isNull())
+            {
+                image = rows.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                if (!image.isNull()) { pending->spectral_scan = layout->spectral_scan; }
+            }
         }
     }
 #endif
     if (image.isNull() && !file.cancelled()) { image = reader.read(); }
+    if (spectral_scan) { *spectral_scan = pending->spectral_scan; }
     if (!file.cancelled()) { pending->image = image; }
     return image;
 }

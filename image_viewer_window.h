@@ -147,7 +147,7 @@ class image_viewer_window : public QMainWindow
     image_version displayed_version_;
     QFutureWatcher<preview_result>* detail_watcher_ = nullptr;
     QSize detail_size_;
-    std::optional<QTransform> tile_correction_;
+    std::optional<jpeg_tile_source> tile_source_;
     QPointer<jpeg_tiles_item> tiles_item_;
     int tile_divisor_ = 1;
     QTimer* tiles_timer_ = nullptr;

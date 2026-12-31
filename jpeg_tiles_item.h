@@ -22,7 +22,7 @@ class jpeg_tiles_item : public QGraphicsObject
     Q_OBJECT
 
    public:
-    jpeg_tiles_item(QString path, image_version version, QSize original_size, const QTransform& correction);
+    jpeg_tiles_item(QString path, image_version version, QSize original_size, const QTransform& correction, int spectral_scan = 0);
     ~jpeg_tiles_item() override;
 
     // 两层图块、解码中的图块合计不超过此值。
@@ -51,6 +51,7 @@ class jpeg_tiles_item : public QGraphicsObject
         // 键是未校正方向时的图块行列，图像已校正方向。
         QHash<QPoint, QImage> tiles;
     };
+    struct spectral_tiles;
     struct decode_request
     {
         QString path;
@@ -61,6 +62,7 @@ class jpeg_tiles_item : public QGraphicsObject
         QRect tiles;
         QList<QPoint> present;
         std::shared_ptr<std::atomic<bool>> stopped;
+        std::shared_ptr<spectral_tiles> spectral;
     };
     struct decode_result
     {
@@ -101,6 +103,7 @@ class jpeg_tiles_item : public QGraphicsObject
     QRect wanted_tiles_;
     QRect decoding_tiles_;
     bool paused_ = true;
+    std::shared_ptr<spectral_tiles> spectral_;
     std::shared_ptr<jpeg_region_reader> reader_;
     std::shared_ptr<std::atomic<bool>> stopped_;
     QFutureWatcher<decode_result> watcher_;
