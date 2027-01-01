@@ -7,11 +7,10 @@
 
 namespace
 {
-bool spectral_preview_size(QSize size, qint64 file_bytes)
+bool long_preview_size(QSize size, qint64 file_bytes)
 {
     return use_band_reader(size) && size.width() <= 2048 && size.height() >= 8192 &&
-           file_bytes > 0 && file_bytes <= 16 * 1024 * 1024 &&
-           qint64{size.width()} * size.height() * 4 <= kMaxImageAllocMB * 1024LL * 1024;
+           file_bytes > 0 && file_bytes <= 16 * 1024 * 1024;
 }
 }
 
@@ -95,7 +94,7 @@ void image_pipeline::clear()
 bool image_pipeline::can_prepare(QSize size, qint64 file_bytes)
 {
     // 一次只保留一张 1/8 底图，RGBA 像素不超过 2 MiB。
-    return spectral_preview_size(size, file_bytes) && size.width() >= 8 &&
+    return long_preview_size(size, file_bytes) && size.width() >= 8 &&
            qint64{size.width() / 8} * (size.height() / 8) <= 512 * 1024;
 }
 
@@ -177,11 +176,17 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
 #ifdef IMAGEVIEWER_JPEG_BANDS
     // 预览与图库共用扫描索引。Qt 缩放尺寸向下取整，libjpeg 在边缘补齐像素。
     const auto original = reader.size();
-    if (preview && format == "jpeg" && spectral_preview_size(original, version.bytes) &&
+    if (preview && format == "jpeg" && long_preview_size(original, version.bytes) &&
         reader.transformation() == QImageIOHandler::TransformationNone)
     {
         const auto layout = header(path, version).jpeg;
-        if (layout && layout->spectral_scan)
+        if (layout && layout->sequential && layout->restart_interval && size == QSize(original.width() / 8, original.height() / 8))
+        {
+            const auto rows = jpeg_band_cache::overview(file, original, version, *layout);
+            if (!rows.isNull()) { image = rows.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation); }
+        }
+        else if (layout && layout->spectral_scan &&
+                 qint64{original.width()} * original.height() * 4 <= kMaxImageAllocMB * 1024LL * 1024)
         {
             const load_task task{0, path, size, 0, original, QRect(QPoint(), original)};
             const auto rows = spectral.read(file, task, version, layout->spectral_scan);

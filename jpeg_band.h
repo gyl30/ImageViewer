@@ -15,6 +15,7 @@ class jpeg_band_cache
     jpeg_band_cache();
     ~jpeg_band_cache();
     QImage read(image_file& file, const load_task& task, image_version version, const jpeg_layout& layout);
+    static QImage overview(image_file& file, QSize size, image_version version, const jpeg_layout& layout);
     void clear();
     qsizetype bytes() const;
 

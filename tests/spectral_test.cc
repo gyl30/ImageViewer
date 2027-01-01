@@ -441,6 +441,44 @@ class spectral_test : public QObject
         }
     }
 
+    void restart_overview()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("overview.jpg");
+        const QSize size(257, 8195);
+        const QSize target(size.width() / 8, size.height() / 8);
+        for (int sampling : {1, 2})
+        {
+            QFile out(path);
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            const auto bytes = make_jpeg(size, sampling, encoding::restart);
+            QCOMPARE(out.write(bytes), bytes.size());
+            out.close();
+            QImageReader reader(path);
+            reader.setScaledSize(target);
+            const auto reference = reader.read();
+            QVERIFY(!reference.isNull());
+
+            bool cancel = false;
+            image_file file(path, [&]() { return cancel; });
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto layout = read_jpeg_layout(file);
+            auto version = image_version::read(path);
+            const auto position = file.pos();
+            const auto result = jpeg_band_cache::overview(file, size, version, layout);
+            QCOMPARE(file.pos(), position);
+            QCOMPARE(result.size(), QSize(33, 1025));
+            QCOMPARE(result.scaled(target, Qt::IgnoreAspectRatio, Qt::SmoothTransformation), reference);
+            QCOMPARE(result.colorSpace(), reference.colorSpace());
+            cancel = true;
+            QVERIFY(jpeg_band_cache::overview(file, size, version, layout).isNull());
+            cancel = false;
+            ++version.seconds;
+            QVERIFY(jpeg_band_cache::overview(file, size, version, layout).isNull());
+            QCOMPARE(file.pos(), position);
+        }
+    }
+
     void restart_markers()
     {
         QTemporaryDir dir;

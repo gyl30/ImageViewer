@@ -5,9 +5,11 @@
 #include <QScopeGuard>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <cstring>
 #include <jpeglib.h>
 #include <jerror.h>
@@ -275,6 +277,74 @@ void jpeg_band_cache::clear()
     indexes_.clear();
 }
 
+namespace
+{
+bool has_restart_rows(QSize size, image_version version, const jpeg_layout& layout)
+{
+    return !size.isEmpty() && size.width() <= 65535 && size.height() <= 65535 && version.bytes > 0 &&
+           layout.sequential && layout.restart_interval > 0 && layout.block_height > 0 &&
+           layout.block_width > 0 && layout.height_offset >= 0 && version.bytes <= 16 * 1024 * 1024 &&
+           layout.restart_interval == (size.width() + layout.block_width - 1) / layout.block_width;
+}
+}
+
+QImage jpeg_band_cache::overview(image_file& file, QSize size, image_version version, const jpeg_layout& layout)
+{
+    if (!has_restart_rows(size, version, layout) || layout.entropy_start <= 0 || file.cancelled()) { return {}; }
+    const auto pos = file.pos();
+    const auto restore = qScopeGuard([&]() { file.seek(pos); });
+    const int rows = (size.height() + layout.block_height - 1) / layout.block_height;
+    QList<int> offsets;
+    if (!file.seek(layout.entropy_start) || jpeg_scan_end(file, version.bytes, rows, &offsets) < 0) { return {}; }
+
+    // 每段从 RST0 周期的起点开始，1/8 尺寸不需要跨段的色度插值。
+    constexpr int parts = 4;
+    if (offsets.size() < parts) { return {}; }
+    const auto path = file.fileName();
+    QImage result((size.width() + 7) / 8, (size.height() + 7) / 8, QImage::Format_RGB32);
+    if (result.isNull()) { return {}; }
+    auto* pixels = result.bits();
+    const auto stride = result.bytesPerLine();
+    const auto width = result.width();
+    const auto height = result.height();
+    const auto step = layout.block_height * kRestartCycle / 8;
+    const int cycles = int(offsets.size()) + 1;
+    QColorSpace color;
+    std::atomic_bool stop = false;
+    auto read_part = [&](int i)
+    {
+        image_file input(path, [&]() { return stop.load() || (i == 0 && file.cancelled()); });
+        if (!input.open(QIODevice::ReadOnly)) { return false; }
+        const int cycle = cycles * i / parts;
+        const int top = cycle * step;
+        const int end = i + 1 == parts ? height : cycles * (i + 1) / parts * step;
+        if (top < 0 || end <= top || end > height) { return false; }
+        decoder d;
+        d.input = &input;
+        d.height = size.height() - top * 8;
+        d.divisor = 8;
+        if (cycle)
+        {
+            d.height_offset = layout.height_offset;
+            d.entropy_offset = offsets.at(cycle - 1);
+        }
+        if (!d.open(size, layout) || int(d.info.output_width) != width || int(d.info.output_height) != height - top) { return false; }
+        QImage view(pixels + top * stride, width, end - top, stride, QImage::Format_RGB32);
+        if (view.isNull() || !d.consume(view, 0)) { return false; }
+        if (i == 0) { color = d.color; }
+        return true;
+    };
+    std::array<std::future<bool>, parts - 1> jobs;
+    for (int i = 1; i < parts; ++i) { jobs[i - 1] = std::async(read_part, i); }
+    if (!read_part(0)) { stop = true; return {}; }
+    for (auto& job : jobs)
+    {
+        if (!job.get() || file.cancelled()) { stop = true; return {}; }
+    }
+    result.setColorSpace(color);
+    return image_version::read(path) == version ? result : QImage{};
+}
+
 QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_version version, const jpeg_layout& layout)
 {
     const auto size = task.original_size;
@@ -291,10 +361,7 @@ QImage jpeg_band_cache::read(image_file& file, const load_task& task, image_vers
     if (d && (!(d->version == version) || d->divisor != divisor || !layout.sequential ||
               top < d->base_row + int(d->info.output_scanline))) { d.reset(); }
     const auto cursor = d ? (d->base_row + int(d->info.output_scanline)) * divisor : 0;
-    const bool jump = layout.sequential && layout.restart_interval > 0 && layout.block_height > 0 &&
-                      layout.block_width > 0 && layout.height_offset >= 0 && version.bytes <= 16 * 1024 * 1024 &&
-                      layout.restart_interval == (size.width() + layout.block_width - 1) / layout.block_width &&
-                      clip.top() - cursor > size.width();
+    const bool jump = has_restart_rows(size, version, layout) && clip.top() - cursor > size.width();
     const auto* cached = jump ? indexes_.object(task.path) : nullptr;
     const bool known = cached && cached->version == version;
     auto offsets = known ? cached->offsets : QList<int>{};
