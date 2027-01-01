@@ -12,6 +12,7 @@ mod planes;
 
 struct Scans<'a> {
     sequential: Option<[usize; 3]>,
+    restart_rows: bool,
     dc: Bits<'a>,
     selectors: [usize; 3],
     tables: [Option<Table>; 8],
@@ -29,6 +30,7 @@ impl<'a> Scans<'a> {
         let mut baseline = false;
         let mut sequential = None;
         let mut sampling = None;
+        let mut restart_rows = false;
         let mut selectors = [0; 3];
         while !data.starts_with(&[255, 217]) {
             let &[255, marker, hi, lo] = data.split_off(..4)?.as_array()? else {
@@ -53,6 +55,14 @@ impl<'a> Scans<'a> {
                         0x22 => 2,
                         _ => return None,
                     });
+                }
+                0xdd if baseline && !restart_rows && dc.is_none() => {
+                    // 每行恰好一个重启间隔，其他间隔沿用普通解码器。
+                    let interval = u16::from_be_bytes(payload.try_into().ok()?);
+                    if usize::from(interval) != dimensions.0.div_ceil(8 * sampling?) {
+                        return None;
+                    }
+                    restart_rows = true;
                 }
                 0xc4 => {
                     while let Some(&id) = payload.split_off_first() {
@@ -83,7 +93,7 @@ impl<'a> Scans<'a> {
                     if selectors.iter().any(|&i| i > 3) {
                         return None;
                     }
-                    dc = Some(Bits::scan(&mut data)?);
+                    dc = Some(Bits::scan(&mut data, restart_rows)?);
                     if baseline && !data.starts_with(&[255, 217]) {
                         return None;
                     }
@@ -104,7 +114,7 @@ impl<'a> Scans<'a> {
                     }
                     next[i] = last + 1;
                     ac[i].push(Band::new(
-                        Bits::scan(&mut data)?,
+                        Bits::scan(&mut data, false)?,
                         4 + usize::from(sel & 15),
                         first,
                         last,
@@ -118,6 +128,7 @@ impl<'a> Scans<'a> {
         }
         Some(Self {
             sequential,
+            restart_rows,
             dc: dc?,
             tables,
             selectors,
@@ -192,6 +203,10 @@ pub(super) fn decode(
         }
         if let Some(index) = &mut index {
             index.record(y, &scans, dc);
+        }
+        if scans.restart_rows && y > 0 {
+            scans.dc.restart(y)?;
+            dc = [0; 3];
         }
         // DC 交错扫描按 MCU 排列并包含边缘填充，AC 扫描按各分量的实际块宽排列。
         if emit {

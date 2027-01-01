@@ -154,8 +154,7 @@ pub(super) fn row_thumbnail(
     window: RowWindow,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Thumbnail> {
-    if size.0 > 2048
-        || size.1 < 8192
+    if !supports_overview(size)
         || target.0 == 0
         || target.1 == 0
         || window == RowWindow::FULL && decoder.buffers_all_coefficients() != Some(true)
@@ -182,6 +181,10 @@ pub(super) fn row_thumbnail(
     )
 }
 
+pub(super) fn supports_overview((width, height): (u32, u32)) -> bool {
+    width <= 2048 && height >= 8192
+}
+
 pub(super) fn preview(
     decoder: &mut Decoder,
     size: (u32, u32),
@@ -189,16 +192,16 @@ pub(super) fn preview(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<RgbaImage> {
     let (w, h) = size;
-    if w > 2048
-        || h < 8192
-        || u64::from(w) * u64::from(h) > MAX_BYTES / 4
-        || decoder.buffers_all_coefficients() != Some(true)
-    {
+    if !supports_overview(size) {
         return None;
     }
     let (side, output) = match target {
         PreviewTarget::Fit | PreviewTarget::OverviewOnly => (1, (w.div_ceil(8), h.div_ceil(8))),
-        PreviewTarget::Limit(limit) if limit < w.max(h) => return None,
+        PreviewTarget::Limit(limit)
+            if limit < w.max(h) || decoder.buffers_all_coefficients() != Some(true) =>
+        {
+            return None;
+        }
         PreviewTarget::Limit(_) | PreviewTarget::Rows { .. } => (8, size),
     };
     let rows = match target {
@@ -210,6 +213,10 @@ pub(super) fn preview(
         }
         _ => 0..output.1,
     };
+    // 整图可能超过内存上限，底图和局部放大只分配实际输出行。
+    if u64::from(output.0) * u64::from(rows.end - rows.start) > MAX_BYTES / 4 {
+        return None;
+    }
     row_image(decoder, side, output, output, rows, cancelled).map(|image| image.pixels)
 }
 

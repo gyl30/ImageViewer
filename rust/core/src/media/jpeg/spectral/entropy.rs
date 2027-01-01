@@ -57,11 +57,12 @@ impl<'a> Bits<'a> {
         Some(())
     }
 
-    pub(super) fn scan(input: &mut &'a [u8]) -> Option<Self> {
+    pub(super) fn scan(input: &mut &'a [u8], restart_rows: bool) -> Option<Self> {
         let mut end = 0;
         loop {
             end += memchr::memchr(0xff, input.get(end..)?)?;
-            if *input.get(end + 1)? != 0 {
+            let marker = *input.get(end + 1)?;
+            if marker != 0 && !(restart_rows && (0xd0..=0xd7).contains(&marker)) {
                 break;
             }
             end += 2;
@@ -71,6 +72,17 @@ impl<'a> Bits<'a> {
             buffer: 0,
             left: 0,
         })
+    }
+
+    pub(super) fn restart(&mut self, row: usize) -> Option<()> {
+        if self.left >= 8 {
+            return None;
+        }
+        let marker = 0xd0 + ((row - 1) % 8) as u8;
+        self.input = self.input.strip_prefix(&[255, marker])?;
+        self.buffer = 0;
+        self.left = 0;
+        Some(())
     }
 
     pub(super) fn finished(&self) -> bool {
@@ -90,11 +102,16 @@ impl<'a> Bits<'a> {
             return;
         }
         while self.left < 16 {
-            let Some(&b) = self.input.split_off_first() else {
+            let Some((&b, rest)) = self.input.split_first() else {
                 break;
             };
             if b == 255 {
-                self.input = &self.input[1..];
+                let Some(rest) = rest.strip_prefix(&[0]) else {
+                    break;
+                };
+                self.input = rest;
+            } else {
+                self.input = rest;
             }
             self.buffer |= u64::from(b) << (56 - self.left);
             self.left += 8;

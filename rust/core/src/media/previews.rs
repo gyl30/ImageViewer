@@ -273,19 +273,25 @@ impl Prefetch {
             Decoder::Jpeg(decoder) => super::jpeg::coefficient_bytes(decoder)?,
             _ => 0,
         };
-        let target = if u64::from(w) * u64::from(h) <= budget.saturating_sub(scratch) / 4 {
-            PreviewTarget::Limit(u32::MAX)
-        } else {
-            // 仅适应窗口时预读渐进长图。压缩数据和 1/8 RGBA 底图都计入预算。
+        let full_fits = u64::from(w) * u64::from(h) <= budget.saturating_sub(scratch) / 4;
+        let target = if self.target == PreviewTarget::Fit
+            && matches!(source.decoder, Decoder::Jpeg(_))
+            && super::jpeg::supports_overview(source.size)
+        {
+            // 选中项可能不会打开。翻图时允许较大的底图，压缩数据也计入预算。
             let bytes = u64::from(w.div_ceil(8)) * u64::from(h.div_ceil(8)) * 4;
-            if self.target != PreviewTarget::Fit
-                || scratch == 0
-                || bytes > 2 << 20
-                || bytes > budget - version.bytes
-            {
+            if (self.selected && bytes > 2 << 20) || bytes > budget - version.bytes {
                 return None;
             }
-            PreviewTarget::OverviewOnly
+            if full_fits {
+                PreviewTarget::Fit
+            } else {
+                PreviewTarget::OverviewOnly
+            }
+        } else if full_fits {
+            PreviewTarget::Limit(u32::MAX)
+        } else {
+            return None;
         };
         self.active.upgrade()?;
         play(path, version, target, source, cancelled, |frame| {

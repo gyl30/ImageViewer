@@ -215,6 +215,61 @@ fn row_previews_match_the_decoder_at_both_resolutions() {
 }
 
 #[test]
+fn sequential_preview_reads_the_overview_and_the_last_partial_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sequential.jpg");
+    let size = (33, 8193);
+    let pixels = |x: u32, y: u32| image::Rgb([(x * y) as u8, y as u8, (x ^ y) as u8]);
+    image::RgbImage::from_fn(size.0, size.1, pixels)
+        .save(&path)
+        .unwrap();
+    check_sequential(&path, size);
+
+    // 每排 MCU 复用一段独立编码的扫描数据，重启标记按 RST0 到 RST7 循环。
+    image::RgbImage::from_fn(size.0, 8, pixels)
+        .save(&path)
+        .unwrap();
+    let mut row = std::fs::read(&path).unwrap();
+    let marker = |id| row.windows(2).position(|p| p == [255, id]).unwrap();
+    let height = marker(0xc0) + 5;
+    let scan = marker(0xda);
+    row[height..height + 2].copy_from_slice(&(size.1 as u16).to_be_bytes());
+    let mut data = row[..scan].to_vec();
+    segment(&mut data, 0xdd, &(size.0.div_ceil(8) as u16).to_be_bytes());
+    let start = scan + 2 + u16::from_be_bytes([row[scan + 2], row[scan + 3]]) as usize;
+    data.extend(&row[scan..start]);
+    for y in 0..size.1.div_ceil(8) {
+        if y > 0 {
+            data.extend([255, 0xd0 + ((y - 1) % 8) as u8]);
+        }
+        data.extend(&row[start..row.len() - 2]);
+    }
+    data.extend([255, 217]);
+    std::fs::write(&path, data).unwrap();
+    check_sequential(&path, size);
+}
+
+fn check_sequential(path: &std::path::Path, size: (u32, u32)) {
+    use crate::media::{Band, FileVersion};
+    let decoder = || open(input::open(path, || false).unwrap()).unwrap();
+    let mut reference = decoder();
+    reference.set_options(reference.options().jpeg_set_scale(JpegScale::Eighth));
+    let fit = preview(&mut decoder(), size, PreviewTarget::Fit, &|| false).unwrap();
+    assert!(fit.as_raw() == &reference.decode().unwrap());
+    let target = PreviewTarget::Rows {
+        version: FileVersion::read(path).unwrap(),
+        band: Band {
+            first: size.1 - 19,
+            end: size.1,
+            full: size.1,
+        },
+    };
+    let detail = preview(&mut decoder(), size, target, &|| false).unwrap();
+    let full = decoder().decode().unwrap();
+    assert!(detail.as_raw() == &full[((size.1 - 19) * size.0 * 4) as usize..]);
+}
+
+#[test]
 fn indexed_detail_seeks_both_ways_and_detects_replaced_bytes() {
     use crate::media::{Band, FileVersion};
 
