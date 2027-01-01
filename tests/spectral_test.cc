@@ -16,7 +16,7 @@
 
 namespace
 {
-enum class encoding { spectral, extended, restart };
+enum class encoding { spectral, extended, restart, sequential };
 
 QByteArray make_jpeg(QSize size, int sampling, encoding mode = encoding::spectral)
 {
@@ -44,7 +44,7 @@ QByteArray make_jpeg(QSize size, int sampling, encoding mode = encoding::spectra
         {1, {1}, 26, 63, 0, 0}, {1, {2}, 26, 63, 0, 0}, {1, {0}, 26, 63, 0, 0},
     };
     if (mode == encoding::restart) { c.restart_in_rows = 1; }
-    else
+    else if (mode != encoding::sequential)
     {
         c.scan_info = mode == encoding::extended ? extended : scans;
         c.num_scans = mode == encoding::extended ? 10 : 7;
@@ -55,7 +55,11 @@ QByteArray make_jpeg(QSize size, int sampling, encoding mode = encoding::spectra
     QByteArray line(3 * size.width(), Qt::Uninitialized);
     for (int y = 0; y < size.height(); ++y)
     {
-        for (int i = 0; i < line.size(); ++i) { line[i] = char((i * 73 + y * 19 + i * y / 13) % 256); }
+        if (mode == encoding::sequential) { line.fill(char(y / 256)); }
+        else
+        {
+            for (int i = 0; i < line.size(); ++i) { line[i] = char((i * 73 + y * 19 + i * y / 13) % 256); }
+        }
         auto* row = reinterpret_cast<uchar*>(line.data());
         jpeg_write_scanlines(&c, &row, 1);
     }
@@ -72,6 +76,29 @@ class spectral_test : public QObject
     Q_OBJECT
 
    private slots:
+    void tall_sequential_preview_preserves_source_size()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("long.jpg");
+        const QSize size(1200, 56000);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const auto data = make_jpeg(size, 2, encoding::sequential);
+        QCOMPARE(file.write(data), data.size());
+        file.close();
+
+        image_pipeline pipeline;
+        for (auto budget : {0, 64 * 1024 * 1024})
+        {
+            preview_result result(path);
+            result.decode({1024, 768}, budget, [] { return false; }, {1024, 768}, &pipeline);
+            QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+            QCOMPARE(result.original_size, size);
+            QVERIFY(result.tile_source.has_value());
+            QCOMPARE(result.image.size(), QSize(150, 7000));
+        }
+    }
+
     void prefetch_accounts_for_coefficient_planes()
     {
         QTemporaryDir dir;

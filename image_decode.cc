@@ -304,9 +304,9 @@ QTransform tile_transform(QImageIOHandler::Transformations native)
 
 bool supports_tiles(QFile& file, const QByteArray& format, QSize size)
 {
-    if (format != "jpeg" || pixels(size) <= kMinTiledPixels || pixels(size) > kMaxPixels) { return false; }
+    if (format != "jpeg" || pixels(size) <= kMinTiledPixels) { return false; }
     const auto position = file.pos();
-    const bool supported = file.seek(0) && jpeg_region_reader::supports(file);
+    const bool supported = file.seek(0) && jpeg_region_reader::supports(file, size);
     return file.seek(position) && supported;
 }
 }
@@ -366,7 +366,8 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
         viewport = overview;
         result.tile_source = jpeg_tile_source{tile_transform(reader.transformation())};
     }
-    if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels && pixels(size) <= kMaxPixels)
+    if (!viewport.isEmpty() && format == "jpeg" && pixels(size) >= kMinPreviewPixels &&
+        (result.tile_source || pixels(size) <= kMaxPixels))
     {
         if (orientation.swaps_axes) { viewport.transpose(); }
         decoded_size = reduced_jpeg_size(size, QSizeF(size).scaled(viewport, Qt::KeepAspectRatio));
@@ -398,7 +399,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
             purpose = image_pipeline::purpose::overview_only;
         }
     }
-    if (pixels(size) > kMaxPixels)
+    if (pixels(decoded_size) > kMaxPixels)
     {
         for (int numerator = 7; numerator >= 1; --numerator)
         {

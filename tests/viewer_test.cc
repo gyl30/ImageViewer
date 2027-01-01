@@ -93,7 +93,7 @@ QSize base_size(const image_viewer_window& viewer)
 bool tiles_supported(const QString& path)
 {
     QFile file(path);
-    return file.open(QIODevice::ReadOnly) && jpeg_region_reader::supports(file);
+    return file.open(QIODevice::ReadOnly) && jpeg_region_reader::supports(file, QImageReader(path).size());
 }
 
 bool is_showing_failure(const image_viewer_window& viewer)
@@ -1418,7 +1418,7 @@ void viewer_test::large_detail_reclaims_and_resumes_prefetch()
     };
     QFile huge(paths[2]);
     QVERIFY(huge.open(QIODevice::ReadOnly));
-    const bool tiled = jpeg_region_reader::supports(huge);
+    const bool tiled = jpeg_region_reader::supports(huge, {8192, 5000});
     for (const bool keep_detail : {true, false})
     {
         image_viewer_window viewer;
@@ -1455,7 +1455,7 @@ void viewer_test::jpeg_region_reader_matches_full_decode()
     const auto path = write_pattern_jpeg("region.jpg", {1203, 1501}, false);
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly));
-    if (!jpeg_region_reader::supports(file)) { QSKIP("未启用 libjpeg-turbo"); }
+    if (!jpeg_region_reader::supports(file, QImageReader(path).size())) { QSKIP("未启用 libjpeg-turbo"); }
     QVERIFY(file.seek(0));
     const auto data = file.readAll();
     const auto full = load_image_file(path).first.convertToFormat(QImage::Format_RGB32);
@@ -1470,7 +1470,7 @@ void viewer_test::jpeg_region_reader_matches_full_decode()
     QVERIFY(!jpeg_region_reader(data.left(100), 1).is_valid());
     QFile progressive(write_pattern_jpeg("region-progressive.jpg", {64, 64}, true));
     QVERIFY(progressive.open(QIODevice::ReadOnly));
-    QVERIFY(!jpeg_region_reader::supports(progressive));
+    QVERIFY(!jpeg_region_reader::supports(progressive, {64, 64}));
 }
 
 void viewer_test::jpeg_tiles_match_full_decode_data()
@@ -1485,7 +1485,7 @@ void viewer_test::jpeg_tiles_match_full_decode()
     const auto path = write_pattern_jpeg("tiles.jpg", {6007, 3001}, false, exif_orientation);
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly));
-    if (!jpeg_region_reader::supports(file)) { QSKIP("未启用 libjpeg-turbo"); }
+    if (!jpeg_region_reader::supports(file, QImageReader(path).size())) { QSKIP("未启用 libjpeg-turbo"); }
     image_viewer_window viewer;
     viewer.resize(QSize(700, 600) / viewer.devicePixelRatioF());
     viewer.show();
@@ -1573,7 +1573,7 @@ void viewer_test::jpeg_region_reader_rejects_bad_requests()
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadWrite));
     QVERIFY(file.resize(jpeg_region_reader::kMaxFileBytes + 1));
-    QVERIFY(!jpeg_region_reader::supports(file));
+    QVERIFY(!jpeg_region_reader::supports(file, {640, 480}));
     QVERIFY(jpeg_region_reader::load(path, file.size(), stopped).isEmpty());
 }
 

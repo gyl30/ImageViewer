@@ -4,8 +4,9 @@
 #include <QIODevice>
 #include <algorithm>
 #include "capture_info.h"
+#include "common_types.h"
 
-#ifdef IMAGEVIEWER_USE_LIBJPEG
+#if defined(IMAGEVIEWER_USE_LIBJPEG) || defined(IMAGEVIEWER_JPEG_BANDS)
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
@@ -68,8 +69,15 @@ jpeg_region_reader::jpeg_region_reader(QByteArray data, int divisor) : decoder_(
 
 jpeg_region_reader::~jpeg_region_reader() = default;
 
-bool jpeg_region_reader::supports(QIODevice& device)
+bool jpeg_region_reader::supports(QIODevice& device, QSize size)
 {
+    // 窄长图只需一条扫描线和可见图块，原图像素数不等于实际分配量。
+    const bool tall = size.width() <= 2048 && size.height() >= 8192;
+#ifdef IMAGEVIEWER_USE_LIBJPEG
+    if (!tall && qint64{size.width()} * size.height() * 4 > kMaxImageAllocMB * 1024LL * 1024) { return false; }
+#else
+    if (!tall) { return false; }
+#endif
     return device.size() <= kMaxFileBytes && is_streaming_jpeg(device);
 }
 
@@ -122,7 +130,7 @@ struct jpeg_region_reader::decoder
 
 jpeg_region_reader::jpeg_region_reader(QByteArray, int) {}
 jpeg_region_reader::~jpeg_region_reader() = default;
-bool jpeg_region_reader::supports(QIODevice&) { return false; }
+bool jpeg_region_reader::supports(QIODevice&, QSize) { return false; }
 QByteArray jpeg_region_reader::compressed_data() const { return {}; }
 bool jpeg_region_reader::is_valid() const { return false; }
 QSize jpeg_region_reader::size() const { return {}; }

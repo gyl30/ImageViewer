@@ -23,7 +23,7 @@ class jpeg_region_reader
     static constexpr qint64 kMaxFileBytes = 64 * 1024 * 1024;
 
     // 只检查大小和文件头。渐进或分量分开扫描的文件需要缓存整图系数，不支持。
-    static bool supports(QIODevice& device);
+    static bool supports(QIODevice& device, QSize size);
     // 读取恰好 bytes 字节的文件，大小不符、超限、出错或中止时返回空。
     static QByteArray load(const QString& path, qint64 bytes, const std::atomic<bool>& stopped);
     static QSize scaled_size(QSize original, int divisor);

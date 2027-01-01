@@ -236,7 +236,7 @@ Linux 发布验收对 Qt 和 Slint 的可执行文件检查 PIE、完整 RELRO �
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DIMAGEVIEWER_USE_LIBJPEG=ON
 ```
 
-它只用于约 1678 万至 6710 万像素、文件不超过 64 MiB 的顺序编码 JPEG，渐进式 JPEG 的按行解码由独立选项 `IMAGEVIEWER_JPEG_BANDS` 控制。快速向上拖动时画面可能短暂模糊，跳到较远位置也需要等待重新解码。
+一般图片的分块预览适用于约 1678 万至 6710 万像素、文件不超过 64 MiB 的顺序编码 JPEG。对于宽度不超过 2048 像素、高度至少 8192 像素、超过 1678 万像素的顺序编码 JPEG，启用 `IMAGEVIEWER_JPEG_BANDS` 且有可用的 libjpeg-turbo 时也能分块预览。这类长图沿用 64 MiB 的文件限制，整图超过 6710 万像素也可按原始尺寸查看局部。快速向上拖动时画面可能短暂模糊，跳到较远位置也需要等待重新解码。
 
 手工安装可在配置时设置 `-DCMAKE_INSTALL_PREFIX=/usr/local`，再执行 `sudo cmake --install build --strip`。
 运行回归测试时使用 `-DBUILD_TESTING=ON`，构建 `imageviewer_tests` 后执行 `ctest --test-dir build --output-on-failure`。
