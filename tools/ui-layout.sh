@@ -56,10 +56,11 @@ sleep 0.2
 xdotool click 4
 check_preview bmp 1
 
-resize "$gallery" 430 385
+# 标题栏高度随 Qt 和系统字体变化，分页点两侧都要留出余量。
+resize "$gallery" 430 376
 xdotool key --delay 150 Home Page_Down Down Return
 check_preview gif 2
-resize "$gallery" 430 386
+resize "$gallery" 430 396
 xdotool key --delay 150 Home Page_Down Down Return
 check_preview jpg 3
 

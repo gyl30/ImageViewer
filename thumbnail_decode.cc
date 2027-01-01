@@ -98,7 +98,8 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
         source_size = task.clip.size();
         reader.setClipRect(task.clip);
     }
-    const bool supports_scaled_size = reader.supportsOption(QImageIOHandler::ScaledSize);
+    // 部分 Qt PNG 插件会先对未预乘的颜色插值，透明边缘与 QImage::scaled 不同。
+    const bool supports_scaled_size = header.format != "png" && reader.supportsOption(QImageIOHandler::ScaledSize);
 
     if (source_size.isValid())
     {
@@ -176,7 +177,7 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
     {
         // 原地预乘可省去整图副本，但缩到一半或更大时会改变 Qt 的插值结果。
         const auto size = image.size().scaled(task.target_size, Qt::KeepAspectRatio).expandedTo(QSize(1, 1));
-        if (2LL * size.width() < image.width() && 2LL * size.height() < image.height())
+        if (QT_VERSION >= QT_VERSION_CHECK(6, 5, 0) && 2LL * size.width() < image.width() && 2LL * size.height() < image.height())
         {
             if (image.format() == QImage::Format_ARGB32) { image.convertTo(QImage::Format_ARGB32_Premultiplied); }
             else if (image.format() == QImage::Format_RGBA64) { image.convertTo(QImage::Format_RGBA64_Premultiplied); }

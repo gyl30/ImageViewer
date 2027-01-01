@@ -198,6 +198,8 @@ constexpr qint64 kMaxScratchBytes = 1024 * 1024;
 
 bool can_stream(QSize size, QSize target)
 {
+    // Qt 6.4 的透明通道缩放与逐行预乘结果不同，使用整图缩放。
+    if (QT_VERSION < QT_VERSION_CHECK(6, 5, 0)) { return false; }
     if (2LL * target.width() >= size.width() || 2LL * target.height() >= size.height()) { return false; }
     const qint64 stride = qint64{size.width()} * 8;
     return batch_rows(size) * (stride + 1) + 2 * stride + row_scaler::scratch_bytes(target) <= kMaxScratchBytes;
