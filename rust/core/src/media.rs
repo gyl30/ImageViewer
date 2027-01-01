@@ -452,6 +452,8 @@ pub fn preview(
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum PreviewTarget {
     Fit,
+    // 预读预算只能容纳底图，不能回退到整图解码。
+    OverviewOnly,
     Limit(u32),
     Rows { version: FileVersion, band: Band },
 }
@@ -521,7 +523,7 @@ fn play(
                 delay: None,
                 status: status::text(path, original.bytes, format, &capture, size, size),
                 extent: match target {
-                    PreviewTarget::Fit => FrameExtent::Overview {
+                    PreviewTarget::Fit | PreviewTarget::OverviewOnly => FrameExtent::Overview {
                         size,
                         version: original,
                     },
@@ -533,6 +535,7 @@ fn play(
         return Ok(());
     }
     let max_side = match target {
+        PreviewTarget::OverviewOnly => return Ok(()),
         PreviewTarget::Limit(limit) => limit,
         PreviewTarget::Fit | PreviewTarget::Rows { .. } => u32::MAX,
     };

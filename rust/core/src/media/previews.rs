@@ -1,6 +1,6 @@
 use super::{
-    Decoder, FileVersion, Frame, FrameExtent, PreviewTarget, RgbaImage, Source, play,
-    preview_versioned,
+    Decoder, FileVersion, Frame, FrameExtent, PreviewTarget, RgbaImage, Source, jpeg::ScanIndex,
+    play, preview_versioned,
 };
 use crate::worker::{Results, Worker};
 use lru::LruCache;
@@ -46,8 +46,20 @@ impl From<Frame> for SharedFrame {
     }
 }
 
+struct CachedFrame {
+    version: FileVersion,
+    frame: SharedFrame,
+    index: Option<ScanIndex>,
+}
+
+impl CachedFrame {
+    fn bytes(&self) -> usize {
+        self.frame.pixels.as_raw().capacity() + self.index.as_ref().map_or(0, ScanIndex::bytes)
+    }
+}
+
 struct Cache {
-    entries: LruCache<PathBuf, (FileVersion, SharedFrame)>,
+    entries: LruCache<PathBuf, CachedFrame>,
     bytes: usize,
     limit: usize,
     last_check: Option<Instant>,
@@ -78,26 +90,41 @@ impl Cache {
     }
 
     fn get(&mut self, path: &Path, version: FileVersion) -> Option<SharedFrame> {
-        let (stored, frame) = self.entries.get(path)?;
-        (*stored == version).then(|| frame.clone())
+        let entry = self.entries.get(path)?;
+        if entry.version != version {
+            return None;
+        }
+        if let Some(index) = &entry.index {
+            index.activate();
+        }
+        Some(entry.frame.clone())
     }
 
     fn insert(&mut self, path: PathBuf, version: FileVersion, frame: SharedFrame) {
-        let size = frame.pixels.as_raw().capacity();
-        if frame.delay.is_some() || size > self.limit.min(CACHE_BYTES) {
+        let index = match frame.extent {
+            FrameExtent::Overview { .. } => ScanIndex::current(),
+            _ => None,
+        };
+        let entry = CachedFrame {
+            version,
+            frame,
+            index,
+        };
+        let size = entry.bytes();
+        if entry.frame.delay.is_some() || size > self.limit.min(CACHE_BYTES) {
             return;
         }
         self.bytes += size;
-        if let Some((_, (_, old))) = self.entries.push(path, (version, frame)) {
-            self.bytes -= old.pixels.as_raw().capacity();
+        if let Some((_, old)) = self.entries.push(path, entry) {
+            self.bytes -= old.bytes();
         }
         self.trim();
     }
 
     fn trim(&mut self) {
         while self.bytes > self.limit.min(CACHE_BYTES) {
-            let (_, (_, old)) = self.entries.pop_lru().unwrap();
-            self.bytes -= old.pixels.as_raw().capacity();
+            let (_, old) = self.entries.pop_lru().unwrap();
+            self.bytes -= old.bytes();
         }
     }
 }
@@ -201,6 +228,7 @@ impl InFlight {
 struct Prefetch {
     path: PathBuf,
     selected: bool,
+    target: PreviewTarget,
     active: Weak<OnceLock<FileVersion>>,
     cache: Weak<Mutex<Cache>>,
     slot: PrefetchSlot,
@@ -245,28 +273,32 @@ impl Prefetch {
             Decoder::Jpeg(decoder) => super::jpeg::coefficient_bytes(decoder)?,
             _ => 0,
         };
-        if u64::from(w) * u64::from(h) > budget.saturating_sub(scratch) / 4 {
-            return None;
-        }
+        let target = if u64::from(w) * u64::from(h) <= budget.saturating_sub(scratch) / 4 {
+            PreviewTarget::Limit(u32::MAX)
+        } else {
+            // 仅适应窗口时预读渐进长图。压缩数据和 1/8 RGBA 底图都计入预算。
+            let bytes = u64::from(w.div_ceil(8)) * u64::from(h.div_ceil(8)) * 4;
+            if self.target != PreviewTarget::Fit
+                || scratch == 0
+                || bytes > 2 << 20
+                || bytes > budget - version.bytes
+            {
+                return None;
+            }
+            PreviewTarget::OverviewOnly
+        };
         self.active.upgrade()?;
-        play(
-            path,
-            version,
-            PreviewTarget::Limit(u32::MAX),
-            source,
-            cancelled,
-            |frame| {
-                if self.active.upgrade().is_some()
-                    && let Some(cache) = self.cache.upgrade()
-                {
-                    cache
-                        .lock()
-                        .unwrap()
-                        .insert(path.clone(), version, frame.into());
-                }
-                false
-            },
-        )
+        play(path, version, target, source, cancelled, |frame| {
+            if self.active.upgrade().is_some()
+                && let Some(cache) = self.cache.upgrade()
+            {
+                cache
+                    .lock()
+                    .unwrap()
+                    .insert(path.clone(), version, frame.into());
+            }
+            false
+        })
         .ok()
     }
 }
@@ -298,11 +330,12 @@ impl PreviewDecoder {
         })
     }
 
-    pub(crate) fn prefetch_selection(&mut self, path: &Path) {
+    pub(crate) fn prefetch_selection(&mut self, path: &Path, target: PreviewTarget) {
         let active = Arc::new(OnceLock::new());
         let request = Prefetch {
             path: path.to_owned(),
             selected: true,
+            target,
             active: Arc::downgrade(&active),
             cache: Arc::downgrade(&self.cache),
             slot: self.slot.clone(),
@@ -357,6 +390,7 @@ impl PreviewDecoder {
         let active = Arc::new(OnceLock::new());
         let next = adjacent.map(|path| Prefetch {
             selected: false,
+            target,
             path: path.to_owned(),
             active: Arc::downgrade(&active),
             cache: cache.clone(),
@@ -535,6 +569,7 @@ mod tests {
             let path = fixture(name);
             Prefetch {
                 selected: false,
+                target: PreviewTarget::Fit,
                 path: path.clone(),
                 active: token,
                 cache: Arc::downgrade(&cache),
@@ -552,6 +587,72 @@ mod tests {
         cache.lock().unwrap().limit = WORKING_BYTES;
         let frame = load("color.png", Arc::downgrade(&active)).unwrap();
         assert_eq!(frame.pixels.dimensions(), (128, 96));
+    }
+
+    #[test]
+    fn prefetch_reuses_a_tall_jpeg_only_for_fit() {
+        use crate::media::{Band, jpeg::tests::spectral_image_with_size};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected.jpg");
+        let size = (513, 16385);
+        let data = spectral_image_with_size(1, size.0 as usize, size.1 as usize);
+        std::fs::write(&path, &data).unwrap();
+        let version = FileVersion::read(&path).unwrap();
+        let decoder = PreviewDecoder::new().unwrap();
+        let active = Arc::new(OnceLock::new());
+        let prepare = || {
+            Prefetch {
+                selected: true,
+                target: PreviewTarget::Fit,
+                path: path.clone(),
+                active: Arc::downgrade(&active),
+                cache: Arc::downgrade(&decoder.cache),
+                slot: PrefetchSlot::default(),
+            }
+            .run()
+        };
+        prepare();
+        let prepared = decoder.cache.lock().unwrap().get(&path, version).unwrap();
+        assert_eq!(prepared.pixels.dimensions(), (65, 2049));
+        let fit = receive(&decoder.start_for(&path, None, PreviewTarget::Fit, || {}));
+        assert!(Arc::ptr_eq(&fit.pixels, &prepared.pixels));
+
+        let band = Band {
+            first: size.1 - 19,
+            end: size.1,
+            full: size.1,
+        };
+        let target = PreviewTarget::Rows { version, band };
+        // 从另一线程取出底图后，图尾应该仍能在有限的解码行数内返回。
+        let cache = decoder.cache.clone();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                use crate::media::{input, jpeg};
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                cache.lock().unwrap().get(&path, version).unwrap();
+                let mut source = jpeg::open(input::open(&path, || false).unwrap()).unwrap();
+                let polls = AtomicUsize::new(0);
+                assert!(
+                    jpeg::preview(&mut source, size, target, &|| {
+                        polls.fetch_add(1, Ordering::Relaxed) >= 80
+                    })
+                    .is_some()
+                );
+            });
+        });
+        let detail = receive(&decoder.start_for(&path, None, target, || {}));
+        assert_eq!(detail.pixels.dimensions(), (size.0, 19));
+        let full = receive(&decoder.start(&path, None, || {}));
+        assert_eq!(full.pixels.dimensions(), size);
+        assert!(
+            detail.pixels.as_raw() == &full.pixels.as_raw()[(band.first * size.0 * 4) as usize..]
+        );
+
+        std::fs::write(&path, &data[..data.len() / 2]).unwrap();
+        prepare();
+        let changed = FileVersion::read(&path).unwrap();
+        assert!(decoder.cache.lock().unwrap().get(&path, changed).is_none());
     }
 
     const TIMEOUT: Duration = Duration::from_secs(3);
@@ -593,7 +694,7 @@ mod tests {
         fs::copy(fixture("color.png"), &path).unwrap();
         let version = FileVersion::read(&path).unwrap();
         let mut decoder = PreviewDecoder::new().unwrap();
-        decoder.prefetch_selection(&path);
+        decoder.prefetch_selection(&path, PreviewTarget::Fit);
         let deadline = Instant::now() + TIMEOUT;
         while decoder.cache.lock().unwrap().get(&path, version).is_none() {
             assert!(Instant::now() < deadline);

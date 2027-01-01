@@ -479,12 +479,21 @@ impl Viewer {
         changed
     }
 
+    fn preview_target(&self) -> PreviewTarget {
+        if self.settings.preview.mode == crate::view::Mode::Fit {
+            PreviewTarget::Fit
+        } else {
+            PreviewTarget::Limit(u32::MAX)
+        }
+    }
+
     fn prepare_selection(&mut self, index: usize) {
         let Some(photo) = self.catalog.photos().get(index) else {
             return;
         };
         if !self.has_preview() {
-            self.decoder.prefetch_selection(&photo.path);
+            self.decoder
+                .prefetch_selection(&photo.path, self.preview_target());
             return;
         }
         // 预览遮住图库时，翻图停稳后只准备返回位置的可见行，不改变实际滚动位置。
@@ -682,11 +691,7 @@ impl Viewer {
             .filter(|_| !activate)
             .and_then(|p| source.adjacent(&self.catalog, p.index, i));
         let wake = self.wake.clone();
-        let target = if self.settings.preview.mode == crate::view::Mode::Fit {
-            PreviewTarget::Fit
-        } else {
-            PreviewTarget::Limit(u32::MAX)
-        };
+        let target = self.preview_target();
         let frames =
             self.decoder
                 .start_for(source.path(&self.catalog, i), adjacent, target, move || {

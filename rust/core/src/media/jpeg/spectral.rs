@@ -7,6 +7,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 mod entropy;
 mod idct;
 mod index;
+pub(in crate::media) use index::ScanIndex;
 mod planes;
 
 struct Scans<'a> {

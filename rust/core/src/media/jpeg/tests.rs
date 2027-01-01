@@ -34,7 +34,7 @@ fn spectral_image(sampling: usize) -> Vec<u8> {
     spectral_image_with_size(sampling, 33, 8193)
 }
 
-fn spectral_image_with_size(sampling: usize, w: usize, h: usize) -> Vec<u8> {
+pub(in crate::media) fn spectral_image_with_size(sampling: usize, w: usize, h: usize) -> Vec<u8> {
     let mut data = vec![255, 216];
     let mut quant = [8; 65];
     quant[0] = 0;

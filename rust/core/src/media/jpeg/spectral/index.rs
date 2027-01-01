@@ -1,7 +1,7 @@
-// 底图和原图按相同顺序读取 MCU。只保留最近一张底图的扫描位置，不持有压缩数据。
+// 底图和原图按相同顺序读取 MCU。索引只含扫描位置和内容摘要，不持有压缩数据。
 use super::{Band, Scans, Table, entropy::Position};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 const INTERVAL: usize = 32;
 
@@ -43,8 +43,36 @@ pub(super) struct Index {
     ac: Vec<BandIndex>,
 }
 
+// 每个解码线程只访问当前索引。预读线程交付底图时，缓存同时交付只读索引。
+#[derive(Clone)]
+pub(in crate::media) struct ScanIndex {
+    digest: [u8; 32],
+    index: Arc<Index>,
+}
+
 thread_local! {
-    static LAST: RefCell<Option<([u8; 32], Index)>> = const { RefCell::new(None) };
+    static LAST: RefCell<Option<ScanIndex>> = const { RefCell::new(None) };
+}
+
+impl ScanIndex {
+    pub(in crate::media) fn current() -> Option<Self> {
+        LAST.with_borrow(Clone::clone)
+    }
+
+    pub(in crate::media) fn activate(&self) {
+        LAST.set(Some(self.clone()));
+    }
+
+    pub(in crate::media) fn bytes(&self) -> usize {
+        let index = &self.index;
+        index.dc.capacity() * size_of::<Checkpoint>()
+            + index.ac.capacity() * size_of::<BandIndex>()
+            + index
+                .ac
+                .iter()
+                .map(|band| band.capacity() * size_of::<(Position, usize)>())
+                .sum::<usize>()
+    }
 }
 
 impl Index {
@@ -122,7 +150,10 @@ impl Index {
     }
 
     pub(super) fn publish(self, data: &[u8]) {
-        LAST.set(Some((Sha256::digest(data).into(), self)));
+        LAST.set(Some(ScanIndex {
+            digest: Sha256::digest(data).into(),
+            index: Arc::new(self),
+        }));
     }
 
     pub(super) fn seek(data: &[u8], scans: &mut Scans, row: usize) -> Option<(usize, [i32; 3])> {
@@ -132,13 +163,14 @@ impl Index {
             return from_start;
         }
         LAST.with_borrow(|last| {
-            let Some((digest, index)) = last else {
+            let Some(snapshot) = last else {
                 return from_start;
             };
             // 不能仅凭文件名、时间戳或尺寸将旧的位偏移应用到新扫描上。
-            if Sha256::digest(data).as_slice() != digest {
+            if Sha256::digest(data).as_slice() != snapshot.digest {
                 return from_start;
             }
+            let index = &snapshot.index;
             let point = index.dc.get(n - 1)?;
             scans.dc.resume(point.dc)?;
             for (band, points) in scans.ac.iter_mut().flatten().zip(&index.ac) {

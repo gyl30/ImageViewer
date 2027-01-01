@@ -11,6 +11,7 @@ use super::{
 };
 
 mod spectral;
+pub(super) use spectral::ScanIndex;
 
 pub(super) type Decoder = JpegDecoder<Reader>;
 
@@ -196,7 +197,7 @@ pub(super) fn preview(
         return None;
     }
     let (side, output) = match target {
-        PreviewTarget::Fit => (1, (w.div_ceil(8), h.div_ceil(8))),
+        PreviewTarget::Fit | PreviewTarget::OverviewOnly => (1, (w.div_ceil(8), h.div_ceil(8))),
         PreviewTarget::Limit(limit) if limit < w.max(h) => return None,
         PreviewTarget::Limit(_) | PreviewTarget::Rows { .. } => (8, size),
     };
@@ -245,4 +246,4 @@ fn row_image(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
