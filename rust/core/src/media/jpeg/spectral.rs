@@ -6,6 +6,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 
 mod entropy;
 mod idct;
+mod planes;
 
 struct Scans<'a> {
     sequential: Option<[usize; 3]>,
@@ -137,7 +138,7 @@ pub(super) fn decode(
         return None;
     }
     let mut scans = Scans::parse(data, decoder.dimensions()?)?;
-    if !matches!((side, scans.sampling), (1..=4 | 8, 1) | (1..=3, 2)) {
+    if !matches!(side, 1..=4 | 8) {
         return None;
     }
     let quant = decoder.raw_output().quantization_tables()?;
@@ -151,7 +152,7 @@ pub(super) fn decode(
     let step = side * factor;
     let columns = width.div_ceil(step);
     let stride = columns * step;
-    let mut planes = [(); 3].map(|_| vec![0i16; stride * step]);
+    let mut planes = planes::Stripes::new(stride, step, height);
     let mut dc = [0i32; 3];
     let mut row = vec![[0i32; 64]; columns * (factor * factor + 2)];
     let mut stripe = |y: usize, emit: bool, planes: &mut [Vec<i16>; 3]| -> Option<()> {
@@ -192,13 +193,15 @@ pub(super) fn decode(
         }
         for (c, plane) in planes.iter_mut().enumerate() {
             let blocks = if c == 0 { factor } else { 1 };
-            let size = step / blocks;
+            let span = step / blocks;
+            let size = span.min(8);
+            let plane_stride = columns * blocks * size;
 
             for by in 0..blocks {
                 if y * step + by * size >= height {
                     break;
                 }
-                for bx in 0..width.div_ceil(size) {
+                for bx in 0..width.div_ceil(span) {
                     let index = (bx / blocks) * (factor * factor + 2)
                         + if c == 0 {
                             by * factor + bx % factor
@@ -210,7 +213,12 @@ pub(super) fn decode(
                         band.read(block, scans.tables[band.table].as_ref()?, tables[c])?;
                     }
                     if emit {
-                        idct::idct(size, block, &mut plane[(by * stride + bx) * size..], stride);
+                        idct::idct(
+                            size,
+                            block,
+                            &mut plane[(by * plane_stride + bx) * size..],
+                            plane_stride,
+                        );
                     }
                 }
             }
@@ -219,12 +227,12 @@ pub(super) fn decode(
     };
     let mut next = 0;
     let image = rows::band((w, h), output, range.clone(), |y, line| {
-        let r = y % step;
-        while next <= y / step {
-            stripe(next, next == y / step, &mut planes).ok_or(CORRUPT)?;
+        let needed = planes.needed(y);
+        while next <= *needed.end() {
+            stripe(next, needed.contains(&next), planes.slot(next)).ok_or(CORRUPT)?;
             next += 1;
         }
-        let [luma, blue, red] = planes.each_ref().map(|plane| &plane[r * stride..][..width]);
+        let [luma, blue, red] = planes.line(y);
         for (x, pixel) in line.as_chunks_mut::<4>().0[..width].iter_mut().enumerate() {
             let cb = i32::from(blue[x]) - 128;
             let cr = i32::from(red[x]) - 128;
@@ -241,7 +249,7 @@ pub(super) fn decode(
     .ok()?;
     if range.end == output.1 {
         while next < height.div_ceil(step) {
-            stripe(next, false, &mut planes)?;
+            stripe(next, false, planes.slot(next))?;
             next += 1;
         }
         if !scans.dc.finished() || !scans.ac.iter().flatten().all(Band::finished) {

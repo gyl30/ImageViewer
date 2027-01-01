@@ -30,7 +30,10 @@ fn write_bits(data: &mut Vec<u8>, mut bits: Vec<u8>) {
 }
 
 fn spectral_image(sampling: usize) -> Vec<u8> {
-    let (w, h) = (33usize, 8193usize);
+    spectral_image_with_size(sampling, 33, 8193)
+}
+
+fn spectral_image_with_size(sampling: usize, w: usize, h: usize) -> Vec<u8> {
     let mut data = vec![255, 216];
     let mut quant = [8; 65];
     quant[0] = 0;
@@ -91,13 +94,9 @@ fn spectral_thumbnails_match_full_decode_with_padded_edges() {
             let actual = spectral_thumbnail(&mut decoder, size, target, &|| false);
             let full = decode(&mut decoder, size, target).unwrap();
             let expected = fit(DynamicImage::ImageRgba8(full), target).into_rgba8();
-            if sampling == 2 && width == 16 {
-                assert!(actual.is_none());
-            } else {
-                let actual = actual.expect("应按行读取");
-                assert_eq!(actual.dimensions(), expected.dimensions());
-                assert!(actual == expected, "sampling={sampling}, width={width}");
-            }
+            let actual = actual.expect("应按行读取");
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            assert!(actual == expected, "sampling={sampling}, width={width}");
         }
     }
 }
@@ -204,14 +203,48 @@ fn row_previews_match_the_decoder_at_both_resolutions() {
                 decoder.set_options(decoder.options().jpeg_set_scale(JpegScale::Eighth));
             }
             let expected = decoder.decode().unwrap();
-            if sampling == 2 && target != PreviewTarget::Fit {
-                assert!(actual.is_none());
-            } else {
-                let actual = actual.unwrap_or_else(|| {
-                    panic!("sampling={sampling}, fit={}", target == PreviewTarget::Fit)
-                });
-                assert!(actual.as_raw() == &expected);
-            }
+            let actual = actual.unwrap_or_else(|| {
+                panic!("sampling={sampling}, fit={}", target == PreviewTarget::Fit)
+            });
+            assert!(actual.as_raw() == &expected);
+        }
+    }
+}
+
+#[test]
+fn subsampled_detail_matches_full_decode_across_mcu_boundaries() {
+    use crate::media::{Band, FileVersion};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("420.jpg");
+    for (width, height) in [(32, 8192), (33, 8193), (47, 8212)] {
+        std::fs::write(&path, spectral_image_with_size(2, width, height)).unwrap();
+        let version = FileVersion::read(&path).unwrap();
+        let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+        let expected = decoder.decode().unwrap();
+        let full = height as u32;
+        for rows in [
+            0..1,
+            15..16,
+            16..17,
+            4095..4113,
+            full - 19..full,
+            full - 1..full,
+        ] {
+            let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+            let target = PreviewTarget::Rows {
+                version,
+                band: Band {
+                    first: rows.start,
+                    end: rows.end,
+                    full,
+                },
+            };
+            let actual = preview(&mut decoder, (width as u32, full), target, &|| false).unwrap();
+            let bytes = rows.start as usize * width * 4..rows.end as usize * width * 4;
+            assert!(
+                actual.as_raw() == &expected[bytes],
+                "{width}×{height} rows={rows:?}"
+            );
         }
     }
 }

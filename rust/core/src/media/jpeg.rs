@@ -198,18 +198,7 @@ pub(super) fn preview(
     let (side, output) = match target {
         PreviewTarget::Fit => (1, (w.div_ceil(8), h.div_ceil(8))),
         PreviewTarget::Limit(limit) if limit < w.max(h) => return None,
-        PreviewTarget::Limit(_) | PreviewTarget::Rows { .. } => {
-            // 原尺寸色度上采样需要相邻行，交给常规解码器处理。
-            if decoder
-                .raw_output()
-                .layout()?
-                .iter()
-                .any(|p| p.horizontal_sampling_factor > 1 || p.vertical_sampling_factor > 1)
-            {
-                return None;
-            }
-            (8, size)
-        }
+        PreviewTarget::Limit(_) | PreviewTarget::Rows { .. } => (8, size),
     };
     let rows = match target {
         PreviewTarget::Rows { band, .. } => {
