@@ -2250,7 +2250,7 @@ void correctness_test::shared_pixel_read()
         reader.setAutoTransform(true);
         if (reader.size() != source.size()) { return {}; }
         ready = true;
-        return pipeline.read_pixels(reader, file, version, first);
+        return pipeline.read_pixels(reader, file, version, first ? image_pipeline::purpose::preview : image_pipeline::purpose::thumbnail);
     };
     auto first = std::async(std::launch::async, read, true);
     QVERIFY(reading.tryAcquire(1, 5000));

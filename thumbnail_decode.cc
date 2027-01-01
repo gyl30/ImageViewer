@@ -166,7 +166,7 @@ QImage decode_thumbnail(image_pipeline& pipeline, QImageReader& reader, image_fi
 #endif
     if (!interrupted && image.isNull() && pass != thumbnail_pass::stream)
     {
-        image = pipeline.read_pixels(reader, file, version, false);
+        image = pipeline.read_pixels(reader, file, version, image_pipeline::purpose::thumbnail);
     }
     timing.read_ns = read.nsecsElapsed();
     timing.after_read.start();

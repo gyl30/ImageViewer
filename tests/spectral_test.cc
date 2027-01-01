@@ -93,6 +93,43 @@ class spectral_test : public QObject
         }
     }
 
+    void prepared_selection_respects_file_version()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("selected.jpg");
+        const QSize size(719, 9217);
+        const QSize target(size.width() / 8, size.height() / 8);
+        image_pipeline pipeline;
+        for (auto mode : {encoding::spectral, encoding::extended})
+        {
+            const auto data = make_jpeg(size, 1, mode);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(data), data.size());
+            file.close();
+            if (mode == encoding::spectral)
+            {
+                pipeline.prepare_selection(path, [] { return true; });
+                QCOMPARE(pipeline.retained_bytes(), 0);
+                pipeline.prepare_selection(path, [] { return false; });
+                QCOMPARE(pipeline.retained_bytes(), target.width() * target.height() * 4);
+            }
+            QImageReader reference(path);
+            reference.setScaledSize(target);
+            preview_result result(path);
+            result.decode(target, 0, [] { return false; }, target, &pipeline);
+            QCOMPARE(result.image, reference.read());
+            QCOMPARE(result.tile_source.has_value(), mode == encoding::spectral);
+            if (mode == encoding::spectral)
+            {
+                QCOMPARE(pipeline.retained_bytes(), 0);
+                pipeline.prepare_selection(path, [] { return false; });
+            }
+        }
+        pipeline.clear();
+        QCOMPARE(pipeline.retained_bytes(), 0);
+    }
+
     void preview_matches_qt_at_native_and_reduced_sizes()
     {
         QTemporaryDir dir;

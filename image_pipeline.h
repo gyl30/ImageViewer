@@ -6,6 +6,7 @@
 #include <QMutex>
 #include <QWaitCondition>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 #include "capture_info.h"
@@ -42,7 +43,10 @@ class image_pipeline
     image_header header(const QString& path, image_version version);
     void clear();
     [[nodiscard]] qint64 retained_bytes() const;
-    QImage read_pixels(QImageReader& reader, image_file& file, image_version version, bool preview,
+    static bool can_prepare(QSize size, qint64 file_bytes);
+    void prepare_selection(const QString& path, const std::function<bool()>& cancelled);
+    enum class purpose { thumbnail, preview, selection };
+    QImage read_pixels(QImageReader& reader, image_file& file, image_version version, purpose use,
                        int* spectral_scan = nullptr);
     [[nodiscard]] qint64 preview_bytes() const { return preview_bytes_.load(); }
 
@@ -59,7 +63,8 @@ class image_pipeline
         int spectral_scan = 0;
     };
 
-    QMutex mutex_;
+    mutable QMutex mutex_;
+    std::shared_ptr<pixel_read> prepared_;
     QCache<QString, image_header> headers_{2048};
     QList<std::shared_ptr<pixel_read>> reads_;
     std::atomic<qint64> preview_bytes_{0};

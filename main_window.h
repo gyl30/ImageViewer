@@ -2,6 +2,8 @@
 #define MAIN_WINDOW_H
 
 #include <QMainWindow>
+#include <QFuture>
+#include <QTimer>
 #include <memory>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -85,6 +87,8 @@ class main_window : public QMainWindow
     gallery_empty_state* empty_state_ = nullptr;
     QThread* worker_thread_ = nullptr;
     std::shared_ptr<image_pipeline> pipeline_;
+    QTimer selection_timer_;
+    QFuture<void> selection_task_;
     image_loader* image_loader_ = nullptr;
     QThread* scan_thread_ = nullptr;
     file_scanner* file_scanner_ = nullptr;

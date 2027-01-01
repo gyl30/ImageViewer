@@ -3,6 +3,17 @@
 #include <QImageReader>
 #include <QScopeGuard>
 #include <algorithm>
+#include <utility>
+
+namespace
+{
+bool spectral_preview_size(QSize size, qint64 file_bytes)
+{
+    return use_band_reader(size) && size.width() <= 2048 && size.height() >= 8192 &&
+           file_bytes > 0 && file_bytes <= 16 * 1024 * 1024 &&
+           qint64{size.width()} * size.height() * 4 <= kMaxImageAllocMB * 1024LL * 1024;
+}
+}
 
 image_header image_pipeline::inspect(QImageReader& reader, const QString& path, image_version version)
 {
@@ -58,6 +69,10 @@ image_header image_pipeline::header(const QString& path, image_version version)
 qint64 image_pipeline::retained_bytes() const
 {
     auto bytes = preview_bytes();
+    {
+        QMutexLocker lock(&mutex_);
+        if (prepared_) { bytes += prepared_->image.sizeInBytes(); }
+    }
 #ifdef IMAGEVIEWER_JPEG_BANDS
     bytes += bands.bytes() + spectral.bytes() + rows.bytes();
 #endif
@@ -74,11 +89,34 @@ void image_pipeline::clear()
 #endif
     headers_.clear();
     reads_.clear();
+    prepared_.reset();
 }
 
-QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image_version version, bool preview,
+bool image_pipeline::can_prepare(QSize size, qint64 file_bytes)
+{
+    // 一次只保留一张 1/8 底图，RGBA 像素不超过 2 MiB。
+    return spectral_preview_size(size, file_bytes) && size.width() >= 8 &&
+           qint64{size.width() / 8} * (size.height() / 8) <= 512 * 1024;
+}
+
+void image_pipeline::prepare_selection(const QString& path, const std::function<bool()>& cancelled)
+{
+    if (cancelled()) { return; }
+    image_file file(path, cancelled);
+    const auto version = image_version::read(path);
+    if (!file.open(QIODevice::ReadOnly)) { return; }
+    QImageReader reader(&file);
+    if (reader.format() != "jpeg") { return; }
+    const auto size = reader.size();
+    if (!can_prepare(size, version.bytes)) { return; }
+    reader.setScaledSize(QSize(size.width() / 8, size.height() / 8));
+    read_pixels(reader, file, version, purpose::selection);
+}
+
+QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image_version version, purpose use,
                                    int* spectral_scan)
 {
+    const bool preview = use != purpose::thumbnail;
     const auto format = reader.format();
     const auto size = reader.scaledSize().isEmpty() ? reader.size() : reader.scaledSize();
     const auto path = file.fileName();
@@ -89,13 +127,23 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
     if (version.bytes < 0 || !reader.clipRect().isEmpty() || !reader.scaledClipRect().isEmpty() ||
         (format != "jpeg" && format != "png" && format != "bmp"))
     {
-        return reader.read();
+        return use == purpose::selection ? QImage() : reader.read();
     }
 
     QMutexLocker lock(&mutex_);
+    const auto matches = [&](const pixel_read& item)
+    {
+        return item.path == path && item.version == version && item.size == size && item.format == format;
+    };
+    if (preview && prepared_ && matches(*prepared_))
+    {
+        if (spectral_scan) { *spectral_scan = prepared_->spectral_scan; }
+        if (use == purpose::selection) { return {}; }
+        return std::exchange(prepared_, nullptr)->image;
+    }
     for (auto pending : std::as_const(reads_))
     {
-        if (pending->path != path || !(pending->version == version) || pending->size != size || pending->format != format) { continue; }
+        if (!matches(*pending)) { continue; }
         while (!pending->done && !file.cancelled()) { pending->finished.wait(&mutex_, 10); }
         if (file.cancelled()) { return {}; }
         if (!pending->image.isNull())
@@ -116,7 +164,10 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
     const auto complete = qScopeGuard([&]()
     {
         lock.relock();
-        reads_.removeOne(pending);
+        if (reads_.removeOne(pending) && use == purpose::selection && !pending->image.isNull() && !file.cancelled())
+        {
+            prepared_ = pending;
+        }
         pending->done = true;
         pending->finished.wakeAll();
     });
@@ -124,9 +175,7 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
 #ifdef IMAGEVIEWER_JPEG_BANDS
     // 预览与图库共用扫描索引。Qt 缩放尺寸向下取整，libjpeg 在边缘补齐像素。
     const auto original = reader.size();
-    if (preview && format == "jpeg" && use_band_reader(original) && original.width() <= 2048 &&
-        original.height() >= 8192 && version.bytes <= 16 * 1024 * 1024 &&
-        qint64{original.width()} * original.height() * 4 <= kMaxImageAllocMB * 1024LL * 1024 &&
+    if (preview && format == "jpeg" && spectral_preview_size(original, version.bytes) &&
         reader.transformation() == QImageIOHandler::TransformationNone)
     {
         const auto layout = header(path, version).jpeg;
@@ -142,7 +191,8 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
         }
     }
 #endif
-    if (image.isNull() && !file.cancelled()) { image = reader.read(); }
+    // 预读只允许分段解码，失败时不能退回整图分配。
+    if (image.isNull() && use != purpose::selection && !file.cancelled()) { image = reader.read(); }
     if (spectral_scan) { *spectral_scan = pending->spectral_scan; }
     if (!file.cancelled()) { pending->image = image; }
     return image;

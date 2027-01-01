@@ -1,4 +1,4 @@
-#include <QTimer>
+#include <QtConcurrentRun>
 #include <QAction>
 #include <QAbstractButton>
 #include <QKeySequence>
@@ -30,6 +30,7 @@
 #include "open_dialog.h"
 #include "tooltip_text.h"
 #include "image_loader.h"
+#include "image_workers.h"
 #include "image_pipeline.h"
 #include "common_types.h"
 #include "waterfall_view.h"
@@ -96,6 +97,7 @@ main_window::main_window(QWidget* parent) : QMainWindow(parent)
 
 main_window::~main_window()
 {
+    selection_task_.cancel();
     if (image_loader_ != nullptr)
     {
         image_loader_->stop();
@@ -353,9 +355,22 @@ void main_window::setup_connections()
             this,
             [this]()
             {
+                selection_timer_.stop();
+                selection_task_.cancel();
                 statusBar()->showMessage("已清空缓存", 3000);
             });
     connect(scene_, &waterfall_scene::path_copied, this, [this]() { statusBar()->showMessage("已复制图片路径", 2000); });
+    selection_timer_.setSingleShot(true);
+    connect(&selection_timer_, &QTimer::timeout, this, [this]()
+    {
+        if (!isVisible() || isMinimized() || (viewer_window_ && viewer_window_->isVisible())) { return; }
+        const auto path = scene_->selected_path();
+        if (path.isEmpty()) { return; }
+        selection_task_ = QtConcurrent::run(image_workers(), [pipeline = pipeline_, path](QPromise<void>& task)
+        {
+            pipeline->prepare_selection(path, [&task] { return task.isCanceled(); });
+        });
+    });
     connect(scene_, &QGraphicsScene::selectionChanged, this, &main_window::on_selection_changed);
 }
 
@@ -602,6 +617,8 @@ void main_window::update_status_bar()
 
 void main_window::on_selection_changed()
 {
+    selection_timer_.stop();
+    selection_task_.cancel();
     QList<QGraphicsItem*> items = scene_->selectedItems();
 
     if (items.isEmpty())
@@ -619,13 +636,18 @@ void main_window::on_selection_changed()
     QFileInfo file_info(item->get_path());
     QString file_name = file_info.fileName();
     QSize img_size = item->get_original_size();
+    const auto file_bytes = file_info.size();
+    if (image_pipeline::can_prepare(img_size, file_bytes))
+    {
+        selection_timer_.start(100);
+    }
 
     // 一次替换全部占位符，避免文件名中的 %2 等被当成占位符。
     info_label_->setText(QString("%1 | %2x%3 | %4")
                              .arg(file_name,
                                   QString::number(img_size.width()),
                                   QString::number(img_size.height()),
-                                  file_size_text(file_info.size())));
+                                  file_size_text(file_bytes)));
 }
 
 void main_window::on_image_double_clicked(const QString& path)
@@ -763,6 +785,8 @@ void main_window::on_move_path_to_trash(const QString& path)
 
 void main_window::closeEvent(QCloseEvent* event)
 {
+    selection_timer_.stop();
+    selection_task_.cancel();
     if (viewer_window_ != nullptr)
     {
         viewer_window_->close();

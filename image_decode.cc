@@ -404,7 +404,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     }
     if (file.cancelled()) { return {}; }
     int spectral_scan = 0;
-    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, true, &spectral_scan) : reader.read();
+    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, image_pipeline::purpose::preview, &spectral_scan) : reader.read();
     if (file.cancelled()) { return {}; }
     if (image.isNull())
     {
