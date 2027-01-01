@@ -7,8 +7,8 @@
 #include <QStyleOptionGraphicsItem>
 #include <QtConcurrent>
 #include "jpeg_region_reader.h"
-#ifdef IMAGEVIEWER_JPEG_BANDS
 #include "image_decode.h"
+#ifdef IMAGEVIEWER_JPEG_BANDS
 #include "jpeg_spectral.h"
 #endif
 #ifdef Q_OS_LINUX
@@ -39,7 +39,8 @@ struct jpeg_tiles_item::spectral_tiles
     int first_scan;
     jpeg_spectral_cache cache;
 
-    spectral_tiles(QSize size, int scan) : original(size), first_scan(scan) {}
+    spectral_tiles(QSize size, const QString& path, image_version version, const jpeg_tile_source& source)
+        : original(size), first_scan(source.spectral_scan), cache(path, version, source.scan_ends) {}
 
     decode_result decode(const decode_request& request)
     {
@@ -79,13 +80,11 @@ struct jpeg_tiles_item::spectral_tiles
 };
 #endif
 
-jpeg_tiles_item::jpeg_tiles_item(QString path, image_version version, QSize original_size, const QTransform& correction, int spectral_scan)
-    : path_(std::move(path)), version_(version), original_size_(original_size), correction_(correction)
+jpeg_tiles_item::jpeg_tiles_item(QString path, image_version version, QSize original_size, const jpeg_tile_source& source)
+    : path_(std::move(path)), version_(version), original_size_(original_size), correction_(source.correction)
 {
 #ifdef IMAGEVIEWER_JPEG_BANDS
-    if (spectral_scan) { spectral_ = std::make_shared<spectral_tiles>(original_size, spectral_scan); }
-#else
-    Q_UNUSED(spectral_scan)
+    if (source.spectral_scan) { spectral_ = std::make_shared<spectral_tiles>(original_size, path_, version_, source); }
 #endif
     setFlag(ItemUsesExtendedStyleOption);
     connect(&watcher_, &QFutureWatcherBase::finished, this, &jpeg_tiles_item::finish_decode);

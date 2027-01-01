@@ -15,6 +15,7 @@
 #include "common_types.h"
 
 class jpeg_region_reader;
+struct jpeg_tile_source;
 
 // 在低分辨率底图上方按需显示大幅 JPEG 的可见图块，坐标单位是方向校正后的原图像素。
 class jpeg_tiles_item : public QGraphicsObject
@@ -22,7 +23,7 @@ class jpeg_tiles_item : public QGraphicsObject
     Q_OBJECT
 
    public:
-    jpeg_tiles_item(QString path, image_version version, QSize original_size, const QTransform& correction, int spectral_scan = 0);
+    jpeg_tiles_item(QString path, image_version version, QSize original_size, const jpeg_tile_source& source);
     ~jpeg_tiles_item() override;
 
     // 两层图块、解码中的图块合计不超过此值。

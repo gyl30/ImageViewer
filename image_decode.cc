@@ -413,10 +413,12 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     }
     if (pixels(image.size()) > kMaxPixels || image.sizeInBytes() > kMaxPixels * 4) { return {{}, kTooLarge}; }
     if (prefetch_budget && image.sizeInBytes() > prefetch_budget) { return {}; }
-    if (spectral_scan && !overview.isEmpty() && decoded_size != size)
+#ifdef IMAGEVIEWER_JPEG_BANDS
+    if (pipeline && spectral_scan && !overview.isEmpty() && decoded_size != size)
     {
-        result.tile_source = jpeg_tile_source{{}, spectral_scan};
+        result.tile_source = jpeg_tile_source{{}, spectral_scan, pipeline->spectral.scan_ends(file.fileName(), version)};
     }
+#endif
     return {image.transformed(orientation.correction), {}};
 }
 }

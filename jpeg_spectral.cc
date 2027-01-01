@@ -6,11 +6,18 @@
 #include <QtEndian>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <csetjmp>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 #include <jpeglib.h>
 #include <jerror.h>
 
@@ -25,6 +32,12 @@ struct block_rows
     JBLOCKARRAY data = nullptr;
 };
 
+struct scan_input
+{
+    int fd;
+    std::atomic_bool stop{false};
+};
+
 struct scan
 {
     jpeg_decompress_struct info{};
@@ -36,6 +49,8 @@ struct scan
     jmp_buf failure{};
     std::array<block_rows, 3>* rows = nullptr;
     int component = 0;
+    const scan_input* parallel = nullptr;
+    JBLOCKARRAY scratch = nullptr;
 
     ~scan() { jpeg_destroy_decompress(&info); }
 
@@ -44,8 +59,21 @@ struct scan
     static boolean fill(j_decompress_ptr c)
     {
         auto& s = *static_cast<scan*>(c->client_data);
-        if (!s.file || s.file->cancelled() || s.position >= s.end || !s.file->seek(s.position)) { fail(reinterpret_cast<j_common_ptr>(c)); }
-        const auto n = s.file->read(reinterpret_cast<char*>(s.buffer.data()), std::min<qint64>(s.buffer.size(), s.end - s.position));
+        if (s.position >= s.end) { fail(reinterpret_cast<j_common_ptr>(c)); }
+        const auto size = std::min<qint64>(s.buffer.size(), s.end - s.position);
+        qint64 n;
+#ifdef Q_OS_UNIX
+        if (s.parallel)
+        {
+            // 共享文件描述符，不移动 QFile 的游标。
+            do { n = ::pread(s.parallel->fd, s.buffer.data(), size, s.position); } while (n < 0 && errno == EINTR);
+        }
+        else
+#endif
+        {
+            if (!s.file || s.file->cancelled() || !s.file->seek(s.position)) { fail(reinterpret_cast<j_common_ptr>(c)); }
+            n = s.file->read(reinterpret_cast<char*>(s.buffer.data()), size);
+        }
         if (n <= 0) { fail(reinterpret_cast<j_common_ptr>(c)); }
         s.position += n;
         s.source.next_input_byte = s.buffer.data();
@@ -74,9 +102,16 @@ struct scan
     static JBLOCKARRAY access(j_common_ptr c, jvirt_barray_ptr ptr, JDIMENSION start, JDIMENSION count, boolean write)
     {
         auto& r = *reinterpret_cast<block_rows*>(ptr);
+        auto& s = *static_cast<scan*>(c->client_data);
+        if (s.parallel)
+        {
+            // 跳过的 AC 系数不会参与输出。每次扫描只能写自己的临时块。
+            if (!write || count > 2) { fail(c); }
+            return s.scratch;
+        }
         const auto offset = start % r.count;
         if (count > r.count - offset) { fail(c); }
-        if (write && static_cast<scan*>(c->client_data)->info.Ss == 0)
+        if (write && s.info.Ss == 0)
         {
             for (JDIMENSION i = 0; i < count; ++i) { std::memset(r.data[offset + i], 0, r.width * sizeof(JBLOCK)); }
         }
@@ -130,17 +165,69 @@ struct scan
         return jpeg_start_decompress(&info) && (!dc || jpeg_start_output(&info, 1));
     }
 
+    bool skip_ac(const scan_input& input, JDIMENSION target)
+    {
+        JBLOCK blocks[2][256]{};
+        JBLOCKROW temporary[]{blocks[0], blocks[1]};
+        scratch = temporary;
+        parallel = &input;
+        const bool ok = advance(target);
+        parallel = nullptr;
+        scratch = nullptr;
+        return ok;
+    }
+
     bool advance(JDIMENSION target)
     {
         if (info.input_iMCU_row >= target) { return true; }
         if (setjmp(failure)) { return false; }
         while (info.input_iMCU_row < target)
         {
-            if (file->cancelled()) { return false; }
+            if (parallel ? parallel->stop.load() : file->cancelled()) { return false; }
             const int result = jpeg_consume_input(&info);
             if (result != JPEG_ROW_COMPLETED && result != JPEG_SCAN_COMPLETED) { return false; }
         }
         return true;
+    }
+};
+
+struct ac_workers
+{
+    scan_input input{-1};
+    std::array<std::future<bool>, kMaxScans - 1> jobs;
+    int pending = 0;
+
+    ~ac_workers() { input.stop = true; }
+
+    void start(image_file& file, scan* scans, int count, JDIMENSION skip)
+    {
+#ifdef Q_OS_UNIX
+        input.fd = file.handle();
+        if (input.fd < 0) { return; }
+        for (int i = 1; i < count; ++i)
+        {
+            jobs[pending++] = std::async(&scan::skip_ac, &scans[i], std::cref(input), skip);
+        }
+#else
+        Q_UNUSED(file)
+        Q_UNUSED(scans)
+        Q_UNUSED(count)
+        Q_UNUSED(skip)
+#endif
+    }
+
+    bool finish(image_file& file)
+    {
+        while (pending)
+        {
+            auto& job = jobs[--pending];
+            while (job.wait_for(std::chrono::milliseconds(2)) == std::future_status::timeout)
+            {
+                if (file.cancelled()) { return false; }
+            }
+            if (!job.get()) { return false; }
+        }
+        return !file.cancelled();
     }
 };
 }
@@ -232,10 +319,20 @@ struct jpeg_spectral_cache::session
         auto& dc = scans[0];
         auto& info = dc.info;
         const int step = 8 * info.max_v_samp_factor / divisor;
+        // 4:4:4 的 1/8 底图只用 DC。原图跳转则为色度插值保留上一排 MCU。
+        const bool dc_only = divisor == 8 && info.max_h_samp_factor == 1 && info.max_v_samp_factor == 1 &&
+                             output.height() == int(info.output_height);
+        const auto skip = dc_only ? info.total_iMCU_rows : JDIMENSION(std::max(0, top / step - 1));
+        ac_workers workers;
+        if (count > 1 && !info.output_scanline && skip >= 512 && version.bytes >= 1024 * 1024)
+        {
+            workers.start(file, scans.data(), count, skip);
+        }
         while (int(info.output_scanline) < top + output.height())
         {
             const auto target = std::min(info.total_iMCU_rows, info.output_scanline / step + 3);
-            for (int i = 0; i < count; ++i)
+            if (workers.pending && target > skip && !workers.finish(file)) { return false; }
+            for (int i = 0; i < (workers.pending ? 1 : count); ++i)
             {
                 if (!scans[i].advance(target)) { return false; }
             }
@@ -251,12 +348,25 @@ struct jpeg_spectral_cache::session
                 if (jpeg_read_scanlines(&info, &line, 1) != 1) { return false; }
             }
         }
-        return true;
+        return workers.finish(file);
     }
 };
 
 jpeg_spectral_cache::jpeg_spectral_cache() : entries_(6 * 1024 * 1024) {}
 jpeg_spectral_cache::~jpeg_spectral_cache() = default;
+
+jpeg_spectral_cache::jpeg_spectral_cache(const QString& path, image_version version, const QList<int>& ends)
+    : jpeg_spectral_cache()
+{
+    if (!ends.isEmpty()) { indexes_.insert(path, new scan_map{version, ends}); }
+}
+
+QList<int> jpeg_spectral_cache::scan_ends(const QString& path, image_version version) const
+{
+    QMutexLocker lock(&mutex_);
+    const auto* index = indexes_.object(path);
+    return index && index->version == version ? index->ends : QList<int>{};
+}
 
 void jpeg_spectral_cache::clear()
 {

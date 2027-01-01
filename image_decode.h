@@ -35,6 +35,7 @@ struct jpeg_tile_source
 {
     QTransform correction;
     int spectral_scan = 0;
+    QList<int> scan_ends{};
 };
 
 struct preview_result

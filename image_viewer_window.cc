@@ -567,8 +567,7 @@ void image_viewer_window::show_tiles(int divisor)
     tile_divisor_ = divisor;
     if (!tiles_item_)
     {
-        tiles_item_ = new jpeg_tiles_item(current_path_, displayed_version_, original_size_, tile_source_->correction,
-                                          tile_source_->spectral_scan);
+        tiles_item_ = new jpeg_tiles_item(current_path_, displayed_version_, original_size_, *tile_source_);
         tiles_item_->setTransform(orientation_);
         scene_->addItem(tiles_item_);
         // 以图层为接收者，图层删除后滚动不再触发。

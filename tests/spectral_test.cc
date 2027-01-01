@@ -145,7 +145,9 @@ class spectral_test : public QObject
         preview_result result(path);
         result.decode({800, 600}, 0, [] { return false; }, {800, 600}, &pipeline);
         QVERIFY(result.tile_source);
-        jpeg_tiles_item item(path, result.version, size, {}, result.tile_source->spectral_scan);
+        QCOMPARE(result.tile_source->scan_ends.size(), 7);
+        pipeline.clear();
+        jpeg_tiles_item item(path, result.version, size, *result.tile_source);
         const auto full = QImageReader(path).read();
         QVERIFY(!full.isNull());
         for (int y : {4096, 4700, 8617, 0})
@@ -356,6 +358,30 @@ class spectral_test : public QObject
             QCOMPARE(jpeg_scan_end(file, file.size(), 3, &offsets),
                      QByteArray(tail) == "d0ff00ffd1ffd9" ? file.size() - 2 : -1);
         }
+    }
+
+    void overview_checks_the_last_ac_scan()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("incomplete.jpg");
+        const QSize size(512, 8192);
+        auto bytes = make_jpeg(size, 1);
+        QVERIFY(bytes.size() > 1024 * 1024);
+        bytes.remove(bytes.size() - 1026, 1024);
+        QFile out(path);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        QCOMPARE(out.write(bytes), bytes.size());
+        out.close();
+
+        image_file file(path, {});
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto layout = read_jpeg_layout(file);
+        QVERIFY(layout.spectral_scan > 0);
+        jpeg_spectral_cache cache;
+        const load_task task{1, path, size / 8, 1, size, {QPoint(), size}};
+        const auto pos = file.pos();
+        QVERIFY(cache.read(file, task, image_version::read(path), layout.spectral_scan).isNull());
+        QCOMPARE(file.pos(), pos);
     }
 
     void bands()

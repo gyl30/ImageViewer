@@ -14,6 +14,8 @@ class jpeg_spectral_cache
 {
    public:
     jpeg_spectral_cache();
+    jpeg_spectral_cache(const QString& path, image_version version, const QList<int>& ends);
+    QList<int> scan_ends(const QString& path, image_version version) const;
     ~jpeg_spectral_cache();
     QImage read(image_file& file, const load_task& task, image_version version, int first_scan,
                 const std::function<void(const QImage&)>& preview = {});
