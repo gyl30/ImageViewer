@@ -172,6 +172,7 @@ struct Controller {
     timer: std::rc::Weak<slint::Timer>,
     viewer: RefCell<Viewer>,
     dirty: Cell<bool>,
+    windows_changed: Cell<bool>,
     clipboard: RefCell<Option<arboard::Clipboard>>,
 }
 
@@ -616,7 +617,8 @@ impl Controller {
                     native.modifiers.set(modifiers.state());
                     return EventResult::Propagate;
                 }
-                WindowEvent::Resized(_) => {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::Focused(_) => {
+                    app.windows_changed.set(true);
                     app.wake();
                     return EventResult::Propagate;
                 }
@@ -724,6 +726,7 @@ struct Window {
     screen: Screen,
     preview: bool,
     size: (f32, f32),
+    covered: bool,
     theme: Option<Theme>,
     images: HashMap<(u64, u32, u32), Image>,
     tiles: Rc<VecModel<Tile>>,
@@ -745,10 +748,35 @@ impl Window {
             screen,
             preview,
             size: (0., 0.),
+            covered: false,
             theme: None,
             images: HashMap::new(),
             tiles,
         })
+    }
+
+    fn covers(&self, gallery: &Self) -> bool {
+        let bounds = |window: &Self| {
+            window
+                .screen
+                .window()
+                .with_winit_window(|native| {
+                    if window.preview && !native.has_focus() {
+                        return None;
+                    }
+                    let pos = native.inner_position().ok()?;
+                    let size = native.inner_size();
+                    let (x, y) = (i64::from(pos.x), i64::from(pos.y));
+                    Some((x, y, x + i64::from(size.width), y + i64::from(size.height)))
+                })
+                .flatten()
+        };
+        let (Some((left, top, right, bottom)), Some((x, y, x2, y2))) =
+            (bounds(self), bounds(gallery))
+        else {
+            return false;
+        };
+        left <= x && top <= y && right >= x2 && bottom >= y2
     }
 
     fn set_tiles(&mut self, cards: Vec<Card>) {
@@ -967,7 +995,7 @@ impl Window {
         }
         self.size = (self.screen.get_view_width(), self.screen.get_view_height());
         let (w, h) = self.size;
-        if w > 0. && h > 0. {
+        if !self.covered && w > 0. && h > 0. {
             let cards = if self.preview {
                 viewer.preview_or_thumbnail(w, h).into_iter().collect()
             } else {
@@ -1001,6 +1029,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         timer: Rc::downgrade(&timer),
         viewer: RefCell::new(Viewer::new()?),
         dirty: Cell::new(true),
+        windows_changed: Cell::new(true),
         clipboard: RefCell::default(),
     });
     app.viewer.borrow_mut().enable_selection_prefetch();
@@ -1020,8 +1049,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let updates = viewer.tick(preview.as_ref().is_some_and(|w| w.screen.get_menu_open()));
         let dirty = app.dirty.replace(false);
+        // 完全遮挡时仍更新选中项和标题，等图库露出后再按最新位置请求缩略图。
+        let was_covered = gallery.covered;
+        if app.windows_changed.replace(false) || !viewer.has_preview() {
+            gallery.covered =
+                viewer.has_preview() && preview.as_ref().is_some_and(|w| w.covers(&gallery));
+        }
+        let revealed = was_covered && !gallery.covered;
         if let Err(error) = gallery
-            .refresh(&mut viewer, dirty || updates.gallery)
+            .refresh(&mut viewer, dirty || updates.gallery || revealed)
             .and_then(|_| {
                 if !viewer.has_preview() {
                     if let Some(window) = preview.take() {

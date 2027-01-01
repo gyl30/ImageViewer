@@ -96,6 +96,14 @@ echo "复制路径通过 $binary"
 xdotool key Home
 wait_for focused 'Viewer - 01.bmp (128x96) [1/30]'
 preview=$(xdotool getwindowfocus)
+# 预览盖住图库时跳到末尾，移开后图库应能直接打开最后一张。
+xdotool windowsize "$preview" 840 650 windowmove "$preview" 20 30 sleep 0.3 key End
+wait_for focused 'Viewer - 30.bmp (128x96) [30/30]'
+xdotool windowmove "$preview" 540 30 sleep 0.4
+xdotool windowactivate --sync "$gallery" mousemove --window "$gallery" 145 230 click --repeat 2 --delay 120 1
+wait_for focused 'Viewer - 30.bmp (128x96) [30/30]'
+xdotool key Home
+wait_for focused 'Viewer - 01.bmp (128x96) [1/30]'
 xdotool windowactivate --sync "$gallery" sleep 0.3 key End Return
 wait_for focused 'Viewer - 30.bmp (128x96) [30/30]'
 test "$(xdotool getwindowfocus)" = "$preview"
