@@ -126,6 +126,18 @@ impl<'a> Scans<'a> {
     }
 }
 
+fn rgba([luma, blue, red]: [i16; 3]) -> [u8; 4] {
+    let cb = i32::from(blue) - 128;
+    let cr = i32::from(red) - 128;
+    let channel = |n: i32| (i32::from(luma) + ((n + 32768) >> 16)).clamp(0, 255) as u8;
+    [
+        channel(91881 * cr),
+        channel(-22554 * cb - 46802 * cr),
+        channel(116130 * cb),
+        255,
+    ]
+}
+
 pub(super) fn decode(
     decoder: &mut Decoder,
     data: &[u8],
@@ -150,15 +162,22 @@ pub(super) fn decode(
     let width = w as usize;
     let height = h as usize;
     let factor = scans.sampling;
+    let overview = side == 1 && output == (w, h) && range == (0..h);
+    // 4:4:4 的 1/8 底图每像素只需三个 DC 值，AC 校验和定位索引可同时计算。
+    if overview && factor == 1 && scans.sequential.is_none() && width * height >= 128 * 1024 {
+        let dc = tables.map(|table| i32::from(table[0]));
+        let (index, pixels) = index::Index::parallel_fit(scans, output, dc, cancelled)?;
+        if cancelled() {
+            return None;
+        }
+        index.publish(data);
+        return Some(Thumbnail::complete(pixels));
+    }
     let step = side * factor;
     let columns = width.div_ceil(step);
     let stride = columns * step;
     let mut planes = planes::Stripes::new(stride, step, height);
-    let mut index = if side == 1 && output == (w, h) && range == (0..h) {
-        Some(index::Index::begin(&mut scans, width, height, cancelled)?)
-    } else {
-        None
-    };
+    let mut index = overview.then(|| index::Index::new(&scans));
     let (mut next, mut dc) = if side == 8 {
         let first = *planes.needed(range.start as usize).start();
         index::Index::seek(data, &mut scans, first)?
@@ -249,15 +268,7 @@ pub(super) fn decode(
         }
         let [luma, blue, red] = planes.line(y);
         for (x, pixel) in line.as_chunks_mut::<4>().0[..width].iter_mut().enumerate() {
-            let cb = i32::from(blue[x]) - 128;
-            let cr = i32::from(red[x]) - 128;
-            let channel = |n: i32| (i32::from(luma[x]) + ((n + 32768) >> 16)).clamp(0, 255) as u8;
-            *pixel = [
-                channel(91881 * cr),
-                channel(-22554 * cb - 46802 * cr),
-                channel(116130 * cb),
-                255,
-            ];
+            *pixel = rgba([luma[x], blue[x], red[x]]);
         }
         Ok(())
     })

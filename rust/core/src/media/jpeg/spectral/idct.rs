@@ -26,9 +26,13 @@ fn transform<const N: usize, const F: usize, const SHIFT: u32>(
     }
 }
 
+pub(super) fn dc_sample(value: i32) -> i16 {
+    (((value + 4) >> 3) + 128).clamp(0, 255) as i16
+}
+
 pub(super) fn idct(size: usize, block: &[i32; 64], dest: &mut [i16], stride: usize) {
     match size {
-        1 => dest[0] = (((block[0] + 4) >> 3) + 128).clamp(0, 255) as i16,
+        1 => dest[0] = dc_sample(block[0]),
         2 => transform::<2, 8, 13>(
             block,
             dest,
@@ -69,7 +73,7 @@ pub(super) fn idct(size: usize, block: &[i32; 64], dest: &mut [i16], stride: usi
             ],
         ),
         8 if block[1..] == [0; 63] => {
-            let dc = (((block[0] + 4) >> 3) + 128).clamp(0, 255) as i16;
+            let dc = dc_sample(block[0]);
             for row in dest.chunks_mut(stride).take(8) {
                 row[..8].fill(dc);
             }
