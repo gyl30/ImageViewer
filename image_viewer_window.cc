@@ -760,17 +760,16 @@ void image_viewer_window::start_movie(const preview_result& result)
             });
 
     // 没有任何可解码帧时交给静态解码，由它统一显示图片或失败提示。
-    connect(movie_,
-            &QMovie::finished,
-            this,
-            [this, path]()
-            {
-                if (image_item_ == nullptr)
-                {
-                    clear_movie();
-                    load_image(path, true);
-                }
-            });
+    const auto fallback = [this, path, movie = movie_]()
+    {
+        if (movie_ == movie && !image_item_ && current_path_ == path)
+        {
+            clear_movie();
+            load_image(path, true);
+        }
+    };
+    connect(movie_, &QMovie::finished, this, fallback);
+    connect(movie_, &QMovie::error, this, fallback);
 
     movie_->start();
     if (movie_ && minimized_) { movie_->setPaused(true); }
