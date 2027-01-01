@@ -3,6 +3,7 @@
 #include "file_size_text.h"
 #include <QMovie>
 #include <QtConcurrent>
+#include "image_workers.h"
 
 namespace
 {
@@ -36,13 +37,13 @@ QFuture<preview_result> preview_controller::load(preview_result request, QSize v
         pool->setMaxThreadCount(1);
         return pool;
     }();
-    auto* pool = uses_movie_pool(request) ? movie_pool.get() : QThreadPool::globalInstance();
+    auto* pool = uses_movie_pool(request) ? movie_pool.get() : image_workers();
     return QtConcurrent::run(pool, decode, std::move(request), 0, viewport, overview, pipeline_);
 }
 
 QFuture<preview_result> preview_controller::prefetch(QString path, QSize viewport, QSize overview) const
 {
-    return QtConcurrent::run([path = std::move(path), viewport, overview, pipeline = pipeline_](QPromise<preview_result>& task)
+    return QtConcurrent::run(image_workers(), [path = std::move(path), viewport, overview, pipeline = pipeline_](QPromise<preview_result>& task)
     {
         decode(task, preview_result(path), kPrefetchBytes, viewport, overview, pipeline);
     });

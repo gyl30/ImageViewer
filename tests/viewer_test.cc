@@ -107,7 +107,7 @@ bool is_showing_failure(const image_viewer_window& viewer)
 void wait_for_decodes()
 {
     QCoreApplication::processEvents();
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::processEvents();
 }
 
@@ -840,7 +840,7 @@ void viewer_test::rapid_navigation_reopens_cancelled_images()
         viewer.set_image_path(target);
         pending.unblock();
         QTRY_VERIFY(is_displaying(viewer, target));
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(image_workers()->waitForDone(5000));
         QCoreApplication::sendPostedEvents();
         QVERIFY(is_displaying(viewer, target));
     }
@@ -862,7 +862,7 @@ void viewer_test::repeat_preview_while_decode_pending()
         QVERIFY(is_displaying(viewer, first));
         QCOMPARE(info->text(), original_status);
     }
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     QVERIFY(is_displaying(viewer, first));
 
@@ -887,7 +887,7 @@ void viewer_test::prefetch_follows_navigation()
         const auto key = step > 0 ? Qt::Key_Right : Qt::Key_Left;
         QTest::keyClick(&viewer, key);
         QTRY_VERIFY(is_displaying(viewer, paths[1]));
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(image_workers()->waitForDone(5000));
         QCoreApplication::sendPostedEvents();
         const pool_blocker blocker;
         QTest::keyClick(&viewer, key);
@@ -926,7 +926,7 @@ void viewer_test::prefetch_rechecks_file()
     QTRY_VERIFY(is_displaying(viewer, paths[0]));
     QTest::keyClick(&viewer, Qt::Key_Right);
     QTRY_VERIFY(is_displaying(viewer, paths[1]));
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCOMPARE(write_image("right.png", {120, 60}), paths[2]);
     QTest::keyClick(&viewer, Qt::Key_Right);
     QTRY_VERIFY(viewer.windowTitle().contains("right.png (120x60)"));
@@ -948,7 +948,7 @@ void viewer_test::close_discards_pending_prefetch()
         QCOMPARE(viewer.current_image_path(), paths[2]);
         QVERIFY(viewer.close());
     }
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     QVERIFY(viewer.current_image_path().isEmpty());
     QVERIFY(viewer.findChild<QGraphicsView*>()->scene()->items().isEmpty());
@@ -1227,7 +1227,7 @@ void viewer_test::jpeg_preview_preserves_size_and_detail()
     viewer.set_image_path(path);
     viewer.show();
     QTRY_VERIFY(is_displaying(viewer, path));
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     auto* view = viewer.findChild<QGraphicsView*>();
     auto* item = qgraphicsitem_cast<QGraphicsPixmapItem*>(view->scene()->items().first());
@@ -1260,7 +1260,7 @@ void viewer_test::jpeg_prefetch_tracks_navigation_and_zoom()
     QTRY_VERIFY(is_displaying(viewer, paths[0]));
     QTest::keyClick(&viewer, Qt::Key_Right);
     QTRY_VERIFY(is_displaying(viewer, paths[1]));
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     auto* view = viewer.findChild<QGraphicsView*>();
     {
@@ -1272,7 +1272,7 @@ void viewer_test::jpeg_prefetch_tracks_navigation_and_zoom()
         QTest::keyClick(&viewer, Qt::Key_Left);
         QVERIFY(is_displaying(viewer, paths[1]));
     }
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     QCOMPARE(view->sceneRect().size().toSize(), QSize(40, 20));
     QTest::keyClick(&viewer, Qt::Key_Right);
@@ -1384,7 +1384,7 @@ void viewer_test::jpeg_detail_survives_rapid_changes()
         QTest::keyClick(&viewer, Qt::Key_Left);
     }
     QTRY_VERIFY(is_displaying(viewer, paths[0]));
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     QVERIFY(is_displaying(viewer, paths[0]));
     {
@@ -1392,7 +1392,7 @@ void viewer_test::jpeg_detail_survives_rapid_changes()
         QMetaObject::invokeMethod(&viewer, "zoom_in");
         QVERIFY(viewer.close());
     }
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     QCoreApplication::sendPostedEvents();
     QVERIFY(view->scene()->items().isEmpty());
 }
@@ -1407,7 +1407,7 @@ void viewer_test::large_detail_reclaims_and_resumes_prefetch()
         for (int i = 0; i < 3; ++i)
         {
             QCoreApplication::processEvents();
-            QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+            QVERIFY(image_workers()->waitForDone(5000));
         }
         QCoreApplication::processEvents();
     };
@@ -1697,7 +1697,7 @@ void viewer_test::jpeg_tiles_survive_viewer_destruction()
         if (stage > 0)
         {
             pending.unblock();
-            QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+            QVERIFY(image_workers()->waitForDone(5000));
         }
         if (stage > 1) { QTRY_VERIFY(tiles_item(*viewer)->is_complete()); }
         viewer.reset();
@@ -1740,7 +1740,7 @@ void viewer_test::jpeg_revisit_reuses_reduced_frame()
     const auto settle = []()
     {
         QCoreApplication::processEvents();
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(image_workers()->waitForDone(5000));
         QCoreApplication::processEvents();
     };
     for (const auto& path : paths)

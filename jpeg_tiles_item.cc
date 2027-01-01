@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 #include <QtConcurrent>
+#include "image_workers.h"
 #include "jpeg_region_reader.h"
 #include "image_decode.h"
 #ifdef IMAGEVIEWER_JPEG_BANDS
@@ -287,7 +288,7 @@ void jpeg_tiles_item::load_missing()
     stopped_ = std::make_shared<std::atomic<bool>>(false);
     const decode_request request{path_, version_, correction_, current_.divisor, current_.raw_size, decoding_tiles_,
                                  current_.tiles.keys(), stopped_, spectral_};
-    watcher_.setFuture(QtConcurrent::run(&jpeg_tiles_item::decode, request, std::exchange(reader_, nullptr)));
+    watcher_.setFuture(QtConcurrent::run(image_workers(), &jpeg_tiles_item::decode, request, std::exchange(reader_, nullptr)));
 }
 
 jpeg_tiles_item::decode_result jpeg_tiles_item::decode(const decode_request& request, std::shared_ptr<jpeg_region_reader> reader)

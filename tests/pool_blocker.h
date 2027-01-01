@@ -2,15 +2,16 @@
 
 #include <QSemaphore>
 #include <QtConcurrent>
+#include "image_workers.h"
 
 // 等待占位任务启动，确保测试提交的布局或解码只能排队。
 class pool_blocker
 {
    public:
-    pool_blocker() : max_threads_(QThreadPool::globalInstance()->maxThreadCount())
+    pool_blocker() : max_threads_(image_workers()->maxThreadCount())
     {
-        QThreadPool::globalInstance()->setMaxThreadCount(1);
-        future_ = QtConcurrent::run([this]()
+        image_workers()->setMaxThreadCount(1);
+        future_ = QtConcurrent::run(image_workers(), [this]()
         {
             started_.release();
             gate_.acquire();
@@ -22,7 +23,7 @@ class pool_blocker
     {
         unblock();
         future_.waitForFinished();
-        QThreadPool::globalInstance()->setMaxThreadCount(max_threads_);
+        image_workers()->setMaxThreadCount(max_threads_);
     }
 
     void unblock()

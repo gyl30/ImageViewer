@@ -551,7 +551,7 @@ void correctness_test::latest_layout_width()
         scene.layout_models(640);
     }
     blocker.unblock();
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     if (sequence == "notification")
     {
         scene.layout_models(840);
@@ -845,7 +845,7 @@ void correctness_test::movie_stops_on_close()
                     QCOMPARE(viewer.current_image_path(), target);
                 }
                 pending.unblock();
-                QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+                QVERIFY(image_workers()->waitForDone(5000));
                 QCoreApplication::sendPostedEvents();
                 QCOMPARE(viewer.current_image_path(), last);
                 QTRY_COMPARE(viewer.findChild<QGraphicsView*>()->scene()->items().size(), last.isEmpty() ? 0 : 1);
@@ -994,7 +994,7 @@ void correctness_test::fast_navigation()
         blocker.unblock();
         const auto title = QString("%1.png (%2x50)").arg(last).arg(100 + last);
         QTRY_VERIFY(viewer.windowTitle().contains(title));
-        QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+        QVERIFY(image_workers()->waitForDone(5000));
         QCoreApplication::sendPostedEvents();
         QCOMPARE(scene->items().size(), 1);
         auto* item = dynamic_cast<QGraphicsPixmapItem*>(scene->items().first());
@@ -3130,7 +3130,7 @@ void correctness_test::same_path_replaced_inflight()
     const QDateTime modified = QFileInfo(path).lastModified();
     image_viewer_window viewer;
     viewer.set_image_path(path);
-    QVERIFY(QThreadPool::globalInstance()->waitForDone(5000));
+    QVERIFY(image_workers()->waitForDone(5000));
     image.fill(Qt::blue);
     QVERIFY(image.save(path));
     QFile file(path);

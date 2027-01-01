@@ -14,6 +14,7 @@
 #include <QPalette>
 #include <QActionGroup>
 #include <QtConcurrent>
+#include "image_workers.h"
 #include "common_types.h"
 #include "waterfall_scene.h"
 #include "waterfall_item.h"
@@ -453,7 +454,7 @@ void waterfall_scene::layout_models(int view_width)
     }
 
     QFuture<layout_result> future =
-        QtConcurrent::run(calculate_layout_job, std::move(sizes), view_width, layout_generation_);
+        QtConcurrent::run(image_workers(), calculate_layout_job, std::move(sizes), view_width, layout_generation_);
 
     is_laying_out_ = true;
     layout_watcher_.setFuture(future);
