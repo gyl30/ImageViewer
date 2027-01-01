@@ -17,7 +17,7 @@
 
 namespace
 {
-enum class priority { playback, zoom, fullscreen, modes, rotation, interval, files };
+enum class priority { playback, position, zoom, fullscreen, modes, rotation, interval, files };
 
 // 组内的按钮一起收起，快捷键仍归预览窗口所有。
 class preview_toolbar final : public QToolBar
@@ -30,11 +30,16 @@ class preview_toolbar final : public QToolBar
         setFloatable(false);
     }
 
-    void finish_navigation()
+    void finish_navigation(QLabel* position)
     {
         for (auto* action : actions())
         {
             auto* widget = widgetForAction(action);
+            if (widget == position)
+            {
+                groups_.insert(priority::position, {position, action});
+                continue;
+            }
             widget->setAccessibleName(action->text());
             navigation_.append(widget);
         }
@@ -118,7 +123,7 @@ void image_viewer_window::setup_toolbar()
     next_action_ = toolbar->addAction(toolbar_icon(":/icons/next.svg"), "下一张", this, &image_viewer_window::load_next_image);
     prev_action_->setToolTip("上一张（H / ← / Backspace）");
     next_action_->setToolTip("下一张（L / → / 空格）");
-    toolbar->finish_navigation();
+    toolbar->finish_navigation(position_label_);
 
     view_mode_group_ = new QActionGroup(this);
     const auto add_mode = [this](view_mode mode, const QString& label, const QString& icon, const QString& shortcut)

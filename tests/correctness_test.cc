@@ -3699,6 +3699,16 @@ void correctness_test::compact_preview_controls()
     viewer.resize(420, 320);
     auto* play = viewer.findChild<QToolButton*>("preview_play");
     QTRY_VERIFY(play && play->isVisible() && viewer.rect().contains(play->mapTo(&viewer, play->rect().bottomRight())));
+    auto* position = viewer.findChild<QLabel*>("preview_position");
+    QVERIFY(position);
+    auto font = position->font();
+    font.setPixelSize(40);
+    position->setFont(font);
+    QTRY_VERIFY(!position->isVisible());
+    QTRY_VERIFY(play->isVisible() && toolbar->rect().contains(play->mapTo(toolbar, play->rect().bottomRight())));
+    viewer.resize(1000, 440);
+    QTRY_VERIFY(position->isVisible());
+    QCOMPARE(position->text(), QString("5001 / 10000"));
     auto* menu = viewer.findChild<QMenu*>("preview_context");
     QVERIFY(menu);
     QVERIFY(menu->actions().contains(play->defaultAction()));
