@@ -9,5 +9,8 @@ imageviewer-core = { workspace = true, features = ["x11"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 slint = { version = "1.18", default-features = false, features = ["std", "accessibility", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+tikv-jemallocator = { version = "0.8", features = ["background_threads"] }
+
 [lints.rust]
 unsafe_code = "deny"
