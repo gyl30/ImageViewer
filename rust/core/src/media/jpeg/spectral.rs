@@ -133,7 +133,7 @@ pub(super) fn decode(
     (w, h): (u32, u32),
     output: (u32, u32),
     range: std::ops::Range<u32>,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Thumbnail> {
     if decoder.input_colorspace()? != ColorSpace::YCbCr {
         return None;
@@ -154,7 +154,11 @@ pub(super) fn decode(
     let columns = width.div_ceil(step);
     let stride = columns * step;
     let mut planes = planes::Stripes::new(stride, step, height);
-    let mut index = (side == 1 && output == (w, h) && range == (0..h)).then(index::Index::default);
+    let mut index = if side == 1 && output == (w, h) && range == (0..h) {
+        Some(index::Index::begin(&mut scans, width, height, cancelled)?)
+    } else {
+        None
+    };
     let (mut next, mut dc) = if side == 8 {
         let first = *planes.needed(range.start as usize).start();
         index::Index::seek(data, &mut scans, first)?
@@ -220,7 +224,9 @@ pub(super) fn decode(
                         };
                     let block = &mut row[index];
                     for band in &mut scans.ac[c] {
-                        band.read(block, scans.tables[band.table].as_ref()?, tables[c])?;
+                        band.read(scans.tables[band.table].as_ref()?, |k, value| {
+                            block[k] = value * i32::from(tables[c][k]);
+                        })?;
                     }
                     if emit {
                         idct::idct(

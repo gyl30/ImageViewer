@@ -60,7 +60,7 @@ impl<'a> Bits<'a> {
     pub(super) fn scan(input: &mut &'a [u8]) -> Option<Self> {
         let mut end = 0;
         loop {
-            end += input.get(end..)?.iter().position(|&b| b == 0xff)?;
+            end += memchr::memchr(0xff, input.get(end..)?)?;
             if *input.get(end + 1)? != 0 {
                 break;
             }
@@ -207,12 +207,7 @@ impl<'a> Band<'a> {
         self.skip == 0 && self.bits.finished()
     }
 
-    pub(super) fn read(
-        &mut self,
-        block: &mut [i32; 64],
-        table: &Table,
-        quant: &[u16; 64],
-    ) -> Option<()> {
+    pub(super) fn read(&mut self, table: &Table, mut emit: impl FnMut(usize, i32)) -> Option<()> {
         if self.skip > 0 {
             self.skip -= 1;
             return Some(());
@@ -234,7 +229,7 @@ impl<'a> Band<'a> {
                 return None;
             }
             let index = ZIGZAG[k];
-            block[index] = self.bits.signed(size)? * i32::from(quant[index]);
+            emit(index, self.bits.signed(size)?);
             k += 1;
         }
         (k <= self.end + 1).then_some(())

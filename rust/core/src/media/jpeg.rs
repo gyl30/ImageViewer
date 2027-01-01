@@ -151,7 +151,7 @@ pub(super) fn row_thumbnail(
     size: (u32, u32),
     target: (u32, u32),
     window: RowWindow,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Thumbnail> {
     if size.0 > 2048
         || size.1 < 8192
@@ -185,7 +185,7 @@ pub(super) fn preview(
     decoder: &mut Decoder,
     size: (u32, u32),
     target: PreviewTarget,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<RgbaImage> {
     let (w, h) = size;
     if w > 2048
@@ -218,7 +218,7 @@ fn row_image(
     size: (u32, u32),
     target: (u32, u32),
     rows: std::ops::Range<u32>,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Thumbnail> {
     // 各次扫描共享同一份压缩数据。回退整图解码时仍须从原来的扫描位置继续。
     let reader = decoder.inner_reader();

@@ -1,12 +1,13 @@
 use super::*;
 use crate::media::{fit, input};
 use image::DynamicImage;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn spectral_thumbnail(
     decoder: &mut Decoder,
     size: (u32, u32),
     target: (u32, u32),
-    stop: &dyn Fn() -> bool,
+    stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<RgbaImage> {
     row_thumbnail(decoder, size, target, crate::media::RowWindow::FULL, stop)
         .map(|image| image.pixels)
@@ -112,13 +113,10 @@ fn cancelling_mid_scan_keeps_the_input_readable() {
     let path = dir.path().join("cancel.jpg");
     std::fs::write(&path, spectral_image(1)).unwrap();
     let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
-    let calls = std::cell::Cell::new(0);
-    let stop = || {
-        calls.set(calls.get() + 1);
-        calls.get() > 16
-    };
+    let calls = AtomicUsize::new(0);
+    let stop = || calls.fetch_add(1, Ordering::Relaxed) >= 16;
     assert!(spectral_thumbnail(&mut decoder, (33, 8193), (8, 8192), &stop).is_none());
-    assert!(calls.get() > 16);
+    assert!(calls.load(Ordering::Relaxed) > 16);
     assert!(decode(&mut decoder, (33, 8193), (8, 8192)).is_ok());
 }
 
@@ -219,7 +217,6 @@ fn row_previews_match_the_decoder_at_both_resolutions() {
 #[test]
 fn indexed_detail_seeks_both_ways_and_detects_replaced_bytes() {
     use crate::media::{Band, FileVersion};
-    use std::cell::Cell;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("indexed.jpg");
@@ -230,7 +227,7 @@ fn indexed_detail_seeks_both_ways_and_detects_replaced_bytes() {
         std::fs::write(&path, &bytes).unwrap();
         let version = FileVersion::read(&path).unwrap();
         let decoder = || open(input::open(&path, || false).unwrap()).unwrap();
-        let detail = |first, end, stop: &dyn Fn() -> bool| {
+        let detail = |first, end, stop: &(dyn Fn() -> bool + Sync)| {
             let band = Band {
                 first,
                 end,
@@ -247,12 +244,9 @@ fn indexed_detail_seeks_both_ways_and_detects_replaced_bytes() {
         let expected = decoder().decode().unwrap();
         for (first, end) in [(8191, 8193), (4096, 4113), (4097, 4100), (1025, 1030)] {
             // 每排 MCU 都检查取消。预算允许从附近恢复，无法从头扫到图底。
-            let polls = Cell::new(0);
-            let actual = detail(first, end, &|| {
-                polls.set(polls.get() + 1);
-                polls.get() > 80
-            })
-            .unwrap();
+            let polls = AtomicUsize::new(0);
+            let actual =
+                detail(first, end, &|| polls.fetch_add(1, Ordering::Relaxed) >= 80).unwrap();
             assert!(
                 actual.as_raw() == &expected[first as usize * stride..end as usize * stride],
                 "sampling={sampling} rows={first}..{end}"
@@ -420,4 +414,48 @@ fn fitted_preview_keeps_source_geometry_and_upgrades_on_zoom() {
         viewer.dispatch(Action::RotateRight);
     }
     assert!(viewer.title(true).contains("33x8193"));
+}
+
+#[test]
+fn parallel_fit_checks_all_bands_and_indexes_the_last_partial_row() {
+    use crate::media::{Band, FileVersion};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tall.jpg");
+    let size = (513, 16385);
+    let mut bytes = spectral_image_with_size(1, size.0 as usize, size.1 as usize);
+    std::fs::write(&path, &bytes).unwrap();
+    let decoder = || open(input::open(&path, || false).unwrap()).unwrap();
+    let mut reference = decoder();
+    reference.set_options(reference.options().jpeg_set_scale(JpegScale::Eighth));
+    let fit = preview(&mut decoder(), size, PreviewTarget::Fit, &|| false).unwrap();
+    assert!(fit.as_raw() == &reference.decode().unwrap());
+
+    let band = Band {
+        first: size.1 - 19,
+        end: size.1,
+        full: size.1,
+    };
+    let target = PreviewTarget::Rows {
+        version: FileVersion::read(&path).unwrap(),
+        band,
+    };
+    let polls = AtomicUsize::new(0);
+    let rows = preview(&mut decoder(), size, target, &|| {
+        polls.fetch_add(1, Ordering::Relaxed) >= 80
+    })
+    .unwrap();
+    let original = decoder().decode().unwrap();
+    assert!(rows.as_raw() == &original[(band.first * size.0 * 4) as usize..]);
+
+    let polls = AtomicUsize::new(0);
+    assert!(
+        preview(&mut decoder(), size, PreviewTarget::Fit, &|| polls
+            .fetch_add(1, Ordering::Relaxed)
+            >= 16)
+        .is_none()
+    );
+    bytes.drain(bytes.len() - 6..bytes.len() - 2);
+    std::fs::write(&path, bytes).unwrap();
+    assert!(preview(&mut decoder(), size, PreviewTarget::Fit, &|| false).is_none());
 }
