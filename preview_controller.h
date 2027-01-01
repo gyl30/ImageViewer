@@ -8,7 +8,7 @@
 class preview_controller
 {
    public:
-    static constexpr qsizetype kCacheBytes = (256 - kThumbnailCacheMiB) * 1024 * 1024;
+    static constexpr qsizetype kWorkingBytes = (256 - kThumbnailCacheMiB) * 1024 * 1024;
     static constexpr qsizetype kPrefetchBytes = 64 * 1024 * 1024;
 
     explicit preview_controller(std::shared_ptr<image_pipeline> pipeline);
@@ -26,9 +26,10 @@ class preview_controller
     void clear();
 
    private:
+    static constexpr qsizetype kFullBytes = 64 * 1024 * 1024;
     static constexpr qsizetype kReducedBytes = 32 * 1024 * 1024;
     std::shared_ptr<image_pipeline> pipeline_;
-    preview_cache full_{kCacheBytes - kReducedBytes};
+    preview_cache full_{kFullBytes};
     preview_cache reduced_{kReducedBytes};
     std::optional<preview_frame> prefetched_;
 };

@@ -47,7 +47,7 @@ constexpr qreal kMinZoom = 0.05;
 constexpr qreal kMaxZoom = 32.0;
 constexpr int kDefaultSlideshowIntervalMs = 3000;
 constexpr auto kPrefetchBytes = preview_controller::kPrefetchBytes;
-constexpr auto kPreviewCacheBytes = preview_controller::kCacheBytes;
+constexpr auto kPreviewWorkingBytes = preview_controller::kWorkingBytes;
 
 qsizetype decoded_bytes(QSize size) { return qsizetype{size.width()} * size.height() * 4; }
 
@@ -300,7 +300,7 @@ void image_viewer_window::display_preview(preview_frame frame)
 
 void image_viewer_window::resume_prefetch(qsizetype displayed_bytes)
 {
-    if (displayed_bytes + kPrefetchBytes <= kPreviewCacheBytes) { prefetch(prefetch_target_); }
+    if (displayed_bytes + kPrefetchBytes <= kPreviewWorkingBytes) { prefetch(prefetch_target_); }
     else { prefetch_target_.clear(); }
 }
 
@@ -614,7 +614,7 @@ void image_viewer_window::cancel_detail()
 
 bool image_viewer_window::detail_fills_budget() const
 {
-    return detail_watcher_ && decoded_bytes(detail_size_) + kPrefetchBytes > kPreviewCacheBytes;
+    return detail_watcher_ && decoded_bytes(detail_size_) + kPrefetchBytes > kPreviewWorkingBytes;
 }
 
 void image_viewer_window::ensure_resolution()

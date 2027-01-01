@@ -180,6 +180,7 @@ class viewer_test : public QObject
     void navigation_holds_only_the_last_displayed_frame();
     void navigation_replaces_the_previous_frame_with_a_thumbnail();
     void preview_cache_evicts_by_bytes();
+    void preview_history_shrinks_while_idle();
     void preview_cache_preserves_high_depth_transparency();
     void clearing_preview_cache_preserves_shared_pixels();
     void cancelled_decode_does_not_return_partial_pixels();
@@ -763,6 +764,27 @@ void viewer_test::preview_cache_evicts_by_bytes()
     const preview_frame missing{preview_result(dir_.filePath("absent.png"))};
     cache.insert_decoded(missing);
     QVERIFY(!cache.find(missing.path));
+}
+
+void viewer_test::preview_history_shrinks_while_idle()
+{
+    preview_controller previews(nullptr);
+    QStringList paths;
+    QImage pixels(1920, 1536, QImage::Format_RGB32);
+    pixels.fill(Qt::blue);
+    for (int i = 0; i < 6; ++i)
+    {
+        paths.append(write_image(QString("%1.png").arg(i)));
+        preview_result result(paths.last());
+        result.image = pixels;
+        previews.insert(preview_frame(std::move(result)));
+    }
+    QVERIFY(!previews.find(paths.first(), {}));
+    QVERIFY(previews.find(paths.at(4), {}));
+    QVERIFY(previews.find(paths.last(), {}));
+    previews.release_idle(true, {});
+    QVERIFY(!previews.find(paths.at(4), {}));
+    QVERIFY(previews.find(paths.last(), {}));
 }
 
 void viewer_test::preview_cache_preserves_high_depth_transparency()

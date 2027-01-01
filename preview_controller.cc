@@ -89,14 +89,15 @@ void preview_controller::remember_prefetch(const preview_frame& frame, QSize vie
 
 void preview_controller::reserve_detail(qsizetype bytes)
 {
-    full_.make_room(bytes + kPrefetchBytes);
+    constexpr auto available = kWorkingBytes - kReducedBytes - kFullBytes - kPrefetchBytes;
+    if (bytes > available) { full_.make_room(bytes - available); }
 }
 
 void preview_controller::release_idle(bool foreground, const QString& previous)
 {
-    constexpr qsizetype kIdleBytes = 64 * 1024 * 1024;
+    constexpr qsizetype kIdleBytes = 16 * 1024 * 1024;
     constexpr qsizetype kBacktrackBytes = 8 * 1024 * 1024;
-    if (foreground) { full_.make_room(kCacheBytes - kReducedBytes - kIdleBytes); }
+    if (foreground) { full_.make_room(kFullBytes - kIdleBytes); }
     else if (!previous.isEmpty())
     {
         prefetched_.reset();
