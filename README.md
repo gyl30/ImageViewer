@@ -255,7 +255,7 @@ python3 tools/compare_viewers.py --images long.jpg second.jpg \
   --viewers build/ImageViewer target/release/imageviewer-slint --selection-ms 700 --rounds 5
 ```
 
-将 `--selection-ms` 改为 `0` 可测选中后立即打开。
+将 `--selection-ms` 改为 `0` 可测选中后立即打开。加上 `--first-switch` 可只测打开、首次切图和返回图库，避免缩放和上下翻页给预取留下额外时间。
 `FirstRight` 单列首次切图，`Right` 统计已知翻图方向后的连续切图。加上 `--zoom-after-switch` 可在最后一张图上复查原图和上下翻页，结果标记为 `AfterSwitch`。
 
 脚本依次测量打开、原始大小、上下翻页、适应窗口、切图和返回图库。延迟从发出按键算到画面中央采样区域最后一次变化，单位为毫秒，另等 250 ms 确认稳定。输出还包括进程峰值常驻内存（MiB）。比较同一程序的新旧构建时，保留相同文件名并放在不同目录下，脚本会逐步比对稳定后的画面区域。

@@ -79,10 +79,14 @@ def run(screen, binary, gallery, count, home, frames, args):
         time.sleep(args.selection_ms / 1000)
         samples = []
         detail = ("1", "Next", "Prior", "0")
-        steps = [("Return", 0), *((name, 0) for name in detail)]
-        steps.extend(("Right", i) for i in range(1, count))
-        if args.zoom_after_switch:
-            steps.extend((name, count - 1) for name in detail)
+        steps = [("Return", 0)]
+        if args.first_switch:
+            steps.append(("Right", 1))
+        else:
+            steps.extend((name, 0) for name in detail)
+            steps.extend(("Right", i) for i in range(1, count))
+            if args.zoom_after_switch:
+                steps.extend((name, count - 1) for name in detail)
         steps.append(("Escape", None))
         for i, (name, index) in enumerate(steps):
             title = "ImageViewer" if index is None else f"Viewer - {index:04}.jpg "
@@ -114,7 +118,11 @@ def main():
     parser.add_argument(
         "--selection-ms", type=int, default=700, help="选中到回车的间隔，单位毫秒"
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--first-switch", action="store_true", help="只检查打开、首次切图和返回图库"
+    )
+    mode.add_argument(
         "--zoom-after-switch", action="store_true", help="最后一张也检查原图和翻页"
     )
     parser.add_argument("--rounds", type=int, default=5)
