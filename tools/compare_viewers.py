@@ -54,9 +54,12 @@ def measure(screen, name, expected):
             ).strip()
             if title.startswith(expected):
                 image = pixels(screen, 1200)
-                if image == image[:4] * (len(image) // 4):
-                    raise RuntimeError(f"{name} 画面为空")
-                return (changed - start) * 1000, sha256(image).hexdigest()
+                # 大图的标题可能先于画面更新，等待像素稳定后再记时。
+                if (
+                    image != image[:4] * (len(image) // 4)
+                    and pixels(screen, 16) == last
+                ):
+                    return (changed - start) * 1000, sha256(image).hexdigest()
         time.sleep(0.001)
     raise RuntimeError(f"{name} 未显示预期画面 {expected}")
 
