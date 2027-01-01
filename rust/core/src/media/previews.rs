@@ -16,7 +16,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CACHE_BYTES: usize = 256 << 20;
+// 单次预取可使用工作预算的四分之一，完成后只保留最近 64 MiB 的静态帧。
+const CACHE_BYTES: usize = 64 << 20;
+const WORKING_BYTES: usize = 4 * CACHE_BYTES;
 
 fn available_memory() -> Option<u64> {
     let mut system = sysinfo::System::new();
@@ -69,8 +71,8 @@ impl Cache {
             return;
         }
         self.last_check = Some(now);
-        self.limit = memory().map_or(CACHE_BYTES, |bytes| {
-            (bytes / 8).min(CACHE_BYTES as u64) as usize
+        self.limit = memory().map_or(WORKING_BYTES, |bytes| {
+            (bytes / 8).min(WORKING_BYTES as u64) as usize
         });
         self.trim();
     }
@@ -82,7 +84,7 @@ impl Cache {
 
     fn insert(&mut self, path: PathBuf, version: FileVersion, frame: SharedFrame) {
         let size = frame.pixels.as_raw().capacity();
-        if frame.delay.is_some() || size > self.limit {
+        if frame.delay.is_some() || size > self.limit.min(CACHE_BYTES) {
             return;
         }
         self.bytes += size;
@@ -93,7 +95,7 @@ impl Cache {
     }
 
     fn trim(&mut self) {
-        while self.bytes > self.limit {
+        while self.bytes > self.limit.min(CACHE_BYTES) {
             let (_, (_, old)) = self.entries.pop_lru().unwrap();
             self.bytes -= old.pixels.as_raw().capacity();
         }
@@ -290,7 +292,7 @@ impl PreviewDecoder {
         Ok(Self {
             worker: Worker::new("preview")?,
             prefetch,
-            cache: Arc::new(Mutex::new(Cache::new(CACHE_BYTES))),
+            cache: Arc::new(Mutex::new(Cache::new(WORKING_BYTES))),
             slot: PrefetchSlot::default(),
             selection: None,
         })
@@ -322,7 +324,7 @@ impl PreviewDecoder {
 
     pub fn clear(&mut self) {
         self.selection = None;
-        self.cache = Arc::new(Mutex::new(Cache::new(CACHE_BYTES)));
+        self.cache = Arc::new(Mutex::new(Cache::new(WORKING_BYTES)));
         InFlight::finish(&self.slot, false);
         self.slot = PrefetchSlot::default();
     }
@@ -514,7 +516,7 @@ mod tests {
         cache.refresh_budget(now + Duration::from_secs(2), || Some(0));
         assert!(cache.get(b, version).is_none());
         cache.refresh_budget(now + Duration::from_secs(4), || Some(u64::MAX));
-        assert_eq!(cache.limit, CACHE_BYTES);
+        assert_eq!(cache.limit, WORKING_BYTES);
         cache.insert(a.into(), version, frame(3));
         assert!(cache.get(a, version).is_some());
     }
@@ -527,7 +529,7 @@ mod tests {
 
     #[test]
     fn only_active_static_prefetch_is_reusable() {
-        let cache = Arc::new(Mutex::new(Cache::new(CACHE_BYTES)));
+        let cache = Arc::new(Mutex::new(Cache::new(WORKING_BYTES)));
         let active = Arc::new(OnceLock::new());
         let load = |name: &str, token: Weak<OnceLock<FileVersion>>| {
             let path = fixture(name);
@@ -547,7 +549,7 @@ mod tests {
         assert!(load("corrupt.png", Arc::downgrade(&active)).is_none());
         cache.lock().unwrap().limit = 128 * 96 * 4;
         assert!(load("color.png", Arc::downgrade(&active)).is_none());
-        cache.lock().unwrap().limit = CACHE_BYTES;
+        cache.lock().unwrap().limit = WORKING_BYTES;
         let frame = load("color.png", Arc::downgrade(&active)).unwrap();
         assert_eq!(frame.pixels.dimensions(), (128, 96));
     }
