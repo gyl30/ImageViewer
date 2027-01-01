@@ -779,6 +779,13 @@ impl Window {
         left <= x && top <= y && right >= x2 && bottom >= y2
     }
 
+    fn redraw_now(&self) {
+        // Slint 在 X11 上默认等一个刷新周期。
+        self.screen
+            .window()
+            .with_winit_window(|w| w.request_redraw());
+    }
+
     fn set_tiles(&mut self, cards: Vec<Card>) {
         let scale = self.screen.window().scale_factor();
         let mut visible = HashMap::with_capacity(cards.len());
@@ -831,10 +838,7 @@ impl Window {
             .collect();
         self.images = visible;
         if redraw {
-            // Slint 在 X11 上默认等一个刷新周期。
-            self.screen
-                .window()
-                .with_winit_window(|w| w.request_redraw());
+            self.redraw_now();
         }
         if tiles.len() != self.tiles.row_count() {
             self.tiles.set_vec(tiles);
@@ -1072,6 +1076,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if !viewer.has_preview() {
                     if let Some(window) = preview.take() {
                         window.screen.hide()?;
+                        if revealed {
+                            // 返回图库时，已缓存的缩略图也需要绘制最新的选中位置。
+                            gallery.redraw_now();
+                        }
                     }
                     return Ok(());
                 }
