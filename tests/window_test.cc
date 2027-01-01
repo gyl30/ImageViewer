@@ -52,6 +52,7 @@ class window_test : public QObject
     void recent_shortcuts_skip_missing_paths();
     void generated_recent_paths();
     void recent_menu_shows_ampersand();
+    void preview_keeps_selected_photo_position();
     void trash_keeps_gallery_position();
     void trash_last_image_shows_empty_text();
     void empty_state_follows_gallery();
@@ -333,6 +334,29 @@ void window_test::recent_menu_shows_ampersand()
         QCOMPARE(labels.filter("x&&y").size(), (mask >> 1) & 1);
         if (!mask) { QVERIFY(!recent->actions().isEmpty() && !recent->actions().first()->isEnabled()); }
     }
+}
+
+void window_test::preview_keeps_selected_photo_position()
+{
+    const auto path = directory_->filePath("tall.png");
+    QImage image(120, 3000, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QVERIFY(image.save(path));
+    open_folder(directory_->path());
+    auto* bar = window_->view_->verticalScrollBar();
+    QTRY_VERIFY(bar->maximum() > 0);
+    bar->setValue(0);
+    QCOMPARE(window_->scene_->selected_path(), path);
+    QSignalSpy changes(window_->scene_, &QGraphicsScene::selectionChanged);
+    window_->on_image_double_clicked(path);
+    QCOMPARE(bar->value(), 0);
+    auto* viewer = window_->viewer_window_;
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    QTest::keyClick(viewer, Qt::Key_Escape);
+    QTRY_VERIFY(!viewer->isVisible());
+    // 窗口重新获得焦点时，场景坐标转换可能产生一个像素的舍入误差。
+    QVERIFY(qAbs(bar->value()) <= 1);
+    QCOMPARE(changes.count(), 0);
 }
 
 void window_test::trash_keeps_gallery_position()

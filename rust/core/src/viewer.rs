@@ -681,7 +681,16 @@ impl Viewer {
             return;
         }
         if let Some(index) = source.gallery_index(&self.catalog, i) {
-            self.set_selection(Some(index), Some(SelectionScroll::Center));
+            // 长图中心在屏外时保留当前阅读位置，避免重新加载另一段缩略图。
+            let keep_position = self.selection == Some(index)
+                && self.layout.cards.get(index).is_some_and(|card| {
+                    card.height() > self.viewport.height()
+                        && card.intersects(self.viewport)
+                        && !self.viewport.contains(card.center())
+                });
+            if !keep_position {
+                self.set_selection(Some(index), Some(SelectionScroll::Center));
+            }
         } else {
             self.decoder.cancel_selection();
         }
@@ -694,8 +703,10 @@ impl Viewer {
                 .start_for(source.path(&self.catalog, i), adjacent, target, move || {
                     wake()
                 });
-        self.selection_due = (self.prefetch_selection && self.selection_scroll.is_some())
-            .then(|| Instant::now() + Duration::from_millis(250));
+        // 连续翻图时推迟后台加载，停稳后尽早准备返回图库所需的可见行。
+        self.selection_due = (self.prefetch_selection
+            && matches!(self.selection_scroll, Some(SelectionScroll::Center)))
+        .then(|| Instant::now() + Duration::from_millis(120));
         self.decoder.release_selection();
         let mut next = Preview::new(source, i, frames);
         if let Some(p) = &mut self.preview {

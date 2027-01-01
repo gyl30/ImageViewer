@@ -226,8 +226,16 @@ bool waterfall_scene::focus_path(const QString& path, qsizetype hint)
     const QRectF target_rect = all_models_[index].layout_rect;
 
     QGraphicsView* view = views().first();
+    const bool selected = selected_index() == index;
+    if (selected)
+    {
+        // 长图中心在屏外时保留当前阅读位置，避免重新加载另一段缩略图。
+        const auto viewport = view->mapToScene(view->viewport()->rect()).boundingRect();
+        if (target_rect.height() > viewport.height() && viewport.intersects(target_rect) &&
+            !viewport.contains(target_rect.center())) { return true; }
+    }
     view->centerOn(target_rect.center());
-    select_only(index);
+    if (!selected) { select_only(index); }
 
     return true;
 }

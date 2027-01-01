@@ -1869,6 +1869,23 @@ fn full_width_preview_uploads_only_the_visible_rows() {
 }
 
 #[test]
+fn opening_a_selected_tall_photo_keeps_the_gallery_position() {
+    let mut v = gallery();
+    v.enable_selection_prefetch();
+    v.gallery(220., 40.);
+    v.dispatch(ScrollTo(10.));
+    let selected = v.gallery(220., 40.)[0].index;
+    let before = v.viewport;
+    v.dispatch(Select(Some(selected)));
+    v.dispatch(Preview(selected));
+    assert!(v.has_preview());
+    v.dispatch(Close);
+    v.gallery(220., 40.);
+    assert_eq!(v.viewport, before);
+    assert_eq!(v.selection, Some(selected));
+}
+
+#[test]
 fn preparing_a_covered_gallery_preserves_the_pending_scroll() {
     let mut v = gallery();
     v.enable_selection_prefetch();

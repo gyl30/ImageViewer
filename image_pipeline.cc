@@ -150,6 +150,7 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
         if (!pending->image.isNull())
         {
             if (spectral_scan) { *spectral_scan = pending->spectral_scan; }
+            if (preview && use != purpose::selection && prepared_ == pending) { prepared_.reset(); }
             return pending->image;
         }
         // 首个请求已取消或失败，其他请求仍有自己的文件和取消标记。

@@ -364,12 +364,7 @@ void main_window::setup_connections()
     connect(&selection_timer_, &QTimer::timeout, this, [this]()
     {
         if (!isVisible() || isMinimized() || (viewer_window_ && viewer_window_->isVisible())) { return; }
-        const auto path = scene_->selected_path();
-        if (path.isEmpty()) { return; }
-        selection_task_ = QtConcurrent::run(image_workers(), [pipeline = pipeline_, path](QPromise<void>& task)
-        {
-            pipeline->prepare_selection(path, [&task] { return task.isCanceled(); });
-        });
+        prepare_selected_preview(scene_->selected_path());
     });
     connect(scene_, &QGraphicsScene::selectionChanged, this, &main_window::on_selection_changed);
 }
@@ -650,8 +645,20 @@ void main_window::on_selection_changed()
                                   file_size_text(file_bytes)));
 }
 
+void main_window::prepare_selected_preview(const QString& path)
+{
+    if (path.isEmpty()) { return; }
+    selection_timer_.stop();
+    selection_task_ = QtConcurrent::run(image_workers(), [pipeline = pipeline_, path](QPromise<void>& task)
+    {
+        pipeline->prepare_selection(path, [&task] { return task.isCanceled(); });
+    });
+}
+
 void main_window::on_image_double_clicked(const QString& path)
 {
+    // 用户已明确打开选中项，无需等待防抖计时。窗口创建与底图解码可以并行。
+    if (selection_timer_.isActive() && scene_->selected_path() == path) { prepare_selected_preview(path); }
     const auto index = scene_->index_of_path(path, scene_->selected_index());
     if (index >= 0) { show_image_viewer(scene_->get_all_paths(), index, current_scan_session_id_); }
     else { show_image_viewer({path}, 0); }

@@ -66,6 +66,7 @@ class main_window : public QMainWindow
 
     void open_folder(const QString& path, bool add_to_recent);
     void on_selection_changed();
+    void prepare_selected_preview(const QString& path);
     void on_image_double_clicked(const QString& path);
     void on_reveal_path(const QString& path);
     void on_move_path_to_trash(const QString& path);
