@@ -229,7 +229,8 @@ fn row_image(
             return None;
         }
         reader.set_position(0).ok()?;
-        let mut data = vec![0; bytes as usize];
+        // 临时压缩数据由各次扫描共享，解码结束时整段归还，避免工作线程的堆长期保留大块内存。
+        let mut data = memmap2::MmapMut::map_anon(bytes as usize).ok()?;
         for chunk in data.chunks_mut(64 * 1024) {
             reader.read_exact(chunk).ok()?;
         }
