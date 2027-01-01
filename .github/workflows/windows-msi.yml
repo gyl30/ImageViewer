@@ -48,10 +48,12 @@ jobs:
           cmake --build build --config Release --parallel 2
           ctest --test-dir build -C Release --output-on-failure
       - name: 输出 Windows Qt 测试失败用例
-        if: failure() && hashFiles('build/Release/imageviewer_tests.exe') != ''
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: .\build\Release\imageviewer_tests.exe -v1 -o windows-tests.txt,txt
+        if: failure()
+        run: |
+          Get-ChildItem build -Filter '*-tests.txt' | ForEach-Object {
+            Select-String -Path $_.FullName -Pattern 'FAIL!|QFATAL' -Context 0,4
+            Get-Content $_.FullName -Tail 5
+          }
       - name: 保存 Windows 测试失败日志
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -59,7 +61,7 @@ jobs:
           name: Windows-test-failure-log
           path: |
             build/Testing/Temporary/LastTest.log
-            windows-tests.txt
+            build/*-tests.txt
           if-no-files-found: ignore
           retention-days: 7
       - name: 部署 Qt 运行库并检查启动
