@@ -126,7 +126,7 @@ class image_viewer_window : public QMainWindow
     void set_view_mode(view_mode mode);
     void update_view_mode_actions();
     void open_at(qsizetype index, int step = 0);
-    void open_image(QString path, qsizetype index, int step = 0);
+    void open_image(QString path, qsizetype index, QString next = {}, bool navigating = false);
     void update_navigation_buttons();
     void update_title();
     void update_position();

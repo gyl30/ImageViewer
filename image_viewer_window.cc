@@ -170,7 +170,11 @@ void image_viewer_window::open_from_list(const QStringList& paths, qsizetype ind
 {
     if (index < 0 || index >= paths.size()) { return; }
     image_list_ = paths;
-    open_at(index);
+    // 首尾只有一个相邻项，打开中间的图片时等待用户选择方向。
+    QString next;
+    if (index == 0) { next = paths.value(1); }
+    else if (index == paths.size() - 1) { next = paths.at(index - 1); }
+    open_image(paths.at(index), index, std::move(next));
 }
 
 void image_viewer_window::set_image_path(const QString& path)
@@ -180,22 +184,22 @@ void image_viewer_window::set_image_path(const QString& path)
 
 void image_viewer_window::open_at(qsizetype index, int step)
 {
-    open_image(image_list_.at(index), index, step);
+    open_image(image_list_.at(index), index, step ? image_list_.value(index + step) : QString(), step != 0);
 }
 
-void image_viewer_window::open_image(QString path, qsizetype index, int step)
+void image_viewer_window::open_image(QString path, qsizetype index, QString next, bool navigating)
 {
     cancel_detail();
     slideshow_timer_->stop();
     statusBar()->clearMessage();
     previous_path_.clear();
-    if (step && image_item_ && !movie_ && path != current_path_)
+    if (navigating && image_item_ && !movie_ && path != current_path_)
     {
         previous_path_ = current_path_;
         image_item_ = nullptr;
         holding_frame_ = true;
     }
-    else if (!step || !holding_frame_)
+    else if (!navigating || !holding_frame_)
     {
         clear_scene();
     }
@@ -206,7 +210,7 @@ void image_viewer_window::open_image(QString path, qsizetype index, int step)
     image_info_label_->clear();
     zoom_label_->clear();
     current_index_ = index;
-    prefetch_target_ = step ? image_list_.value(index + step) : QString();
+    prefetch_target_ = std::move(next);
     if (!loading_path_.isEmpty() && loading_path_ != path) { image_watcher_->cancel(); }
     if (prefetch_watcher_ && prefetch_path_ != path && prefetch_path_ != prefetch_target_) { prefetch_watcher_->cancel(); }
     update_navigation_buttons();

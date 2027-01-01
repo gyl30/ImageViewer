@@ -22,22 +22,22 @@ impl Source {
         }
     }
 
-    /// 仅在相邻翻页后沿同一方向预取一张，打开与跳转不猜测方向。
+    /// 打开首尾图时只有一个邻居。连续翻页沿原方向预读，跳转时不猜方向。
     pub fn adjacent<'a>(
         &'a self,
         catalog: &'a Catalog,
-        previous: usize,
+        previous: Option<usize>,
         index: usize,
     ) -> Option<&'a Path> {
-        if previous.abs_diff(index) != 1 {
-            return None;
-        }
-        let next = if previous < index {
-            index + 1
-        } else {
-            index.checked_sub(1)?
+        let count = self.count(catalog);
+        let next = match previous {
+            None if index == 0 => 1,
+            None if index + 1 == count => index.checked_sub(1)?,
+            Some(from) if from + 1 == index => index + 1,
+            Some(from) if index + 1 == from => index.checked_sub(1)?,
+            _ => return None,
         };
-        (next < self.count(catalog)).then(|| self.path(catalog, next))
+        (next < count).then(|| self.path(catalog, next))
     }
 
     pub fn gallery_index(&self, catalog: &Catalog, index: usize) -> Option<usize> {
@@ -187,21 +187,30 @@ mod tests {
     }
 
     #[test]
-    fn adjacent_path_follows_only_single_steps_within_the_source() {
+    fn prefetch_uses_the_only_neighbor_on_open_then_follows_single_steps() {
         let mut catalog = Catalog::default();
         catalog.extend((0..5).map(photo));
         let mut source = Source::Gallery;
         for _ in 0..2 {
             assert_eq!(
-                source.adjacent(&catalog, 1, 2),
+                source.adjacent(&catalog, None, 0),
+                Some(photo(1).path.as_path())
+            );
+            assert_eq!(
+                source.adjacent(&catalog, None, 4),
+                Some(photo(3).path.as_path())
+            );
+            assert!(source.adjacent(&catalog, None, 2).is_none());
+            assert_eq!(
+                source.adjacent(&catalog, Some(1), 2),
                 Some(photo(3).path.as_path())
             );
             assert_eq!(
-                source.adjacent(&catalog, 3, 2),
+                source.adjacent(&catalog, Some(3), 2),
                 Some(photo(1).path.as_path())
             );
             for (from, to) in [(1, 0), (3, 4), (2, 2), (0, 3)] {
-                assert!(source.adjacent(&catalog, from, to).is_none());
+                assert!(source.adjacent(&catalog, Some(from), to).is_none());
             }
             source.detach(std::mem::take(&mut catalog));
         }
@@ -211,6 +220,7 @@ mod tests {
     fn single_image_ignores_gallery_changes() {
         let mut source = Source::Single("outside.jpg".into());
         let catalog = Catalog::default();
+        assert!(source.adjacent(&catalog, None, 0).is_none());
         source.detach(Catalog::default());
         let mut i = 0;
         assert!(matches!(

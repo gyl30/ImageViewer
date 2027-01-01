@@ -885,8 +885,13 @@ void viewer_test::prefetch_follows_navigation()
         viewer.open_from_list(paths, 1 - step);
         QTRY_VERIFY(is_displaying(viewer, paths[1 - step]));
         const auto key = step > 0 ? Qt::Key_Right : Qt::Key_Left;
-        QTest::keyClick(&viewer, key);
-        QTRY_VERIFY(is_displaying(viewer, paths[1]));
+        QVERIFY(image_workers()->waitForDone(5000));
+        QCoreApplication::sendPostedEvents();
+        {
+            const pool_blocker blocker;
+            QTest::keyClick(&viewer, key);
+            QVERIFY(is_displaying(viewer, paths[1]));
+        }
         QVERIFY(image_workers()->waitForDone(5000));
         QCoreApplication::sendPostedEvents();
         const pool_blocker blocker;

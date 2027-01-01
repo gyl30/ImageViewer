@@ -685,11 +685,8 @@ impl Viewer {
         } else {
             self.decoder.cancel_selection();
         }
-        let adjacent = self
-            .preview
-            .as_ref()
-            .filter(|_| !activate)
-            .and_then(|p| source.adjacent(&self.catalog, p.index, i));
+        let previous = self.preview.as_ref().filter(|_| !activate).map(|p| p.index);
+        let adjacent = source.adjacent(&self.catalog, previous, i);
         let wake = self.wake.clone();
         let target = self.preview_target();
         let frames =
