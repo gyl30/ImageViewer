@@ -678,12 +678,14 @@ void viewer_test::loading_thumbnail_lifetime()
     QTRY_VERIFY(is_showing_failure(viewer));
 }
 
+// 这两项测试等首帧就绪后再提供列表，避免预取在阻塞解码线程前完成。
 void viewer_test::navigation_holds_only_the_last_displayed_frame()
 {
     const QStringList paths = {write_image("first.png", {80, 40}), write_image("next.png"), write_image("last.png")};
     image_viewer_window viewer;
-    viewer.open_from_list(paths, 0);
+    viewer.set_image_path(paths[0]);
     QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    viewer.set_image_list(paths);
     const auto* view = viewer.findChild<QGraphicsView*>();
     const auto* scene = view->scene();
     const auto before = view->transform();
@@ -720,8 +722,9 @@ void viewer_test::navigation_replaces_the_previous_frame_with_a_thumbnail()
     {
         return index == 1 ? gallery_thumbnail{thumbnail, {80, 40}} : gallery_thumbnail{};
     });
-    viewer.open_from_list(paths, 0);
+    viewer.set_image_path(paths[0]);
     QTRY_VERIFY(is_displaying(viewer, paths[0]));
+    viewer.set_image_list(paths);
     const auto* scene = viewer.findChild<QGraphicsView*>()->scene();
     const pool_blocker pending;
     QTest::keyClick(&viewer, Qt::Key_Right);
