@@ -61,7 +61,7 @@ def measure(screen, name, expected):
     raise RuntimeError(f"{name} 未显示预期画面 {expected}")
 
 
-def run(screen, binary, gallery, count, home, frames, delay):
+def run(screen, binary, gallery, count, home, frames, args):
     env = dict(
         os.environ,
         HOME=str(home),
@@ -76,17 +76,25 @@ def run(screen, binary, gallery, count, home, frames, delay):
         if proc.poll() is not None:
             raise RuntimeError(f"{binary} 启动后意外退出")
         key(screen, "Home")
-        time.sleep(delay / 1000)
+        time.sleep(args.selection_ms / 1000)
         samples = []
-        steps = [("Return", 0), ("1", 0), ("Next", 0), ("Prior", 0), ("0", 0)]
+        detail = ("1", "Next", "Prior", "0")
+        steps = [("Return", 0), *((name, 0) for name in detail)]
         steps.extend(("Right", i) for i in range(1, count))
+        if args.zoom_after_switch:
+            steps.extend((name, count - 1) for name in detail)
         steps.append(("Escape", None))
         for i, (name, index) in enumerate(steps):
             title = "ImageViewer" if index is None else f"Viewer - {index:04}.jpg "
             ms, digest = measure(screen, name, title)
             if frames.setdefault(i, digest) != digest:
                 raise RuntimeError(f"{binary} 第 {i + 1} 步画面与首轮不同")
-            samples.append((f"Ctrl+{name}" if name in ("1", "0") else name, ms))
+            label = f"Ctrl+{name}" if name in ("1", "0") else name
+            if name == "Right" and index == 1:
+                label = "FirstRight"
+            elif name in detail and index:
+                label = f"AfterSwitch.{label}"
+            samples.append((label, ms))
         status = Path(f"/proc/{proc.pid}/status").read_text().splitlines()
         peak = next(
             int(line.split()[1]) / 1024 for line in status if line.startswith("VmHWM:")
@@ -105,6 +113,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--selection-ms", type=int, default=700, help="选中到回车的间隔，单位毫秒"
+    )
+    parser.add_argument(
+        "--zoom-after-switch", action="store_true", help="最后一张也检查原图和翻页"
     )
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--images", nargs="+", required=True, type=Path)
@@ -141,7 +152,7 @@ def main():
                             len(args.images),
                             Path(home),
                             frames[binary.name],
-                            args.selection_ms,
+                            args,
                         )
                     print(
                         binary,
