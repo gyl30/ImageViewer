@@ -32,6 +32,9 @@
 #include "waterfall_item.h"
 #include "waterfall_scene.h"
 #include "waterfall_view.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 class window_test : public QObject
 {
@@ -481,7 +484,12 @@ void window_test::picker_accepts_current_or_selected_folder()
 void window_test::picker_filters_hidden_and_non_images()
 {
     const QString file = add_image("picture.PNG");
+#ifdef Q_OS_WIN
+    const auto hidden = QDir::toNativeSeparators(add_image(".hidden.png")).toStdWString();
+    QVERIFY(SetFileAttributesW(hidden.c_str(), FILE_ATTRIBUTE_HIDDEN));
+#else
     add_image(".hidden.png");
+#endif
     QFile text(directory_->filePath("ignored.txt"));
     QVERIFY(text.open(QIODevice::WriteOnly));
     text.close();
@@ -565,7 +573,13 @@ void window_test::scrollbar_handle_only_when_scrollable()
 
 void window_test::trash_confirmation_shows_literal_name()
 {
-    const QString path = add_image("<img src=q>.png");
+#ifdef Q_OS_WIN
+    // Windows 文件名不能含尖括号，检查 HTML 实体也按原文保留。
+    const QString name = "&lt;img src=q&gt;.png";
+#else
+    const QString name = "<img src=q>.png";
+#endif
+    const QString path = add_image(name);
     open_folder(directory_->path());
     auto format = Qt::AutoText;
     QString text;
@@ -579,7 +593,7 @@ void window_test::trash_confirmation_shows_literal_name()
         }
     });
     emit window_->scene_->request_move_to_trash(path);
-    QVERIFY(text.contains("<img src=q>.png"));
+    QVERIFY(text.contains(name));
     QCOMPARE(format, Qt::PlainText);
     QVERIFY(QFileInfo::exists(path));
 }

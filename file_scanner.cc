@@ -83,7 +83,12 @@ QCollator name_collator(const QLocale& locale)
 void prepare_name_keys(QThreadPool& pool, QList<scanned_image>& images, const QLocale& locale,
                        const std::atomic<int>& generation, int session)
 {
+#ifdef Q_OS_WIN
+    // Windows 上 Qt 的数字排序键与直接比较结果不同，大小图库统一用 compare。
+    constexpr qsizetype kMaxKeys = 0;
+#else
     constexpr qsizetype kMaxKeys = 128 * 1024;
+#endif
     const auto count = images.size();
     if (count < 2 * kEmitBatchSize || count > kMaxKeys) { return; }
     auto* data = images.data();
