@@ -73,11 +73,19 @@ def run(screen, binary, gallery, count, home, frames, args):
     )
     for kind in ("CACHE", "CONFIG", "DATA"):
         env[f"XDG_{kind}_HOME"] = str(home / kind)
+    # Slint 在窗口管理器第一次调整尺寸前就可能请求缩略图，固定初始画布。
+    settings = home / "CONFIG" / "imageviewer-rs" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(
+        '{"gallery_window":{"size":[1280,800]},"preview_window":{"size":[1280,800]}}'
+    )
     proc = subprocess.Popen([binary, gallery], env=env)
     try:
         time.sleep(1.2)
         if proc.poll() is not None:
             raise RuntimeError(f"{binary} 启动后意外退出")
+        # 避免返回图库后光标悬停在卡片上，触发文件提示并改变采样像素。
+        xtest.fake_input(screen, X.MotionNotify, x=4, y=4)
         key(screen, "Home")
         time.sleep(args.selection_ms / 1000)
         samples = []
