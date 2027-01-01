@@ -29,8 +29,18 @@ bool preview_controller::uses_movie_pool(const preview_result& request)
     return request.mode == preview_result::playback::detect && formats.contains(request.source.suffix().toLower().toLatin1());
 }
 
-QFuture<preview_result> preview_controller::load(preview_result request, QSize viewport, QSize overview) const
+QFuture<preview_result> preview_controller::load(preview_result request, QSize viewport, QSize overview)
 {
+    // PNG 预览需要整图解码。只用扫描时已缓存的尺寸，避免在界面线程读取文件。
+    const auto header = pipeline_->cached_header(request.source.filePath(), request.version);
+    if (header.format == "png" && header.pixel_bytes > 0)
+    {
+        const auto pixels = qint64{header.size.width()} * header.size.height();
+        if (pixels <= kMaxImageAllocMB * 1024LL * 1024 / header.pixel_bytes)
+        {
+            reserve_detail(pixels * header.pixel_bytes);
+        }
+    }
     static const auto movie_pool = []()
     {
         auto pool = std::make_unique<QThreadPool>();

@@ -20,9 +20,8 @@ image_header image_pipeline::inspect(QImageReader& reader, const QString& path, 
     const auto format = reader.format();
     if (version.bytes >= 0)
     {
-        QMutexLocker lock(&mutex_);
-        const auto* known = headers_.object(path);
-        if (known && known->version == version && known->size == size && known->format == format) { return *known; }
+        const auto known = cached_header(path, version);
+        if (known.size == size && known.format == format) { return known; }
     }
     image_header result{version, size, format, read_orientation(reader, path)};
     result.can_clip = format == "jpeg" && reader.transformation() == QImageIOHandler::TransformationNone &&
@@ -39,14 +38,16 @@ image_header image_pipeline::inspect(QImageReader& reader, const QString& path, 
     return result;
 }
 
+image_header image_pipeline::cached_header(const QString& path, image_version version) const
+{
+    QMutexLocker lock(&mutex_);
+    const auto* known = headers_.object(path);
+    return known && known->version == version ? *known : image_header{};
+}
+
 image_header image_pipeline::header(const QString& path, image_version version)
 {
-    image_header result;
-    {
-        QMutexLocker lock(&mutex_);
-        const auto* known = headers_.object(path);
-        if (known && known->version == version) { result = *known; }
-    }
+    auto result = cached_header(path, version);
     QFile file(path);
     if (result.size.isEmpty())
     {

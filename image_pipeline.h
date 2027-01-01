@@ -40,6 +40,7 @@ class image_pipeline
     jpeg_spectral_cache spectral;
 #endif
     image_header inspect(QImageReader& reader, const QString& path, image_version version);
+    [[nodiscard]] image_header cached_header(const QString& path, image_version version) const;
     image_header header(const QString& path, image_version version);
     void clear();
     [[nodiscard]] qint64 retained_bytes() const;

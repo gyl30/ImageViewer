@@ -36,6 +36,7 @@
 #include "file_size_text.h"
 #include "image_viewer_window.h"
 #include "image_decode.h"
+#include "image_pipeline.h"
 #include "jpeg_region_reader.h"
 #include "jpeg_tiles_item.h"
 #include <zlib.h>
@@ -181,6 +182,7 @@ class viewer_test : public QObject
     void navigation_replaces_the_previous_frame_with_a_thumbnail();
     void preview_cache_evicts_by_bytes();
     void preview_history_shrinks_while_idle();
+    void large_png_reserves_space_before_decode();
     void preview_cache_preserves_high_depth_transparency();
     void clearing_preview_cache_preserves_shared_pixels();
     void cancelled_decode_does_not_return_partial_pixels();
@@ -214,6 +216,7 @@ class viewer_test : public QObject
     QString write_file(const QString& name, const QByteArray& data) const;
     QString write_pattern_jpeg(const QString& name, const QSize& size, bool progressive, int exif_orientation = 1) const;
 
+    QStringList fill_history(preview_controller& previews, int count) const;
     QTemporaryDir dir_;
     QVariant saved_interval_;
     QVariant saved_loop_;
@@ -769,19 +772,46 @@ void viewer_test::preview_cache_evicts_by_bytes()
     QVERIFY(!cache.find(missing.path));
 }
 
-void viewer_test::preview_history_shrinks_while_idle()
+QStringList viewer_test::fill_history(preview_controller& previews, int count) const
 {
-    preview_controller previews(nullptr);
     QStringList paths;
     QImage pixels(1920, 1536, QImage::Format_RGB32);
-    pixels.fill(Qt::blue);
-    for (int i = 0; i < 6; ++i)
+    pixels.fill(Qt::green);
+    for (int i = 0; i < count; ++i)
     {
-        paths.append(write_image(QString("%1.png").arg(i)));
+        paths.append(write_image(QString("history-%1.png").arg(i)));
         preview_result result(paths.last());
         result.image = pixels;
         previews.insert(preview_frame(std::move(result)));
     }
+    return paths;
+}
+
+void viewer_test::large_png_reserves_space_before_decode()
+{
+    auto pipeline = std::make_shared<image_pipeline>();
+    preview_controller previews(pipeline);
+    const auto paths = fill_history(previews, 5);
+    const QSize size(3072, 4096);
+    const auto path = write_image("large.png", size);
+    preview_result request(path);
+    QImageReader reader(path);
+    QCOMPARE(pipeline->inspect(reader, path, request.version).size, size);
+    auto changed = request.version;
+    ++changed.seconds;
+    QVERIFY(pipeline->cached_header(path, changed).size.isEmpty());
+
+    QVERIFY(previews.find(paths.last(), {}));
+    auto pending = previews.load(std::move(request), {800, 600});
+    QVERIFY(!previews.find(paths.first(), {}));
+    QVERIFY(previews.find(paths.last(), {}));
+    QCOMPARE(pending.takeResult().image.size(), size);
+}
+
+void viewer_test::preview_history_shrinks_while_idle()
+{
+    preview_controller previews(nullptr);
+    const auto paths = fill_history(previews, 6);
     QVERIFY(!previews.find(paths.first(), {}));
     QVERIFY(previews.find(paths.at(4), {}));
     QVERIFY(previews.find(paths.last(), {}));

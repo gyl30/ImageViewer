@@ -13,7 +13,7 @@ class preview_controller
 
     explicit preview_controller(std::shared_ptr<image_pipeline> pipeline);
     static bool uses_movie_pool(const preview_result& request);
-    QFuture<preview_result> load(preview_result request, QSize viewport, QSize overview = {}) const;
+    QFuture<preview_result> load(preview_result request, QSize viewport, QSize overview = {});
     QFuture<preview_result> prefetch(QString path, QSize viewport, QSize overview) const;
 
     const preview_frame* find(const QString& path, QSize viewport);
