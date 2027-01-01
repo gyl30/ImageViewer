@@ -333,10 +333,12 @@ fn fitted_preview_keeps_source_geometry_and_upgrades_on_zoom() {
     let pending = viewer.preview(500., 500.).unwrap();
     assert!(pending.w <= 8192. && pending.h <= 8192.);
     let full = wait(&mut viewer, 33);
+    assert!(full.still);
     assert!(full.pixels.width() >= 500);
     assert_ne!(overview.id, full.id);
     viewer.dispatch(Action::Pan(-2000., 0.));
     let moved = wait(&mut viewer, 33);
+    assert!(moved.still);
     assert_ne!(moved.id, full.id);
     viewer.dispatch(Action::Fit);
     let fit = wait(&mut viewer, 5);

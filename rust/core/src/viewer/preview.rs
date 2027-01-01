@@ -310,7 +310,10 @@ impl Preview {
                 Some((previous, texture)) if *previous == region => texture,
                 cache => {
                     let pixels = Arc::new(region.relative_to(first).pixels(pixels, TEXTURE_LIMIT));
-                    let picture = Picture::new(oriented(pixels, &self.view));
+                    let picture = Picture {
+                        still: image.still,
+                        ..Picture::new(oriented(pixels, &self.view))
+                    };
                     &cache.insert((region, picture)).1
                 }
             }
