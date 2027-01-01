@@ -990,6 +990,16 @@ impl Window {
             }
             self.screen.set_immersive(full);
             if full != self.screen.window().is_fullscreen() {
+                // Slint 在全屏期间启用系统边框。让 X11 先恢复无边框，再还原窗口坐标。
+                #[cfg(target_os = "linux")]
+                if !full {
+                    self.screen.window().with_winit_window(|native| {
+                        if imageviewer_core::platform::x11::window_id(native).is_some() {
+                            native.set_decorations(false);
+                            native.set_fullscreen(None);
+                        }
+                    });
+                }
                 self.screen.window().set_fullscreen(full);
             }
         }
