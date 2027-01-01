@@ -55,6 +55,10 @@ thread_local! {
 }
 
 impl ScanIndex {
+    pub(super) fn clear() {
+        LAST.set(None);
+    }
+
     pub(in crate::media) fn current() -> Option<Self> {
         LAST.with_borrow(Clone::clone)
     }
@@ -81,19 +85,28 @@ impl Index {
         Self { dc: Vec::new(), ac }
     }
 
-    pub(super) fn parallel_fit(
+    pub(super) fn fit_444(
         mut scans: Scans,
         (w, h): (u32, u32),
         quant: [i32; 3],
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<(Self, image::RgbaImage)> {
-        let tables = std::mem::take(&mut scans.tables);
+        let tables = scans.tables.clone();
         let [a, b, c] = scans.selectors;
         let dc = [
             tables[a].as_ref()?,
             tables[b].as_ref()?,
             tables[c].as_ref()?,
         ];
+        let ac = if let Some([a, b, c]) = scans.sequential {
+            Some([
+                tables[a].as_ref()?,
+                tables[b].as_ref()?,
+                tables[c].as_ref()?,
+            ])
+        } else {
+            None
+        };
         std::thread::scope(|scope| {
             let mut jobs = Vec::new();
             for band in std::mem::take(&mut scans.ac).into_iter().flatten() {
@@ -120,6 +133,9 @@ impl Index {
                         predictors[i] += scans.dc.difference(dc[i])?;
                         if !(-2048..=2047).contains(&predictors[i]) {
                             return None;
+                        }
+                        if let Some(ac) = ac {
+                            scans.dc.sequential(ac[i], None)?;
                         }
                         let value = predictors[i] * quant[i];
                         channels[i] = super::idct::dc_sample(value);

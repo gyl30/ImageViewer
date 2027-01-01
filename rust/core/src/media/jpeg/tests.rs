@@ -225,6 +225,7 @@ fn sequential_preview_reads_the_overview_and_the_last_partial_row() {
         .unwrap();
     check_sequential(&path, size);
 
+    let size = (257u32, 8193u32);
     // 每排 MCU 复用一段独立编码的扫描数据，重启标记按 RST0 到 RST7 循环。
     image::RgbImage::from_fn(size.0, 8, pixels)
         .save(&path)
@@ -245,8 +246,22 @@ fn sequential_preview_reads_the_overview_and_the_last_partial_row() {
         data.extend(&row[start..row.len() - 2]);
     }
     data.extend([255, 217]);
-    std::fs::write(&path, data).unwrap();
+    std::fs::write(&path, &data).unwrap();
     check_sequential(&path, size);
+    assert!(ScanIndex::current().is_none());
+
+    // 第二段开头的重启序号正确，但上一段多了一字节，不能直接跳过。
+    let split = data
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| (0xd0..=0xd7).contains(&pair[1]) && pair[0] == 255)
+        .nth(256)
+        .unwrap()
+        .0;
+    data.insert(split, 0);
+    std::fs::write(&path, data).unwrap();
+    let mut decoder = open(input::open(&path, || false).unwrap()).unwrap();
+    assert!(preview(&mut decoder, size, PreviewTarget::Fit, &|| false).is_none());
 }
 
 fn check_sequential(path: &std::path::Path, size: (u32, u32)) {

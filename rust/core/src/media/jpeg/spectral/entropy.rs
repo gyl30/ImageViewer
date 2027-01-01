@@ -11,6 +11,7 @@ pub(super) struct Position {
     left: u8,
 }
 
+#[derive(Clone)]
 pub(super) struct Bits<'a> {
     input: &'a [u8],
     buffer: u64,
@@ -57,21 +58,39 @@ impl<'a> Bits<'a> {
         Some(())
     }
 
-    pub(super) fn scan(input: &mut &'a [u8], restart_rows: bool) -> Option<Self> {
+    pub(super) fn scan(input: &mut &'a [u8], rows: usize) -> Option<(Self, Vec<usize>)> {
+        let mut offsets = Vec::with_capacity(rows);
+        if rows > 0 {
+            offsets.push(0);
+        }
         let mut end = 0;
         loop {
             end += memchr::memchr(0xff, input.get(end..)?)?;
             let marker = *input.get(end + 1)?;
-            if marker != 0 && !(restart_rows && (0xd0..=0xd7).contains(&marker)) {
+            if (0xd0..=0xd7).contains(&marker) {
+                if offsets.len() >= rows || marker != 0xd0 + ((offsets.len() - 1) % 8) as u8 {
+                    return None;
+                }
+                offsets.push(end);
+            } else if marker != 0 {
                 break;
             }
             end += 2;
         }
-        Some(Self {
+        if offsets.len() != rows {
+            return None;
+        }
+        let bits = Self {
             input: input.split_off(..end)?,
             buffer: 0,
             left: 0,
-        })
+        };
+        Some((bits, offsets))
+    }
+
+    pub(super) fn seek_restart(&mut self, offset: usize) -> Option<()> {
+        self.input = self.input.get(offset..)?;
+        Some(())
     }
 
     pub(super) fn restart(&mut self, row: usize) -> Option<()> {
@@ -142,10 +161,8 @@ impl<'a> Bits<'a> {
 
     pub(super) fn sequential(
         &mut self,
-        block: &mut [i32; 64],
         table: &Table,
-        quant: &[u16; 64],
-        emit: bool,
+        mut output: Option<(&mut [i32; 64], &[u16; 64])>,
     ) -> Option<()> {
         let mut k = 1;
         while k < 64 {
@@ -162,11 +179,15 @@ impl<'a> Bits<'a> {
                 return None;
             }
             k += usize::from(code >> 4);
-            let index = *ZIGZAG.get(k)?;
-            if emit {
+            if let Some((block, quant)) = &mut output {
+                let index = *ZIGZAG.get(k)?;
                 block[index] = self.signed(size)? * i32::from(quant[index]);
             } else {
-                self.take(size)?;
+                if self.left < size {
+                    self.fill();
+                }
+                self.left = self.left.checked_sub(size)?;
+                self.buffer <<= size;
             }
             k += 1;
         }
@@ -191,6 +212,7 @@ impl<'a> Bits<'a> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Band<'a> {
     bits: Bits<'a>,
     pub(super) table: usize,

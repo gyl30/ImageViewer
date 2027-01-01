@@ -2,6 +2,7 @@
 use super::Decoder;
 use crate::media::{CORRUPT, Thumbnail, rows};
 use entropy::{Band, Bits, Table};
+use std::sync::Arc;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 
 mod entropy;
@@ -10,12 +11,13 @@ mod index;
 pub(in crate::media) use index::ScanIndex;
 mod planes;
 
+#[derive(Clone)]
 struct Scans<'a> {
     sequential: Option<[usize; 3]>,
-    restart_rows: bool,
+    restarts: Arc<[usize]>,
     dc: Bits<'a>,
     selectors: [usize; 3],
-    tables: [Option<Table>; 8],
+    tables: Arc<[Option<Table>; 8]>,
     ac: [Vec<Band<'a>>; 3],
     sampling: usize,
 }
@@ -30,7 +32,7 @@ impl<'a> Scans<'a> {
         let mut baseline = false;
         let mut sequential = None;
         let mut sampling = None;
-        let mut restart_rows = false;
+        let mut restart_rows = 0;
         let mut selectors = [0; 3];
         while !data.starts_with(&[255, 217]) {
             let &[255, marker, hi, lo] = data.split_off(..4)?.as_array()? else {
@@ -56,13 +58,13 @@ impl<'a> Scans<'a> {
                         _ => return None,
                     });
                 }
-                0xdd if baseline && !restart_rows && dc.is_none() => {
+                0xdd if baseline && restart_rows == 0 && dc.is_none() => {
                     // 每行恰好一个重启间隔，其他间隔沿用普通解码器。
                     let interval = u16::from_be_bytes(payload.try_into().ok()?);
                     if usize::from(interval) != dimensions.0.div_ceil(8 * sampling?) {
                         return None;
                     }
-                    restart_rows = true;
+                    restart_rows = dimensions.1.div_ceil(8 * sampling?);
                 }
                 0xc4 => {
                     while let Some(&id) = payload.split_off_first() {
@@ -114,7 +116,7 @@ impl<'a> Scans<'a> {
                     }
                     next[i] = last + 1;
                     ac[i].push(Band::new(
-                        Bits::scan(&mut data, false)?,
+                        Bits::scan(&mut data, 0)?.0,
                         4 + usize::from(sel & 15),
                         first,
                         last,
@@ -126,11 +128,12 @@ impl<'a> Scans<'a> {
         if !baseline && next != [64; 3] {
             return None;
         }
+        let (dc, restarts) = dc?;
         Some(Self {
             sequential,
-            restart_rows,
-            dc: dc?,
-            tables,
+            restarts: restarts.into(),
+            dc,
+            tables: Arc::new(tables),
             selectors,
             ac,
             sampling: sampling?,
@@ -162,7 +165,7 @@ pub(super) fn decode(
     if decoder.input_colorspace()? != ColorSpace::YCbCr {
         return None;
     }
-    let mut scans = Scans::parse(data, decoder.dimensions()?)?;
+    let scans = Scans::parse(data, decoder.dimensions()?)?;
     if !matches!(side, 1..=4 | 8) {
         return None;
     }
@@ -171,14 +174,86 @@ pub(super) fn decode(
         return None;
     };
     let tables = [&a.values, &b.values, &c.values];
+    let frame = Frame {
+        data,
+        side,
+        size: (w, h),
+        tables,
+        cancelled,
+    };
+    if !scans.restarts.is_empty() && side == 1 && output == (w, h) && range == (0..h) {
+        ScanIndex::clear();
+        if w * h >= 32 * 1024 {
+            return frame.parallel(&scans);
+        }
+    }
+    render(&frame, scans, output, range)
+}
+
+struct Frame<'a> {
+    data: &'a [u8],
+    side: usize,
+    size: (u32, u32),
+    tables: [&'a [u16; 64]; 3],
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+}
+
+impl Frame<'_> {
+    fn parallel(&self, scans: &Scans) -> Option<Thumbnail> {
+        let (w, h) = self.size;
+        let step = scans.sampling;
+        let rows = scans.restarts.len().div_ceil(4) * step;
+        let mut image = image::RgbaImage::new(w, h);
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            let decode = |(i, dest): (usize, &mut [u8])| {
+                let range = (i * rows) as u32..h.min(((i + 1) * rows) as u32);
+                let part = render(self, scans.clone(), self.size, range)?;
+                dest.copy_from_slice(&part.pixels);
+                Some(())
+            };
+            let mut parts = image.chunks_mut(rows * w as usize * 4).enumerate();
+            let first = parts.next()?;
+            for part in parts {
+                jobs.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || decode(part))
+                        .ok()?,
+                );
+            }
+            decode(first)?;
+            for job in jobs {
+                job.join().ok()??;
+            }
+            Some(())
+        })?;
+        Some(Thumbnail::complete(image))
+    }
+}
+
+// 在重启行上分段时，首块的预测值归零，末块仍要验证与下一标记的衔接。
+fn render(
+    frame: &Frame<'_>,
+    mut scans: Scans,
+    output: (u32, u32),
+    range: std::ops::Range<u32>,
+) -> Option<Thumbnail> {
+    let Frame {
+        data,
+        side,
+        size: (w, h),
+        tables,
+        cancelled,
+    } = *frame;
+    let restart_rows = !scans.restarts.is_empty();
     let width = w as usize;
     let height = h as usize;
     let factor = scans.sampling;
-    let overview = side == 1 && output == (w, h) && range == (0..h);
+    let overview = !restart_rows && side == 1 && output == (w, h) && range == (0..h);
     // 4:4:4 的 1/8 底图每像素只需三个 DC 值，AC 校验和定位索引可同时计算。
-    if overview && factor == 1 && scans.sequential.is_none() && width * height >= 128 * 1024 {
+    if overview && factor == 1 && (scans.sequential.is_some() || width * height >= 128 * 1024) {
         let dc = tables.map(|table| i32::from(table[0]));
-        let (index, pixels) = index::Index::parallel_fit(scans, output, dc, cancelled)?;
+        let (index, pixels) = index::Index::fit_444(scans, output, dc, cancelled)?;
         if cancelled() {
             return None;
         }
@@ -190,7 +265,11 @@ pub(super) fn decode(
     let stride = columns * step;
     let mut planes = planes::Stripes::new(stride, step, height);
     let mut index = overview.then(|| index::Index::new(&scans));
-    let (mut next, mut dc) = if side == 8 {
+    let (mut next, mut dc) = if restart_rows && output == (w, h) {
+        let first = *planes.needed(range.start as usize).start();
+        scans.dc.seek_restart(*scans.restarts.get(first)?)?;
+        (first, [0; 3])
+    } else if !restart_rows && side == 8 {
         let first = *planes.needed(range.start as usize).start();
         index::Index::seek(data, &mut scans, first)?
     } else {
@@ -204,7 +283,7 @@ pub(super) fn decode(
         if let Some(index) = &mut index {
             index.record(y, &scans, dc);
         }
-        if scans.restart_rows && y > 0 {
+        if restart_rows && y > 0 {
             scans.dc.restart(y)?;
             dc = [0; 3];
         }
@@ -228,10 +307,8 @@ pub(super) fn decode(
                     block[0] = *value * i32::from(tables[c][0]);
                     if let Some(ac) = scans.sequential {
                         scans.dc.sequential(
-                            block,
                             scans.tables[ac[c]].as_ref()?,
-                            tables[c],
-                            emit,
+                            emit.then_some((block, tables[c])),
                         )?;
                     }
                 }
@@ -297,6 +374,9 @@ pub(super) fn decode(
         if !scans.dc.finished() || !scans.ac.iter().flatten().all(Band::finished) {
             return None;
         }
+    }
+    if side == 1 && output == (w, h) && next < scans.restarts.len() {
+        scans.dc.restart(next)?;
     }
     if let Some(index) = index
         && !cancelled()
