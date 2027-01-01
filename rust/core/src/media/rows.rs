@@ -10,7 +10,7 @@ pub(crate) struct RowWindow {
 
 impl RowWindow {
     const PARTS: u32 = 16;
-    const MARGIN: u32 = 2;
+    const MARGIN: u32 = 1;
     pub const FULL: Self = Self {
         start: 0,
         end: Self::PARTS,

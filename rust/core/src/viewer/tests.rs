@@ -1845,3 +1845,49 @@ fn loading_shows_only_a_matching_thumbnail_until_the_full_frame_arrives() {
     assert_ne!(full.image.unwrap().id, thumbnail.id);
     assert_eq!((full.x, full.y, full.w, full.h), (2., 2., 64., 48.));
 }
+
+#[test]
+fn full_width_preview_uploads_only_the_visible_rows() {
+    let pixels = Arc::new(RgbaImage::from_fn(13, 57, |x, y| {
+        image::Rgba([x as u8, y as u8, 0, 255])
+    }));
+    for rows in [0..1, 5..34, 31..57, 0..57] {
+        let picture = Picture {
+            rows: rows.clone(),
+            ..Picture::new(pixels.clone())
+        };
+        let expected =
+            image::imageops::crop_imm(pixels.as_ref(), 0, rows.start, 13, rows.len() as u32)
+                .to_image();
+        assert_eq!(picture.height(), expected.height());
+        assert_eq!(picture.as_ref(), expected.as_raw());
+        assert_eq!(
+            picture.as_ref().as_ptr(),
+            pixels.as_raw()[rows.start as usize * 52..].as_ptr()
+        );
+    }
+}
+
+#[test]
+fn preparing_a_covered_gallery_preserves_the_pending_scroll() {
+    let mut v = gallery();
+    v.enable_selection_prefetch();
+    v.gallery(300., 140.);
+    let before = v.viewport;
+    v.dispatch(Preview(0));
+    v.dispatch(Last);
+    let selected = v.selection.unwrap();
+    let deadline = v.selection_due.unwrap();
+    v.tick_at(deadline, false);
+    assert_eq!(v.viewport, before);
+    assert_eq!(v.selection, Some(selected));
+    assert!(v.selection_due.is_none());
+    assert!(matches!(v.selection_scroll, Some(SelectionScroll::Center)));
+    v.dispatch(Close);
+    assert!(
+        v.gallery(300., 140.)
+            .iter()
+            .any(|c| c.index == selected && c.selected)
+    );
+    assert!(v.viewport.top() > before.top());
+}

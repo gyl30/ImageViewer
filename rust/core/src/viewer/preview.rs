@@ -32,7 +32,7 @@ impl Overview {
         &mut self,
         region: Region,
         request: impl FnOnce(PreviewTarget),
-    ) -> Option<(&RgbaImage, u32)> {
+    ) -> Option<(&Arc<RgbaImage>, u32)> {
         let rows = region.rows();
         let covers = |band: Band| band.first <= rows.start && rows.end <= band.end;
         let ready = self.ready.as_ref().filter(|(band, _)| covers(*band));
@@ -55,7 +55,7 @@ impl Overview {
             });
             self.pending = Some(band);
         }
-        ready.map(|(band, pixels)| (pixels.as_ref(), band.first))
+        ready.map(|(band, pixels)| (pixels, band.first))
     }
 }
 
@@ -201,6 +201,7 @@ impl Preview {
                 self.overview = match frame.extent {
                     FrameExtent::Rows(band) => {
                         if let Some(overview) = &mut self.overview {
+                            self.cached_region = None;
                             overview.ready = Some((band, frame.pixels));
                             overview.pending = None;
                         }
@@ -299,7 +300,7 @@ impl Preview {
         } else if needs_region(&image.pixels) {
             let (region, destination) =
                 Region::visible(&image.pixels, rect, viewport, self.view.uv(), TEXTURE_LIMIT);
-            Some((region, destination, image.pixels.as_ref(), 0))
+            Some((region, destination, &image.pixels, 0))
         } else {
             None
         };
@@ -309,11 +310,19 @@ impl Preview {
             match &mut self.cached_region {
                 Some((previous, texture)) if *previous == region => texture,
                 cache => {
-                    let pixels = Arc::new(region.relative_to(first).pixels(pixels, TEXTURE_LIMIT));
-                    let picture = Picture {
-                        still: image.still,
-                        ..Picture::new(oriented(pixels, &self.view))
+                    let local = region.relative_to(first);
+                    let mut picture = if local.full_rows(pixels, TEXTURE_LIMIT)
+                        && self.view.uv() == View::default().uv()
+                    {
+                        Picture {
+                            rows: local.rows(),
+                            ..Picture::new(pixels.clone())
+                        }
+                    } else {
+                        let crop = Arc::new(local.pixels(pixels, TEXTURE_LIMIT));
+                        Picture::new(oriented(crop, &self.view))
                     };
+                    picture.still = image.still;
                     &cache.insert((region, picture)).1
                 }
             }

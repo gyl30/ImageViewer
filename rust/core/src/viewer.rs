@@ -20,7 +20,7 @@ use crate::{
     media::{PreviewDecoder, PreviewTarget},
     platform::{self, Settings},
     source::{Removal, Source},
-    thumbnails::Thumbnails,
+    thumbnails::{GalleryLoad, Thumbnails},
     worker::Worker,
 };
 use emath::{Rect, pos2, vec2};
@@ -39,17 +39,24 @@ use std::{
 #[derive(Clone)]
 pub struct Picture {
     pub id: u64,
+    /// 原始像素可能覆盖更多行。绘制时通过 AsRef 读取当前区域。
     pub pixels: Arc<RgbaImage>,
     pub still: bool,
+    rows: std::ops::Range<u32>,
 }
 
 impl AsRef<[u8]> for Picture {
     fn as_ref(&self) -> &[u8] {
-        self.pixels.as_raw()
+        let stride = self.pixels.width() as usize * 4;
+        &self.pixels.as_raw()[self.rows.start as usize * stride..self.rows.end as usize * stride]
     }
 }
 
 impl Picture {
+    pub fn height(&self) -> u32 {
+        self.rows.end - self.rows.start
+    }
+
     fn thumbnail(pixels: Arc<RgbaImage>) -> Self {
         let height = pixels
             .width()
@@ -65,9 +72,11 @@ impl Picture {
 
     fn new(pixels: impl Into<Arc<RgbaImage>>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        let pixels = pixels.into();
         Self {
+            rows: 0..pixels.height(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            pixels: pixels.into(),
+            pixels,
             still: false,
         }
     }
@@ -427,9 +436,8 @@ impl Viewer {
             .is_some()
             && self.dialog.is_none()
             && let Some(i) = self.selection
-            && let Some(photo) = self.catalog.photos().get(i)
         {
-            self.decoder.prefetch_selection(&photo.path);
+            self.prepare_selection(i);
         }
         let mut changed = Updates {
             gallery: catalog | self.thumbs.receive(Picture::thumbnail),
@@ -467,6 +475,58 @@ impl Viewer {
         changed
     }
 
+    fn prepare_selection(&mut self, index: usize) {
+        let Some(photo) = self.catalog.photos().get(index) else {
+            return;
+        };
+        if !self.has_preview() {
+            self.decoder.prefetch_selection(&photo.path);
+            return;
+        }
+        // 预览遮住图库时，翻图停稳后只准备返回位置的可见行，不改变实际滚动位置。
+        if matches!(self.selection_scroll, Some(SelectionScroll::Center))
+            && self.layout.cards.len() == self.catalog.photos().len()
+            && self.viewport.is_positive()
+        {
+            let y = SelectionScroll::Center.offset(&self.layout, index, self.viewport);
+            let top = y.clamp(0., (self.layout.height - self.viewport.height()).max(0.));
+            let viewport = Rect::from_min_size(pos2(0., top), self.viewport.size());
+            self.request_gallery(viewport, false);
+        }
+    }
+
+    fn request_gallery(
+        &mut self,
+        viewport: Rect,
+        prefetch: bool,
+    ) -> Vec<(usize, std::ops::Range<f32>)> {
+        let photos = self.catalog.photos();
+        let visible: Vec<_> = self
+            .layout
+            .visible(viewport)
+            .map(|i| {
+                let rect = self.layout.cards[i];
+                let fraction = |y: f32| ((y - rect.top()) / rect.height()).clamp(0., 1.);
+                (i, fraction(viewport.top())..fraction(viewport.bottom()))
+            })
+            .collect();
+        let wake = self.wake_gallery_once();
+        let tile_width = self.layout.width;
+        self.thumbs.request_regions(
+            photos,
+            visible.iter().cloned(),
+            if prefetch {
+                GalleryLoad::Visible(self.layout.prefetch(viewport))
+            } else {
+                GalleryLoad::Covered
+            },
+            tile_width,
+            8192,
+            wake,
+        );
+        visible
+    }
+
     pub fn gallery(&mut self, width: f32, height: f32) -> Vec<Card> {
         let size = vec2((width - crate::layout::SCROLLBAR).max(1.), height.max(1.));
         let viewport =
@@ -485,29 +545,8 @@ impl Viewer {
         {
             self.set_selection(None, None);
         }
+        let visible = self.request_gallery(self.viewport, true);
         let photos = self.catalog.photos();
-        let visible: Vec<_> = self
-            .layout
-            .visible(self.viewport)
-            .map(|i| {
-                let rect = self.layout.cards[i];
-                let fraction = |y: f32| ((y - rect.top()) / rect.height()).clamp(0., 1.);
-                (
-                    i,
-                    fraction(self.viewport.top())..fraction(self.viewport.bottom()),
-                )
-            })
-            .collect();
-        let wake = self.wake_gallery_once();
-        let tile_width = self.layout.width;
-        self.thumbs.request_regions(
-            photos,
-            visible.iter().cloned(),
-            self.layout.prefetch(self.viewport),
-            tile_width,
-            8192,
-            wake,
-        );
         visible
             .into_iter()
             .map(|(i, _)| {
@@ -649,7 +688,8 @@ impl Viewer {
                 .start_for(source.path(&self.catalog, i), adjacent, target, move || {
                     wake()
                 });
-        self.selection_due = None;
+        self.selection_due = (self.prefetch_selection && self.selection_scroll.is_some())
+            .then(|| Instant::now() + Duration::from_millis(250));
         self.decoder.release_selection();
         let mut next = Preview::new(source, i, frames);
         if let Some(p) = &mut self.preview {

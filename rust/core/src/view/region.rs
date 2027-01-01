@@ -1,5 +1,5 @@
 use super::*;
-use image::{RgbaImage, imageops};
+use image::{GenericImage, GenericImageView, RgbaImage, imageops};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Region {
@@ -73,6 +73,10 @@ impl Region {
         )
     }
 
+    pub(crate) fn full_rows(self, image: &RgbaImage, limit: u32) -> bool {
+        self.x == 0 && self.width == image.width() && self.width.max(self.height) <= limit
+    }
+
     pub(crate) fn rows(self) -> std::ops::Range<u32> {
         self.y..self.y + self.height
     }
@@ -88,7 +92,11 @@ impl Region {
         let crop = imageops::crop_imm(image, self.x, self.y, self.width, self.height);
         let longest = self.width.max(self.height);
         if longest <= limit {
-            return crop.to_image();
+            let mut pixels = RgbaImage::new(crop.width(), crop.height());
+            pixels
+                .copy_from(&*crop, 0, 0)
+                .expect("裁剪区域与目标尺寸相同");
+            return pixels;
         }
         let scaled = |n: u32| (u64::from(n) * u64::from(limit) / u64::from(longest)).max(1) as u32;
         imageops::thumbnail(&*crop, scaled(self.width), scaled(self.height))

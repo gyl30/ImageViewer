@@ -802,7 +802,7 @@ impl Window {
                 };
                 if let Some(picture) = c.image {
                     let rgba = &picture.pixels;
-                    let total = c.band.map_or(rgba.height(), |band| band.full);
+                    let total = c.band.map_or(picture.height(), |band| band.full);
                     let rows = image_rows(&mut tile, total, self.size.1, scale);
                     let rows = if let Some(band) = c.band {
                         let Some(local) = band_rows(&mut tile, rows, band) else {
@@ -818,7 +818,7 @@ impl Window {
                         redraw |= gallery_ready || (self.preview && picture.still);
                         let stride = rgba.width() as usize * 4;
                         Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
-                            &rgba.as_raw()
+                            &picture.as_ref()
                                 [rows.start as usize * stride..rows.end as usize * stride],
                             rgba.width(),
                             h,

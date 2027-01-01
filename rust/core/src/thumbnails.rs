@@ -30,6 +30,11 @@ const WORKER_PIXELS: [u64; 3] = [u64::MAX, u64::MAX, 1024 * 1024];
 const IN_FLIGHT: usize = 4;
 const PREFETCH_LIMIT: u64 = MEMORY_LIMIT as u64 / 4;
 
+pub(crate) enum GalleryLoad<'a> {
+    Visible(&'a [usize]),
+    Covered,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Request {
     generation: u64,
@@ -47,6 +52,7 @@ impl Request {
         generation: u64,
         tile: Option<&Tile<T>>,
         visible: std::ops::Range<f32>,
+        scrolling: bool,
     ) -> Option<Self> {
         let aspect = photo.height as f64 / photo.width as f64;
         let width = target
@@ -70,7 +76,10 @@ impl Request {
                     return None;
                 }
                 // 连续阅读补全一次。跳到不相邻的区段时，仍然只解目标附近的行。
-                if wanted.start <= band.end && wanted.end >= band.first {
+                if scrolling
+                    && visible.start * (band.full as f32) < band.end as f32
+                    && visible.end * (band.full as f32) > band.first as f32
+                {
                     window = RowWindow::FULL;
                 }
             } else if !enlarge {
@@ -543,7 +552,7 @@ impl<T> Thumbnails<T> {
         self.request_regions(
             photos,
             visible.iter().map(|&i| (i, 0.0..1.0)),
-            prefetch,
+            GalleryLoad::Visible(prefetch),
             width,
             side,
             wake,
@@ -554,11 +563,15 @@ impl<T> Thumbnails<T> {
         &mut self,
         photos: &[Photo],
         visible: impl ExactSizeIterator<Item = (usize, std::ops::Range<f32>)>,
-        prefetch: &[usize],
+        load: GalleryLoad<'_>,
         width: f32,
         side: u32,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
+        let (scrolling, prefetch) = match load {
+            GalleryLoad::Visible(neighbors) => (true, neighbors),
+            GalleryLoad::Covered => (false, &[][..]),
+        };
         let target = width.round().max(1.0) as u32;
         let mut requests = Vec::new();
         let mut upgrades = Vec::new();
@@ -576,7 +589,7 @@ impl<T> Thumbnails<T> {
             };
             if jobs.len() < IN_FLIGHT
                 && let Some(request) =
-                    Request::missing(photo, target, side, self.generation, tile, range)
+                    Request::missing(photo, target, side, self.generation, tile, range, scrolling)
             {
                 jobs.push(request);
             }
@@ -595,9 +608,15 @@ impl<T> Thumbnails<T> {
                 if tile.is_some_and(|t| t.band.is_some()) {
                     continue;
                 }
-                if let Some(request) =
-                    Request::missing(&photos[i], target, side, self.generation, tile, 0.0..1.0)
-                {
+                if let Some(request) = Request::missing(
+                    &photos[i],
+                    target,
+                    side,
+                    self.generation,
+                    tile,
+                    0.0..1.0,
+                    false,
+                ) {
                     let bytes = u64::from(request.width) * u64::from(request.height) * 4;
                     if bytes <= budget {
                         budget -= bytes;
@@ -764,7 +783,7 @@ mod tests {
     fn wake_precedes_disk_write_and_clear_waits_for_it() {
         let dir = tempfile::tempdir().unwrap();
         let photo = photos(dir.path(), 1).pop().unwrap();
-        let request = Request::missing::<()>(&photo, 16, 1024, 0, None, 0.0..1.0).unwrap();
+        let request = Request::missing::<()>(&photo, 16, 1024, 0, None, 0.0..1.0, true).unwrap();
         let cached = request.cache_path(dir.path(), media::FileVersion::read(&photo.path).unwrap());
         let disk = Arc::new(DiskCache {
             dir: Some(dir.path().to_owned()),
@@ -903,7 +922,7 @@ mod tests {
             bytes: 1,
         };
         let request = |tile: Option<&Tile<()>>, visible| {
-            Request::missing(&photo, 192, 8192, 0, tile, visible)
+            Request::missing(&photo, 192, 8192, 0, tile, visible, true)
         };
         let initial = request(None, 0.0..0.06).unwrap();
         let rows = initial.window.rows(initial.height);
@@ -924,6 +943,11 @@ mod tests {
             request(Some(&tile), 0.06..0.12).unwrap().window,
             RowWindow::FULL
         );
+        let hidden =
+            Request::missing(&photo, 192, 8192, 0, Some(&tile), 0.06..0.12, false).unwrap();
+        assert_eq!(hidden.window, RowWindow::around(&(0.06..0.12)));
+        let jump = request(Some(&tile), 0.25..0.3).unwrap();
+        assert_eq!(jump.window, RowWindow::around(&(0.25..0.3)));
         let bottom = request(Some(&tile), 0.9..1.0).unwrap();
         assert_eq!(bottom.window, RowWindow::around(&(0.9..1.0)));
         let rows = bottom.window.rows(bottom.height);
@@ -970,7 +994,7 @@ mod tests {
         thumbs.request_regions(
             &photos,
             (0..photos.len()).map(|i| (i, 0.9..1.0)),
-            &[],
+            GalleryLoad::Visible(&[]),
             16.,
             8192,
             || {},
