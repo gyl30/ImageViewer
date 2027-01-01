@@ -31,6 +31,7 @@
 #include "image_loader.h"
 #include "image_viewer_window.h"
 #include "tests/file_drop.h"
+#include "tests/header_button.h"
 #include "main_window.h"
 #include "waterfall_item.h"
 #include "waterfall_scene.h"
@@ -3753,6 +3754,7 @@ void correctness_test::custom_header()
     for (auto* button : header->findChildren<QToolButton*>())
     {
         if (button->objectName() == "qt_toolbar_ext_button") { continue; }
+        QVERIFY2(header_button_fits(*button, *window), qPrintable(button->text()));
         QVERIFY2(!button->icon().isNull() || !button->text().isEmpty(), qPrintable(button->objectName()));
         QVERIFY2(!button->accessibleName().isEmpty(), qPrintable(button->text()));
         QVERIFY2(!button->toolTip().isEmpty(), qPrintable(button->accessibleName()));

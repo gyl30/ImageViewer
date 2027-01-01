@@ -41,6 +41,7 @@
 #include <malloc.h>
 #endif
 #include "tests/file_drop.h"
+#include "tests/header_button.h"
 #include "main_window.h"
 #include "image_loader.h"
 #include "image_viewer_window.h"
@@ -428,7 +429,7 @@ class performance_probe : public QObject
         for (auto* button : header->findChildren<QToolButton*>())
         {
             if (button->objectName() == "qt_toolbar_ext_button") { continue; }
-            if (!button->isVisibleTo(&widget) || !widget.rect().contains(QRect(button->mapTo(&widget, QPoint()), button->size())))
+            if (!header_button_fits(*button, widget))
             {
                 qWarning() << "标题栏按钮被裁切" << phase << button->text();
                 return false;
