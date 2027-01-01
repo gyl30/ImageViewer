@@ -595,13 +595,20 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("selected.jpg");
-        let size = (513, 16385);
+        // 用较窄的长图验证跨线程索引，避免调试构建整图解码超时。
+        let size = (65, 8193);
         let data = spectral_image_with_size(1, size.0 as usize, size.1 as usize);
         std::fs::write(&path, &data).unwrap();
         let version = FileVersion::read(&path).unwrap();
         let decoder = PreviewDecoder::new().unwrap();
         let active = Arc::new(OnceLock::new());
         let prepare = || {
+            // 模拟 32 MiB 可用内存，单张预取预算为 1 MiB，只够缓存底图。
+            decoder
+                .cache
+                .lock()
+                .unwrap()
+                .refresh_budget(Instant::now(), || Some(32 << 20));
             Prefetch {
                 selected: true,
                 target: PreviewTarget::Fit,
@@ -614,7 +621,7 @@ mod tests {
         };
         prepare();
         let prepared = decoder.cache.lock().unwrap().get(&path, version).unwrap();
-        assert_eq!(prepared.pixels.dimensions(), (65, 2049));
+        assert_eq!(prepared.pixels.dimensions(), (9, 1025));
         let fit = receive(&decoder.start_for(&path, None, PreviewTarget::Fit, || {}));
         assert!(Arc::ptr_eq(&fit.pixels, &prepared.pixels));
 
@@ -673,6 +680,7 @@ mod tests {
         (job, stream)
     }
 
+    #[track_caller]
     fn receive(stream: &PreviewStream) -> SharedFrame {
         stream
             .frames
