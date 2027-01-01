@@ -15,8 +15,6 @@
 #include <QFileInfo>
 #include <QDateTime>
 #include <QCryptographicHash>
-#include <QDropEvent>
-#include <QMimeData>
 #include <QDir>
 #include <QLocale>
 #include <QStandardPaths>
@@ -32,6 +30,7 @@
 #include "file_scanner.h"
 #include "image_loader.h"
 #include "image_viewer_window.h"
+#include "tests/file_drop.h"
 #include "main_window.h"
 #include "waterfall_item.h"
 #include "waterfall_scene.h"
@@ -68,15 +67,9 @@ namespace
 constexpr char kAnimatedGif[] =
     "R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7";
 
-bool drop_folder(main_window& window, const QString& path)
+bool drop_path(main_window& window, const QString& path)
 {
-    QMimeData mime;
-    mime.setUrls({QUrl::fromLocalFile(path)});
-    QDragEnterEvent enter(QPoint(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &enter);
-    QDropEvent drop(QPointF(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &drop);
-    return enter.isAccepted() && drop.isAccepted();
+    return send_file_drop(window, {QUrl::fromLocalFile(path)});
 }
 }
 
@@ -950,14 +943,7 @@ void correctness_test::main_window_switches_folders()
     QVERIFY(scene != nullptr);
     for (const QString& folder : folders)
     {
-        QMimeData mime;
-        mime.setUrls({QUrl::fromLocalFile(folder)});
-        QDragEnterEvent enter(QPoint(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(&window, &enter);
-        QVERIFY(enter.isAccepted());
-        QDropEvent drop(QPointF(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(&window, &drop);
-        QVERIFY(drop.isAccepted());
+        QVERIFY(drop_path(window, folder));
     }
     const QStringList expected = {folders.back() + "/image2.png", folders.back() + "/image10.png"};
     QTRY_COMPARE(scene->get_all_paths().size(), expected.size());
@@ -2714,12 +2700,7 @@ void correctness_test::main_close_closes_viewer()
     QVERIFY(image.save(path));
     main_window window;
     window.show();
-    QMimeData mime;
-    mime.setUrls({QUrl::fromLocalFile(path)});
-    QDragEnterEvent enter(QPoint(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &enter);
-    QDropEvent drop(QPointF(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &drop);
+    QVERIFY(drop_path(window, path));
     auto* viewer = window.findChild<image_viewer_window*>();
     QVERIFY(viewer != nullptr && viewer->isVisible());
     QVERIFY(window.close());
@@ -2901,13 +2882,7 @@ void correctness_test::desktop_interactions()
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
     }
-    QMimeData mime;
-    mime.setUrls({QUrl::fromLocalFile(dir.path())});
-    QDragEnterEvent enter(QPoint(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &enter);
-    QDropEvent drop(QPointF(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &drop);
-    QVERIFY(drop.isAccepted());
+    QVERIFY(drop_path(window, dir.path()));
     auto* scene = window.findChild<waterfall_scene*>();
     auto* view = window.findChild<waterfall_view*>();
     QVERIFY(scene != nullptr && view != nullptr);
@@ -3299,13 +3274,7 @@ void correctness_test::trash_fresh_data_home()
     main_window window;
     window.show();
     auto* scene = window.findChild<waterfall_scene*>();
-    QMimeData mime;
-    mime.setUrls({QUrl::fromLocalFile(copies)});
-    QDragEnterEvent enter(QPoint(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &enter);
-    QDropEvent drop(QPointF(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(&window, &drop);
-    QVERIFY(drop.isAccepted());
+    QVERIFY(drop_path(window, copies));
     QTRY_COMPARE(scene->get_all_paths().size(), 1);
     QVERIFY(!QFileInfo::exists(data_home));
     bool failed_dialog = false;
@@ -3563,7 +3532,7 @@ void correctness_test::open_selected_with_keyboard()
     main_window window;
     window.show();
     window.activateWindow();
-    QVERIFY(drop_folder(window, dir.path()));
+    QVERIFY(drop_path(window, dir.path()));
     auto* scene = window.findChild<waterfall_scene*>();
     auto* view = window.findChild<waterfall_view*>();
     QTRY_COMPARE(scene->get_all_paths().size(), 1);
@@ -3667,7 +3636,7 @@ void correctness_test::context_sort_controls()
     QVERIFY(window.findChild<QToolButton*>("sort_options") == nullptr);
     QTest::qWait(50);
     QVERIFY(window.findChild<QToolButton*>("theme_toggle") == nullptr);
-    QVERIFY(drop_folder(window, dir.path()));
+    QVERIFY(drop_path(window, dir.path()));
     auto* scene = window.findChild<waterfall_scene*>();
     QTRY_COMPARE(scene->get_all_paths().size(), 2);
     auto choose_sort = [scene, &window](const QString& label)
@@ -3997,7 +3966,7 @@ void correctness_test::directory_context()
     main_window window;
     window.resize(640, 440);
     window.show();
-    QVERIFY(drop_folder(window, folder));
+    QVERIFY(drop_path(window, folder));
     QTRY_VERIFY([&]()
     {
         for (auto* label : window.statusBar()->findChildren<QLabel*>())
@@ -4015,7 +3984,7 @@ void correctness_test::directory_context()
     QImage image(80, 60, QImage::Format_RGB32);
     image.fill(Qt::blue);
     QVERIFY(image.save(path));
-    QVERIFY(drop_folder(window, long_folder));
+    QVERIFY(drop_path(window, long_folder));
     auto* scene = window.findChild<waterfall_scene*>();
     QTRY_COMPARE(scene->last_layout_index_, size_t(1));
     QVERIFY(scene->focus_path(path));

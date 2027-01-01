@@ -10,7 +10,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
-#include <QMimeData>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QMovie>
@@ -41,6 +40,7 @@
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
+#include "tests/file_drop.h"
 #include "main_window.h"
 #include "image_loader.h"
 #include "image_viewer_window.h"
@@ -394,7 +394,7 @@ class performance_probe : public QObject
             row["cache_logical_bytes"] = loader->cache_.totalCost();
             row["cache_budget_bytes"] = loader->cache_.maxCost();
         }
-        for (const QByteArray& field : {"rchar", "wchar", "syscr", "syscw", "read_bytes", "write_bytes", "cancelled_write_bytes"})
+        for (const QByteArray field : {"rchar", "wchar", "syscr", "syscw", "read_bytes", "write_bytes", "cancelled_write_bytes"})
         {
             row[QString::fromLatin1(field)] = proc_value("/proc/self/io", field);
         }
@@ -477,13 +477,7 @@ class performance_probe : public QObject
         idle_cpu_ms_ = process_cpu_ms() - idle_start;
         timer_.restart();
         heartbeat_.start();
-        QMimeData mime;
-        mime.setUrls({QUrl::fromLocalFile(directory)});
-        QDragEnterEvent enter(QPoint(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(&window_, &enter);
-        QDropEvent drop(QPointF(1, 1), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(&window_, &drop);
-        if (!drop.isAccepted() || !wait_idle())
+        if (!send_file_drop(window_, {QUrl::fromLocalFile(directory)}) || !wait_idle())
         {
             return 2;
         }

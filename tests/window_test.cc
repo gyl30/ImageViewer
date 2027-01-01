@@ -4,11 +4,8 @@
 #include <QAction>
 #include <QDesktopServices>
 #include <QDialog>
-#include <QDragEnterEvent>
-#include <QDropEvent>
 #include <QLabel>
 #include <QMessageBox>
-#include <QMimeData>
 #include <QScrollBar>
 #include <QSemaphore>
 #include <QStandardPaths>
@@ -29,6 +26,7 @@
 #include "file_scanner.h"
 #include "file_size_text.h"
 #include "image_viewer_window.h"
+#include "tests/file_drop.h"
 #include "main_window.h"
 #include "pool_blocker.h"
 #include "waterfall_item.h"
@@ -217,21 +215,13 @@ QString window_test::preview_position() const
 void window_test::drop_folder_on_gallery()
 {
     const QString image = add_image("folder/a.png");
-    QMimeData mime;
     QList<QUrl> urls{QUrl("data:,ignored"), QUrl::fromLocalFile(directory_->filePath("missing"))};
 #ifdef Q_OS_UNIX
     urls.append(QUrl::fromLocalFile("/dev/null"));
 #endif
     urls.append(QUrl::fromLocalFile(QFileInfo(image).absolutePath()));
     urls.append(QUrl::fromLocalFile(image));
-    mime.setUrls(urls);
-    QWidget* target = window_->view_->viewport();
-    QDragEnterEvent enter(QPoint(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(target, &enter);
-    QDropEvent drop(QPointF(100, 100), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(target, &drop);
-    QVERIFY(enter.isAccepted());
-    QVERIFY(drop.isAccepted());
+    QVERIFY(send_file_drop(*window_->view_->viewport(), urls, {100, 100}));
     QTRY_COMPARE(window_->scene_->get_all_paths(), QStringList{image});
     QVERIFY(window_->viewer_window_ == nullptr);
 }
