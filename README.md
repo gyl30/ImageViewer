@@ -246,6 +246,17 @@ Linux 下还可以构建 `imageviewer_benchmark`。其 `latency.stages` 分列�
 排查内存错误和未定义行为时再加 `-DIMAGEVIEWER_SANITIZE=ON`，发现错误的测试会直接失败；CI 也运行这一配置。
 测试和 benchmark 不会被安装进正式包。
 
+### Linux 下对比 Qt 和 Slint 的交互延迟
+
+准备至少两张内容不同的静态 JPEG，首图在原始大小下须能向下翻页。需要 Python 3、python-xlib、Xvfb、xauth、i3 和 xdotool。脚本在独立的 X11 显示中交替运行 Release 程序，每次使用临时配置和空的应用缓存，系统文件缓存不会清空。
+
+```sh
+python3 tools/compare_viewers.py --images long.jpg second.jpg \
+  --viewers build/ImageViewer target/release/imageviewer-slint --selection-ms 700 --rounds 5
+```
+
+将 `--selection-ms` 改为 `0` 可测选中后立即打开。脚本依次测量打开、原始大小、上下翻页、适应窗口、切图和返回图库。延迟从发出按键算到画面中央采样区域最后一次变化，单位为毫秒，另等 250 ms 确认稳定。输出还包括进程峰值常驻内存（MiB）。比较同一程序的新旧构建时，保留相同文件名并放在不同目录下，脚本会逐步比对稳定后的画面区域。
+
 ## macOS CI 构建
 
 GitHub Actions 为 Intel (`x86_64`) 和 Apple Silicon (`arm64`) 分别构建并测试 Qt 应用，生成包含 Qt 运行库的 `.app` ZIP 工件。它们用于 CI 下载验收；当前没有 Developer ID 签名或公证，不作为已签名的正式 macOS 发布包。
