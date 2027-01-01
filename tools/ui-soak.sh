@@ -6,8 +6,10 @@ if [ "${1:-}" != --inside-xvfb ]; then
         echo "用法 $0 秒数 程序 图片1 图片2 [更多图片...]" >&2
         exit 2
     fi
-    exec sh tools/viewer-xvfb.sh "$0" "$@"
+    # 部分 xvfb-run 会合并标准输出和错误流，单独传递采样表的输出。
+    exec sh tools/viewer-xvfb.sh "$0" "$@" 3>&1 >&2
 fi
+exec >&3 3>&-
 
 seconds=$2
 binary=$3
