@@ -226,6 +226,10 @@ cmake --build build --target ImageViewer --parallel 4
 ./build/ImageViewer
 ```
 
+C++ 的 Release、RelWithDebInfo 和 MinSizeRel 构建默认启用[编译和链接加固](cmake/Hardening.cmake)。Linux 上优先使用 GCC 的 `-fhardened`，旧版 GCC 和 Clang 分别配置栈保护、标准库检查和链接选项。macOS 和 Windows 使用各自工具链的保护选项。Debug 和 `-DIMAGEVIEWER_SANITIZE=ON` 构建沿用原有配置。需要对照测试时可在独立构建目录中指定 `-DIMAGEVIEWER_HARDENING=OFF`，工具链自身的默认保护仍然生效。
+
+Linux 发布验收对 Qt 和 Slint 的可执行文件检查 PIE、完整 RELRO 和不可执行栈，并拒绝同时可写和可执行的加载段。安装 `binutils` 后，可运行 `tools/release/verify-elf.sh build/ImageViewer` 或 `tools/release/verify-elf.sh target/release/imageviewer-slint`。这项检查只验证 ELF 标记，无法确认所有源文件的编译选项。
+
 配置时加上 `-DIMAGEVIEWER_USE_LIBJPEG=ON`，可在独立预览窗口分块显示大幅 JPEG，减少放大查看时的等待和内存占用。该选项默认关闭，需要 libjpeg-turbo 开发文件，Debian 和 Ubuntu 可安装 `libjpeg-dev`：
 
 ```sh

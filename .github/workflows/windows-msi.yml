@@ -68,6 +68,11 @@ jobs:
           $peOffset = [BitConverter]::ToInt32($image, 0x3c)
           $subsystem = [BitConverter]::ToUInt16($image, $peOffset + 92)
           if ($subsystem -ne 2) { throw "Expected a Windows GUI executable (subsystem 2), got $subsystem" }
+          $dllFlags = [BitConverter]::ToUInt16($image, $peOffset + 94)
+          $required = 0x0020 -bor 0x0040 -bor 0x0100 -bor 0x4000
+          if (($dllFlags -band $required) -ne $required) {
+            throw "ImageViewer.exe 缺少高熵 ASLR、DEP 或 CFG 标记"
+          }
           foreach ($plugin in @(
             'platforms/qwindows.dll',
             'imageformats/qwebp.dll',

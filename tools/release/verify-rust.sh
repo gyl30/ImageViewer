@@ -24,6 +24,7 @@ for package do
     desktop-file-validate "$desktop"
     grep -Fxq 'Exec=imageviewer-slint %f' "$desktop"
     grep -Fxq 'TryExec=imageviewer-slint' "$desktop"
+    sh "$(dirname "$0")/verify-elf.sh" "$binary"
     "$binary" --version | grep '^ImageViewer '
     echo "通过 $package"
 done

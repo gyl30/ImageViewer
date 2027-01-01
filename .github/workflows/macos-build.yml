@@ -50,6 +50,7 @@ jobs:
           test -d "$app"
           macdeployqt "$app" -always-overwrite
           binary="$app/Contents/MacOS/ImageViewer"
+          otool -hv "$binary" | grep -w PIE
           architectures=$(lipo -archs "$binary")
           test "$architectures" = "${{ matrix.arch }}" || {
             echo "Expected ${{ matrix.arch }} binary, got $architectures" >&2

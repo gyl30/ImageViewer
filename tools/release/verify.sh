@@ -3,9 +3,9 @@ set -eu
 
 package=$1
 output=$2
-source_dir=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+source_dir=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 mkdir -p "$output"
-output=$(CDPATH= cd -- "$output" && pwd)
+output=$(CDPATH='' cd -- "$output" && pwd)
 
 case "$package" in
     *.deb)
@@ -15,7 +15,7 @@ case "$package" in
         dpkg-query -W -f='${binary:Package}\t${Version}\t${Installed-Size}\n' > "$output/application-packages.tsv"
         ldd /usr/bin/ImageViewer > "$output/ldd.txt"
         apt-get install -y --no-install-recommends \
-            xvfb xauth xdotool wmctrl openbox libglib2.0-bin dbus-x11 x11-utils passwd util-linux diffutils desktop-file-utils
+            binutils xvfb xauth xdotool wmctrl openbox libglib2.0-bin dbus-x11 x11-utils passwd util-linux diffutils desktop-file-utils
         dpkg-query -L imageviewer > "$output/owned-paths.txt"
         dpkg-query -W > "$output/runtime-packages.txt"
         ;;
@@ -25,7 +25,7 @@ case "$package" in
         rpm -qa --qf '%{NAME}.%{ARCH}\t%{EVR}\t%{SIZE}\n' > "$output/application-packages.tsv"
         ldd /usr/bin/ImageViewer > "$output/ldd.txt"
         dnf install -y --setopt=install_weak_deps=False \
-            xorg-x11-server-Xvfb xauth xdotool wmctrl openbox glib2 dbus-daemon xprop shadow-utils util-linux diffutils desktop-file-utils
+            binutils xorg-x11-server-Xvfb xauth xdotool wmctrl openbox glib2 dbus-daemon xprop shadow-utils util-linux diffutils desktop-file-utils
         rpm -ql imageviewer > "$output/owned-paths.txt"
         rpm -qa | sort > "$output/runtime-packages.txt"
         ;;
@@ -47,6 +47,7 @@ cmp "$output/expected-files.txt" "$output/installed-files.txt"
 if grep -q 'not found\|Qt6Test\|/home/' "$output/ldd.txt"; then
     exit 1
 fi
+sh "$source_dir/tools/release/verify-elf.sh" /usr/bin/ImageViewer
 desktop-file-validate /usr/share/applications/io.github.gyl30.ImageViewer.desktop
 stat -c '%s %n' /usr/bin/ImageViewer > "$output/installed-executable-size.txt"
 sha256sum /usr/bin/ImageViewer > "$output/installed-executable.sha256"
