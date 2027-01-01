@@ -93,6 +93,41 @@ class spectral_test : public QObject
         }
     }
 
+    void prefetch_reads_only_bounded_overviews()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("next.jpg");
+        const QSize size(719, 9217);
+        const QSize target(size.width() / 8, size.height() / 8);
+        constexpr qsizetype budget = 16 * 1024 * 1024;
+        for (auto mode : {encoding::spectral, encoding::extended})
+        {
+            const auto data = make_jpeg(size, 1, mode);
+            QVERIFY(data.size() < budget);
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(data), data.size());
+            file.close();
+            image_pipeline pipeline;
+            preview_result next(path);
+            next.decode(target, budget, [] { return false; }, target, &pipeline);
+            if (mode == encoding::spectral)
+            {
+                QImageReader reference(path);
+                reference.setScaledSize(target);
+                QCOMPARE(next.image, reference.read());
+                QVERIFY(next.tile_source.has_value());
+                QVERIFY(!next.tile_source->scan_ends.isEmpty());
+            }
+            else { QVERIFY(next.image.isNull()); }
+
+            preview_result full(path);
+            full.decode({}, budget, [] { return false; }, target, &pipeline);
+            QVERIFY(full.image.isNull());
+            QCOMPARE(pipeline.retained_bytes(), 0);
+        }
+    }
+
     void prepared_selection_respects_file_version()
     {
         QTemporaryDir dir;

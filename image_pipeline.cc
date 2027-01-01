@@ -117,6 +117,7 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
                                    int* spectral_scan)
 {
     const bool preview = use != purpose::thumbnail;
+    const bool allow_fallback = use == purpose::thumbnail || use == purpose::preview;
     const auto format = reader.format();
     const auto size = reader.scaledSize().isEmpty() ? reader.size() : reader.scaledSize();
     const auto path = file.fileName();
@@ -127,7 +128,7 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
     if (version.bytes < 0 || !reader.clipRect().isEmpty() || !reader.scaledClipRect().isEmpty() ||
         (format != "jpeg" && format != "png" && format != "bmp"))
     {
-        return use == purpose::selection ? QImage() : reader.read();
+        return allow_fallback ? reader.read() : QImage();
     }
 
     QMutexLocker lock(&mutex_);
@@ -192,7 +193,7 @@ QImage image_pipeline::read_pixels(QImageReader& reader, image_file& file, image
     }
 #endif
     // 预读只允许分段解码，失败时不能退回整图分配。
-    if (image.isNull() && use != purpose::selection && !file.cancelled()) { image = reader.read(); }
+    if (image.isNull() && allow_fallback && !file.cancelled()) { image = reader.read(); }
     if (spectral_scan) { *spectral_scan = pending->spectral_scan; }
     if (!file.cancelled()) { pending->image = image; }
     return image;

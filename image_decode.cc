@@ -381,6 +381,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     {
         return {};
     }
+    auto purpose = image_pipeline::purpose::preview;
     if (prefetch_budget && format == "jpeg")
     {
         const auto position = file.pos();
@@ -388,7 +389,14 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
         const auto layout = read_jpeg_layout(file);
         if (!file.seek(position)) { return {}; }
         // 缩小输出不会减少渐进扫描需要保留的整幅系数。
-        if (!layout.sequential && layout.coefficient_bytes(size) > prefetch_budget - pixels(decoded_size) * 4) { return {}; }
+        if (!layout.sequential && layout.coefficient_bytes(size) > prefetch_budget - pixels(decoded_size) * 4)
+        {
+            // 分段读取只保留当前行的系数。超出整图预算时只接受可继续放大的 1/8 底图。
+            if (!pipeline || overview.isEmpty() || !layout.spectral_scan ||
+                !image_pipeline::can_prepare(size, version.bytes) ||
+                decoded_size != QSize(size.width() / 8, size.height() / 8)) { return {}; }
+            purpose = image_pipeline::purpose::overview_only;
+        }
     }
     if (pixels(size) > kMaxPixels)
     {
@@ -404,7 +412,7 @@ std::pair<QImage, QString> decode_image(image_file& file, qsizetype prefetch_bud
     }
     if (file.cancelled()) { return {}; }
     int spectral_scan = 0;
-    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, image_pipeline::purpose::preview, &spectral_scan) : reader.read();
+    QImage image = pipeline ? pipeline->read_pixels(reader, file, version, purpose, &spectral_scan) : reader.read();
     if (file.cancelled()) { return {}; }
     if (image.isNull())
     {

@@ -45,7 +45,7 @@ class image_pipeline
     [[nodiscard]] qint64 retained_bytes() const;
     static bool can_prepare(QSize size, qint64 file_bytes);
     void prepare_selection(const QString& path, const std::function<bool()>& cancelled);
-    enum class purpose { thumbnail, preview, selection };
+    enum class purpose { thumbnail, preview, selection, overview_only };
     QImage read_pixels(QImageReader& reader, image_file& file, image_version version, purpose use,
                        int* spectral_scan = nullptr);
     [[nodiscard]] qint64 preview_bytes() const { return preview_bytes_.load(); }
