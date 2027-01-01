@@ -103,7 +103,10 @@ impl Cache {
 
     fn insert(&mut self, path: PathBuf, version: FileVersion, frame: SharedFrame) {
         let index = match frame.extent {
-            FrameExtent::Overview { .. } => ScanIndex::current(),
+            FrameExtent::Overview {
+                row_version: Some(_),
+                ..
+            } => ScanIndex::current(),
             _ => None,
         };
         let entry = CachedFrame {
@@ -290,6 +293,11 @@ impl Prefetch {
             } else {
                 PreviewTarget::OverviewOnly
             }
+        } else if full_fits && self.target == PreviewTarget::Fit && source.fit_limit().is_some() {
+            if self.selected {
+                return None;
+            }
+            PreviewTarget::Fit
         } else if full_fits {
             PreviewTarget::Limit(u32::MAX)
         } else {

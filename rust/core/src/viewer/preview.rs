@@ -1,7 +1,7 @@
 use super::{Action, Card, Picture};
 use crate::{
     catalog::{Catalog, name},
-    media::{Band, FileVersion, FrameExtent, PreviewStream, PreviewTarget},
+    media::{Band, FileVersion, FrameExtent, PreviewStream, PreviewTarget, TEXTURE_LIMIT},
     source::Source,
     thumbnails::{PreviewThumbnail, Thumbnails},
     view::{Change, Mode, PreviewSettings, Region, View, zoom_label},
@@ -13,15 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TEXTURE_LIMIT: u32 = 8192;
-
 fn needs_region(image: &RgbaImage) -> bool {
     image.width().max(image.height()) > TEXTURE_LIMIT
 }
 
 struct Overview {
     size: (u32, u32),
-    version: FileVersion,
+    row_version: Option<FileVersion>,
     scale: f32,
     ready: Option<(Band, Arc<RgbaImage>)>,
     pending: Option<Band>,
@@ -37,6 +35,17 @@ impl Overview {
         let covers = |band: Band| band.first <= rows.start && rows.end <= band.end;
         let ready = self.ready.as_ref().filter(|(band, _)| covers(*band));
         let full = self.size.1;
+        let Some(version) = self.row_version else {
+            if self.pending.is_none() {
+                request(PreviewTarget::Limit(u32::MAX));
+                self.pending = Some(Band {
+                    first: 0,
+                    end: full,
+                    full,
+                });
+            }
+            return None;
+        };
         let margin = (rows.end - rows.start).min(1024);
         // 当前行仍可显示时提前补齐下一屏，避免连续翻页时闪回底图。
         let near_edge = ready.is_none_or(|(band, _)| {
@@ -49,10 +58,7 @@ impl Overview {
                 end: (rows.end + margin).min(full),
                 full,
             };
-            request(PreviewTarget::Rows {
-                version: self.version,
-                band,
-            });
+            request(PreviewTarget::Rows { version, band });
             self.pending = Some(band);
         }
         ready.map(|(band, pixels)| (pixels, band.first))
@@ -207,9 +213,9 @@ impl Preview {
                         }
                         return true;
                     }
-                    FrameExtent::Overview { size, version } => Some(Overview {
+                    FrameExtent::Overview { size, row_version } => Some(Overview {
                         size,
-                        version,
+                        row_version,
                         scale: (frame.pixels.width() as f32 / size.0 as f32)
                             .min(frame.pixels.height() as f32 / size.1 as f32),
                         ready: None,

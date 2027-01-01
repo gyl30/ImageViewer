@@ -36,6 +36,7 @@ pub const FILE_EXTENSIONS: &[&str] = &[
     "pgm", "ppm", "pnm", "pam", "svg", "svgz", "xbm", "xpm", "wbmp", "icns", "pdf",
 ];
 
+pub(crate) const TEXTURE_LIMIT: u32 = 8192;
 const DOCUMENT_LIMIT: u64 = 16 * 1024 * 1024;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const TOO_LARGE: &str = "图片过大，无法安全解码";
@@ -55,7 +56,7 @@ pub(crate) enum FrameExtent {
     Full,
     Overview {
         size: (u32, u32),
-        version: FileVersion,
+        row_version: Option<FileVersion>,
     },
     Rows(Band),
 }
@@ -262,6 +263,34 @@ impl Source {
             Decoder::Animation(_, LoopCount::Infinite) => None,
             _ => Some(1),
         })
+    }
+
+    // 适窗浏览只保留能覆盖常用窗口的尺寸，放大时再用原图替换。
+    fn fit_limit(&self) -> Option<u32> {
+        let (w, h) = self.size;
+        let pixels = u64::from(w) * u64::from(h);
+        if !(4 * 1024 * 1024..=MAX_BYTES / 4).contains(&pixels) {
+            return None;
+        }
+        let side = w.max(h);
+        match &self.decoder {
+            Decoder::Jpeg(decoder) if decoder.buffers_all_coefficients() == Some(false) => {
+                // 不支持分段的长图也只读底图，避免退回全尺寸分配。
+                match side {
+                    16384.. => Some(side / 8),
+                    8192.. => Some(side / 4),
+                    _ => Some(side / 2),
+                }
+            }
+            Decoder::Png(decoder)
+                if side >= TEXTURE_LIMIT
+                    && self.orientation == Orientation::NoTransforms
+                    && png_reader::sequential(decoder) =>
+            {
+                Some((side / 4).min(TEXTURE_LIMIT))
+            }
+            _ => None,
+        }
     }
 
     fn frames(
@@ -525,7 +554,7 @@ fn play(
                 extent: match target {
                     PreviewTarget::Fit | PreviewTarget::OverviewOnly => FrameExtent::Overview {
                         size,
-                        version: original,
+                        row_version: Some(original),
                     },
                     PreviewTarget::Rows { band, .. } => FrameExtent::Rows(band),
                     PreviewTarget::Limit(_) => FrameExtent::Full,
@@ -534,10 +563,17 @@ fn play(
         }
         return Ok(());
     }
-    let max_side = match target {
+    let (max_side, extent) = match target {
         PreviewTarget::OverviewOnly => return Ok(()),
-        PreviewTarget::Limit(limit) => limit,
-        PreviewTarget::Fit | PreviewTarget::Rows { .. } => u32::MAX,
+        PreviewTarget::Limit(limit) => (limit, FrameExtent::Full),
+        PreviewTarget::Fit if let Some(limit) = source.fit_limit() => (
+            limit,
+            FrameExtent::Overview {
+                size,
+                row_version: None,
+            },
+        ),
+        PreviewTarget::Fit | PreviewTarget::Rows { .. } => (u32::MAX, FrameExtent::Full),
     };
     loop {
         if cancelled() {
@@ -555,7 +591,11 @@ fn play(
                 format,
                 &capture,
                 size,
-                first.buffer().dimensions(),
+                if matches!(extent, FrameExtent::Overview { .. }) {
+                    size
+                } else {
+                    first.buffer().dimensions()
+                },
             )
         });
         let mut rest = frames.peekable();
@@ -578,7 +618,7 @@ fn play(
                 pixels: frame.into_buffer(),
                 delay,
                 status: status.clone(),
-                extent: FrameExtent::Full,
+                extent,
             }) || cancelled()
             {
                 return Ok(());

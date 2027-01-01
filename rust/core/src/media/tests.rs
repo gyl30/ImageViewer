@@ -43,6 +43,49 @@ fn gallery_and_preview_support_five_formats() {
 }
 
 #[test]
+fn fit_preserves_source_geometry_and_full_resolution_on_zoom() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, size, divisor) in [
+        ("photo.jpg", (2304, 1856), 2),
+        ("tall.png", (512, 8192), 4),
+        ("panorama.png", (65536, 64), 8),
+    ] {
+        let path = dir.path().join(name);
+        image::RgbImage::from_pixel(size.0, size.1, image::Rgb([23, 97, 188]))
+            .save(&path)
+            .unwrap();
+        let decode = |target| {
+            let mut result = None;
+            preview_versioned(
+                &path,
+                target,
+                FileVersion::read(&path),
+                || false,
+                |_, frame| {
+                    result = Some(frame);
+                    false
+                },
+            )
+            .unwrap();
+            result.unwrap()
+        };
+        let fit = decode(PreviewTarget::Fit);
+        assert_eq!(
+            fit.pixels.dimensions(),
+            (size.0 / divisor, size.1 / divisor)
+        );
+        assert!(
+            matches!(fit.extent, FrameExtent::Overview { size: original, row_version: None } if original == size)
+        );
+        let full = decode(PreviewTarget::Limit(u32::MAX));
+        assert!(matches!(full.extent, FrameExtent::Full));
+        assert_eq!(full.pixels.dimensions(), size);
+        assert_eq!(fit.status, full.status);
+        assert_eq!(fit.pixels.get_pixel(0, 0), full.pixels.get_pixel(0, 0));
+    }
+}
+
+#[test]
 fn rgb_previews_and_thumbnails_preserve_every_channel() {
     let dir = tempfile::tempdir().unwrap();
     for (width, height) in [(1, 1), (341, 3), (32, 32), (205, 5), (257, 13)] {

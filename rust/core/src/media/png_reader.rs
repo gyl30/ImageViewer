@@ -17,6 +17,11 @@ pub(super) fn open(input: Input) -> Result<Decoder, String> {
     decoder.read_info().map_err(read_error)
 }
 
+pub(super) fn sequential(decoder: &Decoder) -> bool {
+    let info = decoder.info();
+    !info.interlaced && info.animation_control.is_none() && info.frame_control.is_none()
+}
+
 pub(super) fn decode(
     mut decoder: Decoder,
     target: Option<(u32, u32)>,
@@ -36,8 +41,7 @@ pub(super) fn decode(
             Ok(())
         }
     };
-    let sequential =
-        !info.interlaced && info.animation_control.is_none() && info.frame_control.is_none();
+    let sequential = sequential(&decoder);
     if sequential
         && let Some(target) = target
         && let Some(bounds) = rows::bounds((w, h), target, bytes / h as usize)
