@@ -117,6 +117,12 @@ if(IMAGEVIEWER_USE_LIBJPEG)
     target_link_libraries(imageviewer_core PRIVATE JPEG::JPEG)
 endif()
 
+option(IMAGEVIEWER_HARDENING "在优化构建中启用编译器和链接器加固" ON)
+if(IMAGEVIEWER_HARDENING AND NOT IMAGEVIEWER_SANITIZE)
+    include(cmake/Hardening.cmake)
+    imageviewer_enable_hardening()
+endif()
+
 if(WIN32)
     qt_add_executable(ImageViewer WIN32 main.cc)
 else()
