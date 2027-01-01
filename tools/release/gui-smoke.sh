@@ -13,10 +13,10 @@ export QT_QPA_PLATFORM=xcb
 wait_window()
 {
     pattern=$1
-    for attempt in $(seq 1 150); do
-        window=$(wmctrl -l | while read -r id desktop host title; do
+    for _ in $(seq 1 150); do
+        window=$(wmctrl -l | while read -r id _ _ title; do
             case "$title" in
-                $pattern) printf '%s\n' "$id"; break ;;
+                "$pattern"*) printf '%s\n' "$id"; break ;;
             esac
         done)
         if [ -n "$window" ]; then
@@ -42,33 +42,30 @@ xprop -id "$main_window" WM_CLASS > "$output/window-class.txt"
 xprop -id "$main_window" _NET_WM_ICON > "$output/window-icon.txt"
 grep -q 'Icon (' "$output/window-icon.txt"
 
-for format in png jpg webp gif bmp; do
+open_path()
+{
     xdotool windowactivate --sync "$main_window"
     xdotool windowfocus --sync "$main_window"
-    xdotool key --clearmodifiers ctrl+shift+o
-    dialog_window=$(wait_window 'Select Image')
+    xdotool key --clearmodifiers ctrl+o
+    dialog_window=$(wait_window '打开图片或文件夹')
     xdotool windowactivate --sync "$dialog_window"
     xdotool windowfocus --sync "$dialog_window"
     xdotool key --clearmodifiers ctrl+l
-    xdotool type --clearmodifiers --delay 1 "$fixtures/color.$format"
+    xdotool type --clearmodifiers --delay 1 "$1"
     xdotool key --clearmodifiers Return
-    image_window=$(wait_window "Viewer - color.$format (128x96)*")
+}
+
+for format in png jpg webp gif bmp; do
+    open_path "$fixtures/color.$format"
+    image_window=$(wait_window "Viewer - color.$format (128x96)")
     xdotool getwindowname "$image_window" >> "$output/opened-images.txt"
     xdotool windowactivate --sync "$image_window"
     xdotool windowfocus --sync "$image_window"
     xdotool key --clearmodifiers Escape
 done
 
-xdotool windowactivate --sync "$main_window"
-xdotool windowfocus --sync "$main_window"
-xdotool key --clearmodifiers ctrl+o
-dialog_window=$(wait_window 'Select Folder')
-xdotool windowactivate --sync "$dialog_window"
-xdotool windowfocus --sync "$dialog_window"
-xdotool key --clearmodifiers ctrl+l
-xdotool type --clearmodifiers --delay 1 "$fixtures"
-xdotool key --clearmodifiers Return
-for attempt in $(seq 1 100); do
+open_path "$fixtures"
+for _ in $(seq 1 100); do
     count=$(find "$XDG_CACHE_HOME" -name '*.thumb' -type f 2>/dev/null | wc -l)
     if [ "$count" -ge 5 ]; then
         break
