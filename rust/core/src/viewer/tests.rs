@@ -63,7 +63,7 @@ fn gallery_scan_and_thumbnails_finish_without_polling() {
     let mut viewer = Viewer::with_settings(Settings::default(), None).unwrap();
     viewer.dispatch(Open(fixtures()));
     let (tx, rx) = std::sync::mpsc::channel();
-    viewer.watch_updates(move || {
+    viewer.watch_workers(move || {
         let _ = tx.send(());
     });
     let deadline = Instant::now() + Duration::from_secs(5);

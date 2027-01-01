@@ -265,6 +265,9 @@ void file_scanner::start_scan(const QString& dir_path, int session_id, int sort_
         }
 
         QString file_path = it.next();
+#ifdef Q_OS_MACOS
+        if (file_path.indexOf("/.", dir_path.size() - 1) >= 0) { continue; }
+#endif
         const qsizetype name_offset = file_path.lastIndexOf('/') + 1;
         if (!is_image_name(QStringView(file_path).sliced(name_offset))) { continue; }
         qint64 value = 0;

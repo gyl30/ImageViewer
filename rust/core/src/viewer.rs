@@ -268,10 +268,14 @@ impl Viewer {
     }
 
     pub fn watch_updates(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        self.wake = Arc::new(wake);
-        *self.gallery_wake.lock().unwrap() = Some(self.wake.clone());
+        self.watch_workers(wake);
         let notify = self.wake.clone();
         self.system_theme = Some(crate::theme::SystemTheme::watch(move || notify()));
+    }
+
+    fn watch_workers(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake = Arc::new(wake);
+        *self.gallery_wake.lock().unwrap() = Some(self.wake.clone());
     }
 
     fn wake_gallery_once(&self) -> impl Fn() + Send + Sync + use<> {

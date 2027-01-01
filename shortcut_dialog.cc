@@ -236,9 +236,12 @@ class shortcut_table final : public QTableWidget
         for (int row = 0; row < rowCount(); ++row)
         {
             if (columnSpan(row, 0) > 1) { continue; }
-            const auto bounds = metrics.boundingRect(0, 0, width, 0, Qt::TextWordWrap, item(row, 0)->text());
+            const auto text = item(row, 0)->text();
+            const auto bounds = metrics.boundingRect(0, 0, width, 0, Qt::TextWordWrap, text);
+            const int lines = metrics.horizontalAdvance(text) > width ? 2 : 1;
+            const int text_height = std::max(bounds.height(), lines * metrics.height());
             const int key_height = cellWidget(row, 1)->sizeHint().height() + 8;
-            setRowHeight(row, std::max({verticalHeader()->minimumSectionSize(), bounds.height() + 10, key_height}));
+            setRowHeight(row, std::max({verticalHeader()->minimumSectionSize(), text_height + 10, key_height}));
         }
     }
 

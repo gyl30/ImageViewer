@@ -68,7 +68,7 @@ geometry_map visible_geometry(const waterfall_scene& scene)
     const card_map cards = visible_cards(scene);
     for (auto it = cards.cbegin(); it != cards.cend(); ++it)
     {
-        geometry.insert(it.key(), it.value()->mapRectToScene(it.value()->boundingRect()).toAlignedRect());
+        geometry.insert(it.key(), it.value()->mapRectToScene(it.value()->boundingRect()).toRect());
     }
     return geometry;
 }
