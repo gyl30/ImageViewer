@@ -16,9 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-// 单次预取可使用工作预算的四分之一，完成后只保留最近 64 MiB 的静态帧。
-const CACHE_BYTES: usize = 64 << 20;
-const WORKING_BYTES: usize = 4 * CACHE_BYTES;
+// 32 MiB 可同时容纳三张 1125 × 2436 的图片，方便回看上一张并预取下一张。
+const HISTORY_BYTES: usize = 32 << 20;
+const WORKING_BYTES: usize = 256 << 20;
+const MAX_FRAME_BYTES: usize = WORKING_BYTES / 4;
 
 fn available_memory() -> Option<u64> {
     let mut system = sysinfo::System::new();
@@ -111,7 +112,7 @@ impl Cache {
             index,
         };
         let size = entry.bytes();
-        if entry.frame.delay.is_some() || size > self.limit.min(CACHE_BYTES) {
+        if entry.frame.delay.is_some() || size > self.limit.min(MAX_FRAME_BYTES) {
             return;
         }
         self.bytes += size;
@@ -122,7 +123,8 @@ impl Cache {
     }
 
     fn trim(&mut self) {
-        while self.bytes > self.limit.min(CACHE_BYTES) {
+        // 超过历史预算的单张预取仍可交给前台，避免刚解码完又重读。
+        while self.bytes > self.limit || (self.bytes > HISTORY_BYTES && self.entries.len() > 1) {
             let (_, old) = self.entries.pop_lru().unwrap();
             self.bytes -= old.bytes();
         }
@@ -535,6 +537,25 @@ mod tests {
                 )
                 .is_none()
         );
+    }
+
+    #[test]
+    fn preview_history_makes_room_for_one_large_prefetch() {
+        let mut cache = Cache::new(WORKING_BYTES);
+        let version = FileVersion {
+            bytes: 100,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let photo = frame(3 << 20);
+        for name in ["a", "b", "c"] {
+            cache.insert(name.into(), version, photo.clone());
+        }
+        assert!(cache.get(Path::new("a"), version).is_none());
+        assert!(cache.get(Path::new("b"), version).is_some());
+        assert!(cache.get(Path::new("c"), version).is_some());
+        cache.insert("large".into(), version, frame(9 << 20));
+        assert!(cache.get(Path::new("c"), version).is_none());
+        assert!(cache.get(Path::new("large"), version).is_some());
     }
 
     #[test]
