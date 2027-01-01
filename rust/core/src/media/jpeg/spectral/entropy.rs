@@ -4,6 +4,13 @@ const ZIGZAG: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
+#[derive(Clone, Copy)]
+pub(super) struct Position {
+    remaining: usize,
+    buffer: u64,
+    left: u8,
+}
+
 pub(super) struct Bits<'a> {
     input: &'a [u8],
     buffer: u64,
@@ -34,6 +41,22 @@ impl Table {
 }
 
 impl<'a> Bits<'a> {
+    pub(super) fn position(&self) -> Position {
+        Position {
+            remaining: self.input.len(),
+            buffer: self.buffer,
+            left: self.left,
+        }
+    }
+
+    pub(super) fn resume(&mut self, position: Position) -> Option<()> {
+        let offset = self.input.len().checked_sub(position.remaining)?;
+        self.input = &self.input[offset..];
+        self.buffer = position.buffer;
+        self.left = position.left;
+        Some(())
+    }
+
     pub(super) fn scan(input: &mut &'a [u8]) -> Option<Self> {
         let mut end = 0;
         loop {
@@ -160,6 +183,16 @@ pub(super) struct Band<'a> {
 }
 
 impl<'a> Band<'a> {
+    pub(super) fn position(&self) -> (Position, usize) {
+        (self.bits.position(), self.skip)
+    }
+
+    pub(super) fn resume(&mut self, (position, skip): (Position, usize)) -> Option<()> {
+        self.bits.resume(position)?;
+        self.skip = skip;
+        Some(())
+    }
+
     pub(super) fn new(bits: Bits<'a>, table: usize, start: u8, end: u8) -> Self {
         Self {
             bits,

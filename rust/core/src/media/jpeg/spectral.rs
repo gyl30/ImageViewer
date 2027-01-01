@@ -6,6 +6,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 
 mod entropy;
 mod idct;
+mod index;
 mod planes;
 
 struct Scans<'a> {
@@ -153,11 +154,20 @@ pub(super) fn decode(
     let columns = width.div_ceil(step);
     let stride = columns * step;
     let mut planes = planes::Stripes::new(stride, step, height);
-    let mut dc = [0i32; 3];
+    let mut index = (side == 1 && output == (w, h) && range == (0..h)).then(index::Index::default);
+    let (mut next, mut dc) = if side == 8 {
+        let first = *planes.needed(range.start as usize).start();
+        index::Index::seek(data, &mut scans, first)?
+    } else {
+        (0, [0; 3])
+    };
     let mut row = vec![[0i32; 64]; columns * (factor * factor + 2)];
     let mut stripe = |y: usize, emit: bool, planes: &mut [Vec<i16>; 3]| -> Option<()> {
         if cancelled() {
             return None;
+        }
+        if let Some(index) = &mut index {
+            index.record(y, &scans, dc);
         }
         // DC 交错扫描按 MCU 排列并包含边缘填充，AC 扫描按各分量的实际块宽排列。
         if emit {
@@ -225,7 +235,6 @@ pub(super) fn decode(
         }
         Some(())
     };
-    let mut next = 0;
     let image = rows::band((w, h), output, range.clone(), |y, line| {
         let needed = planes.needed(y);
         while next <= *needed.end() {
@@ -255,6 +264,11 @@ pub(super) fn decode(
         if !scans.dc.finished() || !scans.ac.iter().flatten().all(Band::finished) {
             return None;
         }
+    }
+    if let Some(index) = index
+        && !cancelled()
+    {
+        index.publish(data);
     }
     Some(Thumbnail::from_rows(image, range.start, output.1))
 }

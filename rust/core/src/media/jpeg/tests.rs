@@ -47,9 +47,9 @@ fn spectral_image_with_size(sampling: usize, w: usize, h: usize) -> Vec<u8> {
     // DC 表用 0 表示一位差值。AC 表用 0 表示三位系数，10 表示块结束。
     let mut tables = vec![0, 1];
     tables.extend([0; 15]);
-    tables.extend([1, 0x10, 1, 1]);
-    tables.extend([0; 14]);
-    tables.extend([3, 0]);
+    tables.extend([1, 0x10, 1, 1, 1]);
+    tables.extend([0; 13]);
+    tables.extend([3, 0, 0x10]);
     segment(&mut data, 0xc4, &tables);
     segment(&mut data, 0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
     let mcus = w.div_ceil(8 * sampling) * h.div_ceil(8 * sampling);
@@ -68,11 +68,16 @@ fn spectral_image_with_size(sampling: usize, w: usize, h: usize) -> Vec<u8> {
             } else {
                 mcus
             };
-            // 每块写一个正负交替的 AC 系数和块结束码。
+            // 高频色度每三个块共用一次结束码，让游程能跨过扫描恢复点。
             let mut bits = Vec::new();
-            for i in 0..blocks {
+            let run = if start == 6 && channel == 3 { 3 } else { 1 };
+            for i in (0..blocks).step_by(run) {
                 let sign = ((i + channel as usize) % 2) as u8;
-                bits.extend([0, sign, 0, 1, 1, 0]);
+                bits.extend([0, sign, 0, 1]);
+                match (blocks - i).min(run) {
+                    1 => bits.extend([1, 0]),
+                    n => bits.extend([1, 1, 0, (n - 2) as u8]),
+                }
             }
             write_bits(&mut data, bits);
         }
@@ -208,6 +213,65 @@ fn row_previews_match_the_decoder_at_both_resolutions() {
             });
             assert!(actual.as_raw() == &expected);
         }
+    }
+}
+
+#[test]
+fn indexed_detail_seeks_both_ways_and_detects_replaced_bytes() {
+    use crate::media::{Band, FileVersion};
+    use std::cell::Cell;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("indexed.jpg");
+    let size = (33, 8193);
+    let stride = size.0 as usize * 4;
+    for sampling in [1, 2] {
+        let mut bytes = spectral_image(sampling);
+        std::fs::write(&path, &bytes).unwrap();
+        let version = FileVersion::read(&path).unwrap();
+        let decoder = || open(input::open(&path, || false).unwrap()).unwrap();
+        let detail = |first, end, stop: &dyn Fn() -> bool| {
+            let band = Band {
+                first,
+                end,
+                full: size.1,
+            };
+            preview(
+                &mut decoder(),
+                size,
+                PreviewTarget::Rows { version, band },
+                stop,
+            )
+        };
+        preview(&mut decoder(), size, PreviewTarget::Fit, &|| false).unwrap();
+        let expected = decoder().decode().unwrap();
+        for (first, end) in [(8191, 8193), (4096, 4113), (4097, 4100), (1025, 1030)] {
+            // 每排 MCU 都检查取消。预算允许从附近恢复，无法从头扫到图底。
+            let polls = Cell::new(0);
+            let actual = detail(first, end, &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 80
+            })
+            .unwrap();
+            assert!(
+                actual.as_raw() == &expected[first as usize * stride..end as usize * stride],
+                "sampling={sampling} rows={first}..{end}"
+            );
+        }
+
+        // 同尺寸、同长度，首个 DC 差值反号会改变后续所有预测值。
+        let scan = bytes
+            .windows(2)
+            .position(|pair| pair == [255, 218])
+            .unwrap();
+        bytes[scan + 14] ^= 0x40;
+        std::fs::write(&path, &bytes).unwrap();
+        let changed = decoder().decode().unwrap();
+        assert_ne!(changed[8192 * stride..], expected[8192 * stride..]);
+        assert_eq!(
+            detail(8192, 8193, &|| false).unwrap().as_raw(),
+            &changed[8192 * stride..]
+        );
     }
 }
 
