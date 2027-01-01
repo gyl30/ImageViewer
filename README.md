@@ -246,6 +246,17 @@ Linux 下还可以构建 `imageviewer_benchmark`。其 `latency.stages` 分列�
 排查内存错误和未定义行为时再加 `-DIMAGEVIEWER_SANITIZE=ON`，发现错误的测试会直接失败；CI 也运行这一配置。
 测试和 benchmark 不会被安装进正式包。
 
+### Linux 下长时间浏览
+
+使用 Xvfb、i3 和 xdotool 在独立桌面运行。传入持续秒数、程序路径和至少两张图库支持的图片。脚本按参数顺序复制到临时目录，使用独立的设置和缓存。
+
+```sh
+tools/ui-soak.sh 3600 build/ImageViewer album/*.jpg
+tools/ui-soak.sh 3600 target/release/imageviewer-slint album/*.jpg
+```
+
+同一进程反复执行缩放、翻页、旋转、全屏和返回图库。脚本核对窗口、文件名和序号，记录常驻内存、匿名常驻内存、进程峰值、线程数和文件描述符数。每 24 轮在剩余时间充足时额外空闲 65 秒。比较相同阶段的多轮样本，区分解码峰值和空闲后仍保留的内存。计时结束时会完成当前轮。
+
 ### Linux 下对比 Qt 和 Slint 的交互延迟
 
 准备至少两张内容不同的静态 JPEG，首图在原始大小下须能向下翻页。需要 Python 3、python-xlib、Xvfb、xauth、i3 和 xdotool。脚本在独立的 X11 显示中交替运行 Release 程序，每次使用临时配置和空的应用缓存，系统文件缓存不会清空。
